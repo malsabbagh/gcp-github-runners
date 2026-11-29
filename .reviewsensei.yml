@@ -17,10 +17,8 @@ github:
   writes: true
   # auto-approve (request changes or approve), blocking, or advisory
   reviews: auto-approve
-  # Reply to authorized @reviewsensei (canonical) or @sensei (legacy) mentions
+  # Reply to authorized @reviewsensei (or @sensei) mentions
   mentions: true
-  # Shared operation routing; explicit packaged default
-  operation_entry: enabled
   # disabled, proposals, or pull-requests
   learning: disabled
   # none or diagnostics
@@ -44,9 +42,6 @@ advanced:
   egress:
     # Permit non-loopback provider traffic
     allow_data_egress: false
-  large_changes:
-    # Split a large diff into bounded review slices
-    orchestrate: false
   resources:
     # Provider request timeout in seconds
     timeout_seconds: 900
