@@ -168,7 +168,7 @@
         ".github/workflows/review-sensei-review.yml",
         ".reviewsensei.yml"
       ],
-      "evidence": "root config byte-equals source; exact source trigger lists;9 executed resolver regressions including PR/issue/inline behavior and frozen-head rejection",
+      "evidence": "Historical v5 resolver evidence only. The repository calls the external ReviewSensei workflow; the owning project qualifies its behavior.",
       "support_boundary": "Offline reference/qualification only; use the root controller for supported trusted-private deployment."
     },
     {

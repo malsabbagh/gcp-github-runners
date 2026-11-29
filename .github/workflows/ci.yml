@@ -39,9 +39,6 @@ jobs:
         run: npm run check:archive
       - name: All Node, Jest and Python suites with coverage above 80 percent per production file
         run: npm run test:coverage-check
-      - name: Review trigger identity regressions without network access
-        if: ${{ hashFiles('.github/workflows/review-sensei-review.yml') != '' }}
-        run: python .github/scripts/test-review-trigger.py
       - name: Source-compatible removal behavior without external writes
         if: ${{ hashFiles('.github/scripts/remove-review-sensei.py') != '' }}
         run: python .github/scripts/test-review-removal.py
