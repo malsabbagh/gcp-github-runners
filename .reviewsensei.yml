@@ -19,8 +19,6 @@ github:
   reviews: auto-approve
   # Reply to authorized @reviewsensei (or @sensei) mentions
   mentions: true
-  # Shared operation routing; explicit packaged default
-  operation_entry: enabled
   # disabled, proposals, or pull-requests
   learning: disabled
   # none or diagnostics
