@@ -5,9 +5,24 @@ No registration, provider credential, cloud API, or startup exchange occurs here
 import hashlib
 import json
 from pathlib import Path
+import posixpath
 import re
 import sys
 import tarfile
+
+
+# The official Linux x64 tarball includes these six relative Node CLI aliases.
+# Never extract archive links. Generate ordinary launchers using fixed paths so
+# the CLI scripts still resolve their modules relative to the original script.
+NODE_CLI = {
+    f'externals/{runtime}/bin/{command}': f'../lib/node_modules/{script}'
+    for runtime in ('node20', 'node24')
+    for command, script in {
+        'npm': 'npm/bin/npm-cli.js',
+        'npx': 'npm/bin/npx-cli.js',
+        'corepack': 'corepack/dist/corepack.js',
+    }.items()
+}
 
 
 def release(lock):
@@ -37,30 +52,53 @@ def install(lock, archive, destination):
     target = Path(destination)
     if target.exists():
         raise ValueError('RUNNER_DESTINATION_EXISTS')
-    # Reject paths, links and devices before creating anything. The official
-    # archive contains ordinary files/directories, never a privileged installer.
+    # Inspect every member before creating anything, including forward links.
     with tarfile.open(archive, 'r:gz') as stream:
         members = stream.getmembers()
         if not members or len(members) > 50000 or sum(m.size for m in members) > 2000000000:
             raise ValueError('RUNNER_ARCHIVE_INVALID')
         seen = set()
+        regular = {}
+        unpack = []
+        launchers = {}
         for member in members:
             parts = Path(member.name).parts
             if member.name in ('.', './') and member.isdir():
                 continue
             normalized = '/'.join(parts)
             if not parts or normalized in seen or Path(member.name).is_absolute() or '..' in parts or \
-                    not (member.isfile() or member.isdir()) or member.mode & 0o6000:
+                    member.mode & 0o6000:
                 raise ValueError('RUNNER_ARCHIVE_INVALID')
             seen.add(normalized)
-        names = {m.name.removeprefix('./') for m in members}
-        if not {'run.sh', 'bin/Runner.Listener'}.issubset(names):
+            if member.issym() and normalized in NODE_CLI and member.size == 0 and \
+                    member.linkname == NODE_CLI[normalized]:
+                launchers[normalized] = NODE_CLI[normalized]
+            elif member.isfile() or member.isdir():
+                unpack.append(member)
+                if member.isfile():
+                    regular[normalized] = member.mode
+            else:
+                raise ValueError('RUNNER_ARCHIVE_INVALID')
+        for name, script in launchers.items():
+            binary = posixpath.join(posixpath.dirname(name), 'node')
+            target_script = posixpath.normpath(posixpath.join(posixpath.dirname(name), script))
+            if not regular.get(binary, 0) & 0o111 or target_script not in regular or \
+                    any(other.startswith(name + '/') for other in seen):
+                raise ValueError('RUNNER_ARCHIVE_INVALID')
+        if not {'run.sh', 'bin/Runner.Listener'}.issubset(regular):
             raise ValueError('RUNNER_ARCHIVE_INVALID')
-        if any(name in names for name in ('.runner', '.credentials', '.credentials_rsaparams')):
+        if any(name in seen for name in ('.runner', '.credentials', '.credentials_rsaparams')):
             raise ValueError('RUNNER_ALREADY_CONFIGURED')
         target.mkdir(mode=0o700)
         # We prevalidated every member; Python 3.11's tarfile lacks filter=data.
-        stream.extractall(target, members=members)
+        stream.extractall(target, members=unpack)
+    for name, script in launchers.items():
+        launcher = target / name
+        with launcher.open('x', encoding='ascii') as handle:
+            handle.write('#!/bin/sh\nset -eu\n'
+                         'bin_dir=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\n'
+                         f'exec "$bin_dir/node" "$bin_dir/{script}" "$@"\n')
+        launcher.chmod(0o755)
     (target / 'release-provenance.json').write_text(json.dumps(locked, sort_keys=True) + '\n')
 
 

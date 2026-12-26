@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import types
@@ -228,6 +229,75 @@ class BootstrapTests(unittest.TestCase):
 
 
 class ImageInstallerTests(unittest.TestCase):
+    def node_archive(self, directory, *, name='externals/node24/bin/npm',
+                     link='../lib/node_modules/npm/bin/npm-cli.js', omit_script=False,
+                     omit_node=False, node_mode=0o755, kind=tarfile.SYMTYPE,
+                     nested_child=False, run_sh_dir=False):
+        archive = directory / 'upstream.tar.gz'
+        with tarfile.open(archive, 'w:gz') as stream:
+            # Runner v2.338.2 places the CLI link before the target.
+            member = tarfile.TarInfo('./' + name)
+            member.type, member.linkname, member.mode = kind, link, 0o777
+            stream.addfile(member)
+            if nested_child:
+                child = tarfile.TarInfo('./' + name + '/child')
+                child.size, child.mode = 0, 0o644
+                stream.addfile(child, io.BytesIO(b''))
+            if run_sh_dir:
+                rdir = tarfile.TarInfo('./run.sh')
+                rdir.type, rdir.mode = tarfile.DIRTYPE, 0o755
+                stream.addfile(rdir)
+            files = {'bin/Runner.Listener': b'fixture'}
+            if not run_sh_dir:
+                files['run.sh'] = b'fixture'
+            if not omit_node:
+                files['externals/node24/bin/node'] = b'#!/bin/sh\nexec node "$@"\n'
+            if not omit_script:
+                files['externals/node24/lib/node_modules/npm/bin/npm-cli.js'] = (
+                    b'process.stdout.write(JSON.stringify([__dirname, ...process.argv.slice(2)]))')
+            for path, data in files.items():
+                member = tarfile.TarInfo('./' + path)
+                member.mode = node_mode if path == 'externals/node24/bin/node' else 0o755
+                member.size = len(data)
+                stream.addfile(member, io.BytesIO(data))
+        lock = json.loads((ROOT / 'docker/runner-release.json').read_text())
+        lock['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        lock_path = directory / 'fixture.json'
+        lock_path.write_text(json.dumps(lock))
+        return lock_path, archive
+
+    def test_verified_bundled_node_cli_runs_without_extracting_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock, archive = self.node_archive(root)
+            target = root / 'runner with spaces'
+            installer.install(lock, archive, target)
+            launcher = target / 'externals/node24/bin/npm'
+            self.assertTrue(launcher.is_file())
+            self.assertFalse(any(p.is_symlink() for p in target.rglob('*')))
+            args = ['--version', 'two words', 'literal-$HOME']
+            actual = subprocess.check_output([str(launcher), *args], text=True, cwd=root)
+            self.assertEqual(json.loads(actual), [
+                str((target / 'externals/node24/lib/node_modules/npm/bin').resolve()), *args])
+
+    def test_only_exact_node_aliases_with_complete_regular_targets_are_accepted(self):
+        for options in [
+                {'link': '../lib/node_modules/npm/bin/npx-cli.js'},
+                {'name': 'externals/node24/bin/other'},
+                {'kind': tarfile.LNKTYPE},
+                {'omit_script': True},
+                {'omit_node': True},
+                {'node_mode': 0o644},
+                {'nested_child': True},
+                {'run_sh_dir': True}]:
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                lock, archive = self.node_archive(root, **options)
+                target = root / 'runner'
+                with self.assertRaisesRegex(ValueError, 'RUNNER_ARCHIVE_INVALID'):
+                    installer.install(lock, archive, target)
+                self.assertFalse(target.exists())
+
     def archive(self, directory, extra=None):
         archive = directory / 'runner.tar.gz'
         with tarfile.open(archive, 'w:gz') as stream:

@@ -14,9 +14,13 @@ No private project, subnet, service account, registry or credential is embedded.
 
 Runner version, architecture, download URL and SHA-256 are in
 `runner-release.json`, checked against the checksum in the
-[official release](https://github.com/actions/runner/releases/tag/v2.337.0).
-`install-runner.py` rejects checksum mismatches, traversal, links/devices,
-privileged modes and preconfigured credentials before extracting. Check the
+[official release](https://github.com/actions/runner/releases/tag/v2.338.2).
+`install-runner.py` rejects checksum mismatches, traversal, devices,
+privileged modes and preconfigured credentials before extracting. It extracts
+no symlinks. For the exact bundled Node 20 and 24 `npm`, `npx` and `corepack`
+aliases, it requires the corresponding regular executable `node` binary and
+target CLI script and writes ordinary POSIX shell launchers. All other archive
+links fail validation. Check the
 repository's supported download version before adopting the image because
 GitHub uses progressive releases. The worker is JIT/ephemeral; it never reruns or
 remints after an ambiguous bootstrap. Do not bake a consumed startup marker.

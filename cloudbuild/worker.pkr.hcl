@@ -18,6 +18,14 @@ variable "source_image" {
   }
 }
 variable "image_name" { type = string }
+variable "image_builder_profile" {
+  type    = string
+  default = "repository-default"
+  validation {
+    condition     = contains(["repository-default", "bounded-on-demand-e2-1h"], var.image_builder_profile)
+    error_message = "Choose repository-default or bounded-on-demand-e2-1h."
+  }
+}
 variable "apt_snapshot" {
   type = string
   validation {
@@ -38,7 +46,14 @@ source "googlecompute" "worker" {
   disable_default_service_account = true
   ssh_username                    = "image-builder"
   disk_size                       = 30
-  image_labels                    = { worker-profile = "trusted-private-one-job" }
+  # This optional image-build VM is separate from the Spot job runner.
+  # Plugin v1.2.7 exposes legacy preemptible, not a selectable SPOT provisioning model.
+  machine_type                = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "e2-standard-2" : null
+  disk_type                   = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "pd-balanced" : null
+  preemptible                 = false
+  max_run_duration_in_seconds = var.image_builder_profile == "bounded-on-demand-e2-1h" ? 3600 : null
+  instance_termination_action = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "DELETE" : null
+  image_labels                = { worker-profile = "trusted-private-one-job" }
 }
 
 build {
