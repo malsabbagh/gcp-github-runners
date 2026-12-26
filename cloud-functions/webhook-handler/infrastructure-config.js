@@ -5,17 +5,19 @@ function required(env, name, pattern) {
   if (typeof value !== "string" || !pattern.test(value)) throw new Error(`Invalid ${name}`);
   return value;
 }
-function bounded(env, name, fallback, maximum) {
+function bounded(env, name, fallback, maximum, minimum = 1) {
   const text = env[name] === undefined ? String(fallback) : env[name];
   if (!/^[1-9][0-9]*$/.test(text)) throw new Error(`Invalid ${name}`);
   const value = Number(text);
-  if (!Number.isSafeInteger(value) || value > maximum) throw new Error(`Invalid ${name}`);
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new Error(`Invalid ${name}`);
   return value;
 }
 function readInfrastructureConfiguration(env = process.env) {
 const project = required(env, "GOOGLE_CLOUD_PROJECT", /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
 return Object.freeze({
   PROJECT_ID: project,
+  PILOT_WORKER_MAX_RUNTIME_SECONDS: env.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined ? undefined :
+    bounded(env, "PILOT_WORKER_MAX_RUNTIME_SECONDS", null, 1800, 30),
   BOOTSTRAP_TTL_MS: bounded(env, "BOOTSTRAP_TTL_MS", 600000, 900000),
   RECONCILIATION_BATCH_SIZE: bounded(env, "RECONCILIATION_BATCH_SIZE", 20, 100),
   DEFAULT_ZONE: required(env, "DEFAULT_ZONE", /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/),

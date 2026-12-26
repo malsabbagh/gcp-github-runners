@@ -14,6 +14,18 @@ class EmbeddingTests(unittest.TestCase):
         self.assertFalse(any(('PAT'+'=') in row or ('PRIVATE_KEY'+'=') in row for row in step['env']))
         syntax=subprocess.run(['bash','-n'],input=step['args'][1],text=True,capture_output=True,timeout=10)
         self.assertEqual(syntax.returncode,0,syntax.stderr)
+    def test_bounded_pilot_setting_is_forwarded_only_for_opted_in_workloads(self):
+        command = "const o=JSON.parse(process.argv[1]);const t=require('./tests/provisioning/harness.cjs').load({env:o});t.request().then(()=>process.stdout.write(JSON.stringify(t.calls.builds[0].build.steps[0].env)));"
+        var = 'PILOT_WORKER_MAX_RUNTIME_SECONDS'
+        for config, want in (({}, []), ({var: '1800'}, [var + '=1800']), ({var: '30'}, [var + '=30'])):
+            with self.subTest(config=config):
+                out = subprocess.check_output(['node', '-e', command, json.dumps(config)], cwd=ROOT, text=True, timeout=30)
+                self.assertEqual([v for v in json.loads(out) if v.startswith(var + '=')], want)
+        for invalid in ('29', '1801', '1.5', '', 'null'):
+            p = subprocess.run(['node', '-e', command, json.dumps({var: invalid})], cwd=ROOT, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn('Invalid ' + var, p.stderr)
+
     def test_terraform_scheduler_invokes_unified_authenticated_management_without_cleanup_build(self):
         source=(ROOT/'terraform/main.tf').read_text()
         self.assertIn('/management/scheduled',source)

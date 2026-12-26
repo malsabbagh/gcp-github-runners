@@ -19,3 +19,6 @@ max_runner_vms = 1
 # False/paused defaults are deliberate until qualification evidence is reviewed.
 scheduler_paused = true
 runtime_readiness = {}
+
+# Opt-in for an attended short pilot only; omit for normal workloads.
+# pilot_worker_max_runtime_seconds = 1800

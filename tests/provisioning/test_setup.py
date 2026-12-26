@@ -85,13 +85,15 @@ class SetupTests(unittest.TestCase):
     def test_sync_accepts_actual_terraform_runtime_key_contract(self):
         import re
         source = (ROOT / 'terraform/main.tf').read_text()
-        block = source[source.index('runtime_environment = {'):source.index('\nresource "google_project_service"')]
+        block = source[source.index('runtime_environment = merge({'):source.index('\nresource "google_project_service"')]
         keys = re.findall(r'^\s+([A-Z][A-Z0-9_]*)\s*=', block, re.M)
         self.assertIn('GITHUB_APP_INSTALLATION_ID', keys)
         self.assertIn('WEBHOOK_ENABLED', keys)
+        self.assertIn('PILOT_WORKER_MAX_RUNTIME_SECONDS', keys)
         config = json.loads(json.dumps(CONFIG))
         config['runtime_environment'] = {key: 'synthetic' for key in keys}
         config['runtime_environment']['RUNNERS_PER_VM'] = '1'
+        config['runtime_environment']['PILOT_WORKER_MAX_RUNTIME_SECONDS'] = '1800'
         self.env['FIXTURE_CONFIG'] = json.dumps(config)
         result = self.run_script('sync-terraform-config.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
