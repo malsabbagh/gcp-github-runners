@@ -2,7 +2,7 @@
 
 This packet prepares a bounded trusted-private, native Linux x64 runner trial. It records inputs, evidence, stop conditions and unresolved work; it does not perform a build, deployment, registration, job, cancellation or cleanup. Completing [issue #54](https://github.com/malsabbagh/gcp-github-runners/issues/54) does not complete #48 or #49, authorize #55, or establish production readiness.
 
-The checked-in [plan and worksheet](../deployment/qualification-plan.json) select remedy source snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4`, tree `eff7a70cd6ebcbcd40c975c8a3980296ec15d555`. All six source bindings match this committed runtime/archive, including the production transactional batchGet change. Source qualification is pending for the changed runtime; retain exact-candidate remote CI separately. Earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) directly checked out main `5741105538c59aee8e416cd668c692577472f80d`, but that snapshot used the former GET adapter. It remains historical evidence and is not borrowed to qualify this remedy. The [case inventory](../tests/qualification-cases.json) selects the same new source identity. The local composite diagnostic records 19 passes and three deliberately retained legacy GET failures; no live Firestore qualification, flag activation or execution approval is asserted.
+The checked-in [plan and worksheet](../deployment/qualification-plan.json) and [case inventory](../tests/qualification-cases.json) select the committed pilot-runtime candidate `70b05be220d25fdb8a339a007597435004e30713`, tree `eedd4b85e72de91f36474c30f269009ef7330570`. All six source bindings were compared with the selected Git objects. This packet does not qualify the source or any live operation. The previous batchGet remedy snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4` and earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) remain historical, not proof for this candidate. Retain the existing local composite diagnostic (19 passes and three deliberately retained legacy GET failures); no real Firestore, image, VM or billing result is asserted.
 
 ## Preparation and readiness reports
 
@@ -12,8 +12,8 @@ From the repository root, check structural preparation against the independently
 
 ```sh
 python3 -B tests/qualification/packet.py \
-  --source-commit c13f04ee22f41a613fd5136b685e997321cc00c4 \
-  --source-tree eff7a70cd6ebcbcd40c975c8a3980296ec15d555 \
+  --source-commit 70b05be220d25fdb8a339a007597435004e30713 \
+  --source-tree eedd4b85e72de91f36474c30f269009ef7330570 \
   --mode preparation
 ```
 
