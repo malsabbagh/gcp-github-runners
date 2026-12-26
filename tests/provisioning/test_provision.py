@@ -152,6 +152,22 @@ class ProvisionTests(unittest.TestCase):
                     self.assertEqual(len(creates), int(context == "instances"))
                     self.assertNotEqual(next(iter(self.entries.values()))["state"], "active")
 
+    def test_pilot_readback_accepts_integral_provider_forms_not_extra_chargeable_resources(self):
+        scheduling = {"provisioningModel": "SPOT", "instanceTerminationAction": "DELETE"}
+        boot = {"boot": True, "autoDelete": True}
+        def verify(duration, disks):
+            provision.verify_pilot_profile({"scheduling": dict(scheduling, maxRunDuration=duration), "disks": disks}, 1800)
+        for seconds in (1800, "1800"):
+            for fractional in ({}, {"nanos": 0}):
+                with self.subTest(seconds=seconds, fractional=fractional):
+                    verify(dict(seconds=seconds, **fractional), [boot])
+        for duration in ({"seconds": "1800.0"}, {"seconds": 1800, "nanos": 1}, {}):
+            with self.subTest(duration=duration), self.assertRaisesRegex(RuntimeError, "Pilot worker runtime or disk"):
+                verify(duration, [boot])
+        for disks in ([{"boot": False, "autoDelete": True}, boot], [dict(boot, autoDelete=False)]):
+            with self.subTest(disks=disks), self.assertRaisesRegex(RuntimeError, "Pilot worker runtime or disk"):
+                verify({"seconds": "1800"}, disks)
+
     def test_pilot_runtime_is_opt_in_and_bounded(self):
         for invalid in ("", "-1", "1", "29", "1801", "1800.5", "001800", "True"):
             with self.subTest(raw=invalid), self.assertRaisesRegex(ValueError, "Invalid pilot worker runtime"):
