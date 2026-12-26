@@ -105,6 +105,79 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn("job-id=10", metadata)
         self.assertEqual(next(iter(self.entries.values()))["state"], "active")
 
+    def pilot_gateway(self, change=None):
+        def gateway(args):
+            raw = self.command(args)
+            target = tuple(args[:3])
+            if target not in (("compute", "instance-templates", "describe"), ("compute", "instances", "describe")):
+                return raw
+            obj = json.loads(raw)
+            resource = obj.get("properties", obj)
+            resource["scheduling"] = {"provisioningModel": "SPOT", "instanceTerminationAction": "DELETE",
+                                      "maxRunDuration": {"seconds": "1800", "nanos": 0}}
+            resource["disks"] = [{"boot": True, "autoDelete": True}]
+            if change:
+                change(target[1], resource)
+            return json.dumps(obj)
+        return gateway
+
+    def test_bounded_pilot_real_provisioner_and_redelivery(self):
+        with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", self.pilot_gateway()):
+            provision.main(dict(self.env, PILOT_WORKER_MAX_RUNTIME_SECONDS="1800"))
+            provision.main(dict(self.env, BUILD_ID="duplicate", PILOT_WORKER_MAX_RUNTIME_SECONDS="1800"))
+        creates = [c for c in self.calls if c[:3] == ["compute", "instances", "create"]]
+        self.assertEqual(len(creates), 1)
+        self.assertIn("--max-run-duration=1800s", creates[0])
+        self.assertIn("--instance-termination-action=DELETE", creates[0])
+        self.assertEqual(next(iter(self.entries.values()))["state"], "active")
+
+    def test_pilot_checks_both_template_and_actual_resource_before_release(self):
+        for context in ("instance-templates", "instances"):
+            for defect in ("missing_cap", "overrun", "fraction", "stop", "extra_disk", "retained_disk"):
+                with self.subTest(context=context, defect=defect):
+                    self.setUp()
+                    def mutate(kind, vm):
+                        if kind != context: return
+                        sched = vm["scheduling"]
+                        if defect == "missing_cap": del sched["maxRunDuration"]
+                        if defect == "overrun": sched["maxRunDuration"]["seconds"] = "1801"
+                        if defect == "fraction": sched["maxRunDuration"]["nanos"] = 1
+                        if defect == "stop": sched["instanceTerminationAction"] = "STOP"
+                        if defect == "extra_disk": vm["disks"].append({"autoDelete": False})
+                        if defect == "retained_disk": vm["disks"][0]["autoDelete"] = False
+                    with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", self.pilot_gateway(mutate)):
+                        with self.assertRaisesRegex(RuntimeError, "Pilot worker runtime or disk cleanup"):
+                            provision.main(dict(self.env, PILOT_WORKER_MAX_RUNTIME_SECONDS="1800"))
+                    creates = [c for c in self.calls if c[:3] == ["compute", "instances", "create"]]
+                    self.assertEqual(len(creates), int(context == "instances"))
+                    self.assertNotEqual(next(iter(self.entries.values()))["state"], "active")
+
+    def test_pilot_readback_accepts_integral_provider_forms_not_extra_chargeable_resources(self):
+        scheduling = {"provisioningModel": "SPOT", "instanceTerminationAction": "DELETE"}
+        boot = {"boot": True, "autoDelete": True}
+        def verify(duration, disks):
+            provision.verify_pilot_profile({"scheduling": dict(scheduling, maxRunDuration=duration), "disks": disks}, 1800)
+        for seconds in (1800, "1800"):
+            for fractional in ({}, {"nanos": 0}):
+                with self.subTest(seconds=seconds, fractional=fractional):
+                    verify(dict(seconds=seconds, **fractional), [boot])
+        for duration in ({"seconds": "1800.0"}, {"seconds": 1800, "nanos": 1}, {}):
+            with self.subTest(duration=duration), self.assertRaisesRegex(RuntimeError, "Pilot worker runtime or disk"):
+                verify(duration, [boot])
+        for disks in ([{"boot": False, "autoDelete": True}, boot], [dict(boot, autoDelete=False)]):
+            with self.subTest(disks=disks), self.assertRaisesRegex(RuntimeError, "Pilot worker runtime or disk"):
+                verify({"seconds": "1800"}, disks)
+
+    def test_pilot_runtime_is_opt_in_and_bounded(self):
+        for invalid in ("", "-1", "1", "29", "1801", "1800.5", "001800", "True"):
+            with self.subTest(raw=invalid), self.assertRaisesRegex(ValueError, "Invalid pilot worker runtime"):
+                self.execute(PILOT_WORKER_MAX_RUNTIME_SECONDS=invalid)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(provision.pilot_runtime("30"), 30)
+        self.execute()
+        create = next(c for c in self.calls if c[:3] == ["compute", "instances", "create"])
+        self.assertFalse(any(a.startswith("--max-run-duration=") for a in create))
+
     def test_duplicate_delivery_and_distinct_same_run_jobs(self):
         self.execute()
         self.execute(BUILD_ID="duplicate-build")

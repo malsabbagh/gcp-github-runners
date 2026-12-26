@@ -125,3 +125,24 @@ run "bounded_unique_source_bucket_at_maximum_inputs" {
     error_message = "Maximum portable identifiers must produce a deterministic GCS-safe name with full-namespace hash coverage."
   }
 }
+
+run "bounded_pilot_worker" {
+  command = plan
+  variables { pilot_worker_max_runtime_seconds = 1800 }
+  assert {
+    condition     = tonumber(google_compute_instance_template.worker.scheduling[0].max_run_duration[0].seconds) == 1800 && google_compute_instance_template.worker.scheduling[0].instance_termination_action == "DELETE" && google_compute_instance_template.worker.disk[0].boot && google_compute_instance_template.worker.disk[0].auto_delete && local.runtime_environment.PILOT_WORKER_MAX_RUNTIME_SECONDS == "1800"
+    error_message = "The short-trial worker must have one consistent provider lifetime and a deleting boot disk."
+  }
+}
+run "unbounded_default_worker" {
+  command = plan
+  assert {
+    condition     = length(google_compute_instance_template.worker.scheduling[0].max_run_duration) == 0 && !contains(keys(local.runtime_environment), "PILOT_WORKER_MAX_RUNTIME_SECONDS")
+    error_message = "The short-trial duration must not affect existing callers by default."
+  }
+}
+run "reject_excessive_pilot_duration" {
+  command = plan
+  variables { pilot_worker_max_runtime_seconds = 1801 }
+  expect_failures = [var.pilot_worker_max_runtime_seconds]
+}

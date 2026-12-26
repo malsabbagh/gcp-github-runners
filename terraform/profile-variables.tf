@@ -185,3 +185,13 @@ variable "builder_image_repository" {
   type        = object({ project = string, location = string, repository = string })
   default     = null
 }
+
+variable "pilot_worker_max_runtime_seconds" {
+  type        = number
+  default     = null
+  description = "Optional Compute Engine runtime limit for an attended short pilot worker. Does not limit image builds, other resources, or total launches."
+  validation {
+    condition     = var.pilot_worker_max_runtime_seconds == null ? true : (floor(var.pilot_worker_max_runtime_seconds) == var.pilot_worker_max_runtime_seconds && var.pilot_worker_max_runtime_seconds >= 30 && var.pilot_worker_max_runtime_seconds <= 1800)
+    error_message = "Pilot worker runtime must be a whole number of seconds from 30 to 1800, or null to preserve the normal worker profile."
+  }
+}
