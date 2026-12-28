@@ -104,7 +104,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/webhook-runtime.js",
-      "sha256": "ca223b2092f7154f3483318d7e164f7347999b591e44ef1b07bb3b9e7f9127fe"
+      "sha256": "3d7cd7855526d4adbbb786f8e58dab93d5d82fe7b510cdd101e41c5045be88c9"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control.js",

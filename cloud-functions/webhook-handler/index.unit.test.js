@@ -22,12 +22,22 @@ test('store and secret failures stay retryable; no false successful evidence',as
   await expect(u.handler.markEventProcessed('one',{})).rejects.toThrow('unavailable');
 });
 test('build request keeps provisioning script and distinct identities and refuses unreserved creation',async()=> {
+  const fs=require('node:fs'),path=require('node:path');
+  const script=fs.readFileSync(path.join(__dirname,'provision-runner.py'),'utf8');
+  const expectedSha=crypto.createHash('sha256').update(script,'utf8').digest('hex');
   const t=load();await expect(t.handler.createVMInstance('example','repo')).rejects.toThrow('Durable reservation');
   await t.request();const build=t.calls.builds[0].build;
+  const step=build.steps[0];
   expect(build.serviceAccount).toBe('projects/example-project/serviceAccounts/provisioner@example-project.iam.gserviceaccount.com');
-  expect(build.steps[0].args[1]).toContain('RUNNER_PROVISIONER');
-  expect(build.steps[0].env).toContain('WORKER_SERVICE_ACCOUNT=worker@example-project.iam.gserviceaccount.com');
-  expect(build.steps[0].env.some(v=>/PAT|PRIVATE_KEY/.test(v))).toBe(false);
+  expect(step.entrypoint).toBe('python3');
+  expect(step.args[0]).toBe('-c');
+  expect(step.args[2]).toBe(expectedSha);
+  expect(step.args.every(arg=>arg.length<=10000)).toBe(true);
+  expect(step.args.every(arg=>!arg.includes('$'))).toBe(true);
+  const decoded=Buffer.from(step.args.slice(3).join(''),'base64').toString('utf8');
+  expect(decoded).toBe(script);
+  expect(step.env).toContain('WORKER_SERVICE_ACCOUNT=worker@example-project.iam.gserviceaccount.com');
+  expect(step.env.some(v=>/PAT|PRIVATE_KEY/.test(v))).toBe(false);
 });
 test('unrecognized workflow actions and run completion do not provision or change allocation ownership',async()=> {
   jest.spyOn(console,'log').mockImplementation(()=>{});const t=load();

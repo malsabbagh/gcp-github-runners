@@ -1,5 +1,5 @@
 """Offline supported provisioning embedding and direct OIDC scheduler contract."""
-import json, os, pathlib, subprocess, unittest
+import ast, base64, hashlib, json, os, pathlib, subprocess, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 class EmbeddingTests(unittest.TestCase):
     def test_provisioning_build_contains_exact_tracked_python_and_safe_environment(self):
@@ -7,13 +7,26 @@ class EmbeddingTests(unittest.TestCase):
         result=subprocess.run(['node','-e',command],cwd=ROOT,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         build=json.loads(result.stdout)['build'];step=build['steps'][0]
-        script=(ROOT/'cloud-functions/webhook-handler/provision-runner.py').read_text()
-        self.assertEqual(step['args'],['-c',"python3 - <<'RUNNER_PROVISIONER'\n"+script+"\nRUNNER_PROVISIONER"])
-        self.assertEqual(step['entrypoint'],'bash')
+        script_bytes=(ROOT/'cloud-functions/webhook-handler/provision-runner.py').read_bytes()
+        expected_sha=hashlib.sha256(script_bytes).hexdigest()
+        self.assertEqual(step['entrypoint'],'python3')
+        self.assertEqual(step['args'][0],'-c')
+        self.assertEqual(step['args'][2],expected_sha)
+        self.assertTrue(len(step['args'])<=100)
+        self.assertTrue(all(len(a)<=10000 for a in step['args']))
+        self.assertTrue(all('$' not in a for a in step['args']))
+        decoded=base64.b64decode(''.join(step['args'][3:]),validate=True)
+        self.assertEqual(decoded,script_bytes)
+        self.assertEqual(hashlib.sha256(decoded).hexdigest(),step['args'][2])
+        ast.parse(step['args'][1])
         self.assertIn('WORKER_SERVICE_ACCOUNT=worker@example-project.iam.gserviceaccount.com',step['env'])
         self.assertFalse(any(('PAT'+'=') in row or ('PRIVATE_KEY'+'=') in row for row in step['env']))
-        syntax=subprocess.run(['bash','-n'],input=step['args'][1],text=True,capture_output=True,timeout=10)
-        self.assertEqual(syntax.returncode,0,syntax.stderr)
+        sample=b"import sys; assert __name__ == '__main__' and sys.argv == ['provision-runner.py']; print('OK')"
+        sample_b64=base64.b64encode(sample).decode('ascii')
+        run=subprocess.run(['python3','-c',step['args'][1],hashlib.sha256(sample).hexdigest(),sample_b64[:40],sample_b64[40:]],
+                           capture_output=True,text=True,timeout=10)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertEqual(run.stdout.strip(),'OK')
     def test_bounded_pilot_setting_is_forwarded_only_for_opted_in_workloads(self):
         command = "const o=JSON.parse(process.argv[1]);const t=require('./tests/provisioning/harness.cjs').load({env:o});t.request().then(()=>process.stdout.write(JSON.stringify(t.calls.builds[0].build.steps[0].env)));"
         var = 'PILOT_WORKER_MAX_RUNTIME_SECONDS'
