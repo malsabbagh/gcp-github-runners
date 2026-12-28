@@ -224,7 +224,7 @@
       "mode": "100644",
       "source_blob": "2b58ee888d2d68eb229e96507338f562af190551",
       "source_sha256": "96bbc44e882a97f1125e2379b40bb0b7d22f11e9b681dd50b0f88d4d71e58d5a",
-      "template_sha256": "c068ab48b690ecde3a887e89df404140aec1785b27107af1812e990b7135b14d",
+      "template_sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
       "configuration_inputs": [],
       "control_logic_changed": false,
       "relocation_adapter": null,
@@ -551,6 +551,41 @@
           },
           "direct_dependencies_changed": false,
           "direct_dependency_ranges": {}
+        },
+        {
+          "pr": 79,
+          "pr_head": "f4bbab5d5ef454d558e792aae64f23aeadaa5b60",
+          "url": "https://github.com/malsabbagh/gcp-github-runners/pull/79",
+          "path": "cloud-functions/hybrid-cleanup-handler/package-lock.json",
+          "before_sha256": "c068ab48b690ecde3a887e89df404140aec1785b27107af1812e990b7135b14d",
+          "after_sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
+          "changed_packages": {
+            "node_modules/axios": {
+              "from": "1.20.0",
+              "to": "1.22.0"
+            },
+            "node_modules/body-parser": {
+              "from": "1.20.8",
+              "to": "1.20.9"
+            },
+            "node_modules/normalize-package-data/node_modules/semver": {
+              "from": "5.7.2",
+              "to": "5.7.3"
+            },
+            "node_modules/proxy-from-env": {
+              "from": "2.1.0",
+              "to": null
+            },
+            "node_modules/qs": {
+              "from": "6.16.2",
+              "to": "6.16.3"
+            },
+            "node_modules/semver": {
+              "from": "7.7.2",
+              "to": "7.8.6"
+            }
+          },
+          "direct_dependencies_changed": false
         }
       ],
       "publication_adaptation": "Owned project MIT metadata; dependency versions and third-party license fields unchanged.",
@@ -577,7 +612,7 @@
       "mode": "100644",
       "source_blob": "e0021f266dfc65be4e90c13b0c108d3954f2d509",
       "source_sha256": "74450f500599430e832dd6dd9b4079f1ab9c838936cc524ebb7a7ab3c6885813",
-      "template_sha256": "54c5c121ad70b98594e16c29df2701576ed0cf1494e440e9560c4e82608ec3e7",
+      "template_sha256": "3c47e27103dbae8b0e20fd45a6179dc363c7b37f0a8d946347b93b09a6a6f5f8",
       "configuration_inputs": [],
       "control_logic_changed": false,
       "relocation_adapter": null,
@@ -595,6 +630,22 @@
             "axios": {
               "from": "^1.7.2",
               "to": "^1.20.0"
+            }
+          }
+        },
+        {
+          "pr": 79,
+          "pr_head": "f4bbab5d5ef454d558e792aae64f23aeadaa5b60",
+          "url": "https://github.com/malsabbagh/gcp-github-runners/pull/79",
+          "path": "cloud-functions/hybrid-cleanup-handler/package.json",
+          "before_sha256": "54c5c121ad70b98594e16c29df2701576ed0cf1494e440e9560c4e82608ec3e7",
+          "after_sha256": "3c47e27103dbae8b0e20fd45a6179dc363c7b37f0a8d946347b93b09a6a6f5f8",
+          "changed_packages": {},
+          "direct_dependencies_changed": true,
+          "direct_dependency_ranges": {
+            "axios": {
+              "from": "^1.20.0",
+              "to": "^1.22.0"
             }
           }
         }
@@ -1112,7 +1163,7 @@
       "mode": "100644",
       "source_blob": "b121d7cee1a3dce794f7f15bd32bb329f970cddc",
       "source_sha256": "9d0e2cd29a5704bef0a1f88c13df11f7ab1c9a9b38c2966579152a5c76e81d09",
-      "template_sha256": "2a76f00b94027889df80ed70e207800bd22602018fed667f438b2b17899978df",
+      "template_sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
       "configuration_inputs": [
         "PARITY_INPUT_115"
       ],
@@ -1484,6 +1535,49 @@
             "node_modules/body-parser": {
               "from": "1.20.8",
               "to": "1.20.9"
+            }
+          },
+          "direct_dependencies_changed": false
+        },
+        {
+          "pr": 79,
+          "pr_head": "f4bbab5d5ef454d558e792aae64f23aeadaa5b60",
+          "url": "https://github.com/malsabbagh/gcp-github-runners/pull/79",
+          "path": "package-lock.json",
+          "before_sha256": "2a76f00b94027889df80ed70e207800bd22602018fed667f438b2b17899978df",
+          "after_sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
+          "changed_packages": {
+            "node_modules/@babel/core/node_modules/semver": {
+              "from": "6.3.1",
+              "to": "6.3.2"
+            },
+            "node_modules/@babel/helper-compilation-targets/node_modules/semver": {
+              "from": "6.3.1",
+              "to": "6.3.2"
+            },
+            "node_modules/babel-plugin-istanbul/node_modules/semver": {
+              "from": "6.3.1",
+              "to": "6.3.2"
+            },
+            "node_modules/cross-spawn": {
+              "from": "7.0.6",
+              "to": "7.1.2"
+            },
+            "node_modules/fast-uri": {
+              "from": "3.1.8",
+              "to": "3.1.9"
+            },
+            "node_modules/normalize-package-data/node_modules/semver": {
+              "from": "5.7.2",
+              "to": "5.7.3"
+            },
+            "node_modules/qs": {
+              "from": "6.16.0",
+              "to": "6.16.3"
+            },
+            "node_modules/semver": {
+              "from": "7.7.2",
+              "to": "7.8.6"
             }
           },
           "direct_dependencies_changed": false

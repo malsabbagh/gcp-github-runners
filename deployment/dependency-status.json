@@ -273,10 +273,9 @@
     {
       "package": "body-parser",
       "lockedVersions": {
+        "1.20.9": 2,
         "2.3.0": 1,
-        "2.4.0": 1,
-        "1.20.8": 1,
-        "1.20.9": 1
+        "2.4.0": 1
       },
       "versionStatus": "affected-versions-locked",
       "consumedApi": "Functions Framework installs JSON, text, URL-encoded and raw parsers with inflation enabled before the application handler.",
@@ -403,7 +402,12 @@
         "3.1.8": 1,
         "3.1.9": 3
       },
-      "direct_dependencies_changed": true
+      "direct_dependencies_changed": true,
+      "bodyParserLockedVersions": {
+        "1.20.9": 2,
+        "2.3.0": 1,
+        "2.4.0": 1
+      }
     }
   ]
 }
