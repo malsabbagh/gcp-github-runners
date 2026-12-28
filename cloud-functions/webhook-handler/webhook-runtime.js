@@ -142,12 +142,19 @@ async function createVMInstance(owner, repo, branch = null, allocation = null, t
     }
   } catch (error) { throw new BuildNotSubmitted(error); }
   const script = fs.readFileSync(`${__dirname}/provision-runner.py`, "utf8");
+  const MAX_CLOUDBUILD_ARG_CHARS = 7500;
+  const scriptB64 = Buffer.from(script, "utf8").toString("base64");
+  const scriptSha256 = crypto.createHash("sha256").update(script, "utf8").digest("hex");
+  const scriptChunks = [];
+  for (let i = 0; i < scriptB64.length; i += MAX_CLOUDBUILD_ARG_CHARS) {
+    scriptChunks.push(scriptB64.slice(i, i + MAX_CLOUDBUILD_ARG_CHARS));
+  }
   const build = {
     serviceAccount: `projects/${PROJECT_ID}/serviceAccounts/${environment.CLOUDBUILD_SERVICE_ACCOUNT}`,
     tags: [`runner-allocation-${allocation.key}`, `runner-reservation-${token}`],
     steps: [{
       name: INFRASTRUCTURE_CONFIG.BUILDER_IMAGE,
-      entrypoint: "bash",
+      entrypoint: "python3",
       env: [
         `ACTION=queued`, `REPO_OWNER=${owner}`, `REPO_NAME=${repo}`,
         `ALLOWED_OWNER=${environment.GITHUB_REPO_OWNER}`, `ALLOWED_REPO=${environment.GITHUB_REPO_NAME}`,
@@ -165,7 +172,12 @@ async function createVMInstance(owner, repo, branch = null, allocation = null, t
         `BOOTSTRAP_TTL_MS=${INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS}`,
         `RECONCILIATION_BATCH_SIZE=${INFRASTRUCTURE_CONFIG.RECONCILIATION_BATCH_SIZE}`,
       ],
-      args: ["-c", "python3 - <<'RUNNER_PROVISIONER'\n" + script + "\nRUNNER_PROVISIONER"],
+      args: [
+        "-c",
+        "import base64,hashlib,sys; raw=base64.b64decode(''.join(sys.argv[2:])); assert hashlib.sha256(raw).hexdigest()==sys.argv[1]; sys.argv=['provision-runner.py']; exec(compile(raw.decode('utf-8'),'provision-runner.py','exec'),{'__name__':'__main__'})",
+        scriptSha256,
+        ...scriptChunks,
+      ],
     }],
     timeout: { seconds: INFRASTRUCTURE_CONFIG.VM_CREATION_TIMEOUT_SECONDS },
     options: { logging: "CLOUD_LOGGING_ONLY" },
