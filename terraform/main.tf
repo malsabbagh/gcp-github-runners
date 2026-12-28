@@ -10,7 +10,7 @@ locals {
     project   = split("/", ref)[1]
     secret_id = split("/", ref)[3]
   } }
-  runtime_environment = {
+  runtime_environment = merge({
     GOOGLE_CLOUD_PROJECT                = var.project_id
     DEFAULT_ZONE                        = var.zone
     INSTANCE_TEMPLATE_NAME              = google_compute_instance_template.worker.name
@@ -47,7 +47,9 @@ locals {
     WORKER_DRAIN_QUALIFIED              = tostring(var.runtime_readiness.worker_drain_qualified)
     WORKER_STOP_QUALIFIED               = tostring(var.runtime_readiness.worker_stop_qualified)
 
-  }
+    }, var.pilot_worker_max_runtime_seconds == null ? {} : {
+    PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
+  })
 }
 resource "google_project_service" "required" {
   for_each           = toset(["compute.googleapis.com", "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
@@ -128,6 +130,12 @@ resource "google_compute_instance_template" "worker" {
     automatic_restart           = false
     on_host_maintenance         = "TERMINATE"
     instance_termination_action = "DELETE"
+    dynamic "max_run_duration" {
+      for_each = var.pilot_worker_max_runtime_seconds == null ? [] : [var.pilot_worker_max_runtime_seconds]
+      content {
+        seconds = max_run_duration.value
+      }
+    }
 
   }
   metadata = {

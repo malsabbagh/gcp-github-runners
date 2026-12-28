@@ -64,7 +64,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/infrastructure-config.js",
-      "sha256": "07deb79aeda46551d7804a5f47b18a2ce21851bdb66d4369b1d4f11db04c6fef"
+      "sha256": "b415b254265af27e6488d9a7c2b4adb3fe11c581b38a294426380d2bea6a0c2d"
     },
     {
       "path": "cloud-functions/webhook-handler/invocation-auth.js",
@@ -84,7 +84,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provision-runner.py",
-      "sha256": "0d6d7c50e12c96500657b7b5b742c878cc4924c4372c429e884a60b048b1cb01"
+      "sha256": "180c7f47d8c3cd869c4be31da1bd0e4dd6c0be2bc1bd445a7ff834140e887298"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",
@@ -104,7 +104,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/webhook-runtime.js",
-      "sha256": "4f9bf4ba1646551b12923e188ea9579122b9614cf6c024e73db75250481e4de5"
+      "sha256": "ca223b2092f7154f3483318d7e164f7347999b591e44ef1b07bb3b9e7f9127fe"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control.js",

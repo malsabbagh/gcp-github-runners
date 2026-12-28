@@ -168,3 +168,16 @@ request must name those exact resources, principals, allowed API operations,
 maximum duration/count, spend threshold/currency and cleanup owner. Keep the
 no-cloud-charge boundary until that concrete request is approved. Do the
 source/configuration work independently while those decisions are pending.
+
+### Bound the worker before registration
+
+For a short trial, set `pilot_worker_max_runtime_seconds = 1800` or a smaller approved value
+(30–1800 whole seconds). The template and provisioner set an explicit provider runtime limit,
+Spot `DELETE`, and an auto-deleting boot disk. Before handing off the worker the provisioner
+checks the instance's actual scheduling and disk configuration. Missing or mismatched evidence
+holds the reservation; it is not safe to submit a replacement or claim cleanup based on a timer.
+With the input omitted/null the existing unbounded worker profile is unchanged. A runtime limit
+starts at VM launch, not workflow dispatch; the operator also enforces the absolute trial deadline.
+This limit does not cap controller/build costs or prevent a new, distinct job. Authorize one total
+attempt, including replacements, in the pilot operating plan. Afterward verify VM/disk absence,
+retained resources and later billing separately. No live qualification is implied by local tests.

@@ -229,6 +229,27 @@ def reserve(entries, key, name, token, build, zone, live, limit, job=None):
     return True
 
 
+def pilot_runtime(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{1,3}", raw) or not 30 <= int(raw) <= 1800:
+        raise ValueError("Invalid pilot worker runtime")
+    return int(raw)
+
+
+def verify_pilot_profile(resource, limit):
+    if limit is None:
+        return
+    scheduling = resource.get("scheduling") or {}
+    duration = scheduling.get("maxRunDuration") or {}
+    disks = resource.get("disks") or []
+    if (scheduling.get("provisioningModel") != "SPOT" or scheduling.get("instanceTerminationAction") != "DELETE"
+            or not isinstance(duration, dict) or str(duration.get("seconds")) != str(limit)
+            or duration.get("nanos", 0) != 0 or len(disks) != 1
+            or disks[0].get("boot") is not True or disks[0].get("autoDelete") is not True):
+        raise RuntimeError("Pilot worker runtime or disk cleanup profile mismatch")
+
+
 def main(env=None):
     env = os.environ if env is None else env
     batch_size = int(env.get("RECONCILIATION_BATCH_SIZE", "20"))
@@ -286,6 +307,7 @@ def main(env=None):
     broker_url = env["ALLOCATION_BROKER_URL"]
     if not re.fullmatch(r"[1-9][0-9]{5,30}", worker_unique_id) or not re.fullmatch(r"https://[a-z0-9.-]+(?:/[A-Za-z0-9/_-]*)?", broker_url):
         raise ValueError("Invalid worker bootstrap configuration")
+    worker_runtime = pilot_runtime(env.get("PILOT_WORKER_MAX_RUNTIME_SECONDS"))
     limit = int(env["MAX_RUNNER_VMS"])
     if limit < 1:
         raise ValueError("Invalid VM ceiling")
@@ -334,6 +356,7 @@ def main(env=None):
             template = json.loads(command(["compute", "instance-templates", "describe", env["INSTANCE_TEMPLATE"],
                 "--project=" + project, "--format=json"]))
             properties = template["properties"]
+            verify_pilot_profile(properties, worker_runtime)
             accounts = properties.get("serviceAccounts", [])
             networks = properties.get("networkInterfaces", [])
             if len(accounts) != 1 or accounts[0].get("email") != worker_sa:
@@ -384,6 +407,7 @@ def main(env=None):
                 "--source-instance-template=" + env["INSTANCE_TEMPLATE"], "--metadata=" + metadata_flag,
                 "--labels=purpose=github-runner,allocation=" + key[:40],
                 "--provisioning-model=SPOT", "--instance-termination-action=DELETE", "--no-address",
+                *([f"--max-run-duration={worker_runtime}s"] if worker_runtime is not None else []),
                 "--service-account=" + worker_sa, "--no-scopes", "--quiet"])
         # Bind the actual VM incarnation before bootstrap can consume a JIT.
         instance = json.loads(command(["compute", "instances", "describe", name,
@@ -401,6 +425,7 @@ def main(env=None):
             raise RuntimeError("VM worker identity mismatch")
         if len(actual_networks) != 1 or actual_networks[0].get("accessConfigs") or actual_networks[0].get("ipv6AccessConfigs"):
             raise RuntimeError("VM private network mismatch")
+        verify_pilot_profile(instance, worker_runtime)
         scheduling = instance.get("scheduling", {})
         if scheduling.get("provisioningModel") != "SPOT" or scheduling.get("instanceTerminationAction") != "DELETE":
             raise RuntimeError("VM Spot termination profile mismatch")
