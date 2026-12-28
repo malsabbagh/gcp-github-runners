@@ -351,6 +351,10 @@ def main(env=None):
         raise CapacityExhausted("VM capacity exhausted; retry after reconciliation")
     if not claimed:
         return
+    expected_subnetwork = None
+    subnetwork_re = re.compile(
+        r"^(?:https://www\.googleapis\.com/compute/v1/)?(projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/regions/[a-z]+(?:-[a-z]+)+[0-9]+/subnetworks/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$"
+    )
     try:
         if zone + "/" + name not in inventory(project):
             template = json.loads(command(["compute", "instance-templates", "describe", env["INSTANCE_TEMPLATE"],
@@ -363,6 +367,11 @@ def main(env=None):
                 raise ValueError("Template worker identity mismatch")
             if len(networks) != 1 or networks[0].get("accessConfigs") or networks[0].get("ipv6AccessConfigs"):
                 raise ValueError("Template must have one private network interface")
+            template_subnetwork = networks[0].get("subnetwork")
+            matched_subnetwork = subnetwork_re.fullmatch(template_subnetwork) if isinstance(template_subnetwork, str) else None
+            if not matched_subnetwork:
+                raise ValueError("Template must declare a private subnetwork")
+            expected_subnetwork = matched_subnetwork.group(1)
             inherited = {item["key"]: item["value"] for item in properties.get("metadata", {}).get("items", [])}
             forbidden = {"github-token", "github-pat", "github-secret", "github-token-secret", "github-token-secret-name", "docker-runner-image"}
             if forbidden.intersection(inherited) or any(re.search(r"(?:github.*(?:token|pat|secret)|credential)", k, re.I) for k in inherited):
@@ -406,7 +415,8 @@ def main(env=None):
             command(["compute", "instances", "create", name, "--project=" + project, "--zone=" + zone,
                 "--source-instance-template=" + env["INSTANCE_TEMPLATE"], "--metadata=" + metadata_flag,
                 "--labels=purpose=github-runner,allocation=" + key[:40],
-                "--provisioning-model=SPOT", "--instance-termination-action=DELETE", "--no-address",
+                "--provisioning-model=SPOT", "--instance-termination-action=DELETE",
+                "--subnet=" + template_subnetwork, "--no-address",
                 *([f"--max-run-duration={worker_runtime}s"] if worker_runtime is not None else []),
                 "--service-account=" + worker_sa, "--no-scopes", "--quiet"])
         # Bind the actual VM incarnation before bootstrap can consume a JIT.
@@ -425,6 +435,11 @@ def main(env=None):
             raise RuntimeError("VM worker identity mismatch")
         if len(actual_networks) != 1 or actual_networks[0].get("accessConfigs") or actual_networks[0].get("ipv6AccessConfigs"):
             raise RuntimeError("VM private network mismatch")
+        if expected_subnetwork is not None:
+            actual_subnetwork = actual_networks[0].get("subnetwork")
+            matched_actual = subnetwork_re.fullmatch(actual_subnetwork) if isinstance(actual_subnetwork, str) else None
+            if not matched_actual or matched_actual.group(1) != expected_subnetwork:
+                raise RuntimeError("VM private network mismatch")
         verify_pilot_profile(instance, worker_runtime)
         scheduling = instance.get("scheduling", {})
         if scheduling.get("provisioningModel") != "SPOT" or scheduling.get("instanceTerminationAction") != "DELETE":

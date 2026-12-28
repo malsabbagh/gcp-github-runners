@@ -57,7 +57,7 @@ class ProvisionTests(unittest.TestCase):
                 {"key": "enable-oslogin", "value": "TRUE"}, {"key": "block-project-ssh-keys", "value": "TRUE"},
                 {"key": "worker-profile", "value": "trusted-private-one-job"}, {"key": "runner-count", "value": "1"}]},
                 "serviceAccounts": [{"email": self.env['WORKER_SERVICE_ACCOUNT'], "scopes": []}],
-                "networkInterfaces": [{"networkIP": "10.0.0.2"}]}})
+                "networkInterfaces": [{"networkIP": "10.0.0.2", "subnetwork": "https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/runner-workers"}]}})
         if args[:3] == ["compute", "instances", "create"]:
             self.live.add(args[3])
             return ""
@@ -69,7 +69,7 @@ class ProvisionTests(unittest.TestCase):
             return json.dumps(dict(id='12345678901', creationTimestamp='2026-01-01T00:00:00Z',
                 metadata={'items': [dict(key=k,value=v) for k,v in metadata.items()]},
                 serviceAccounts=[dict(email=self.env['WORKER_SERVICE_ACCOUNT'],scopes=[])],
-                networkInterfaces=[dict(networkIP='10.0.0.2')],
+                networkInterfaces=[dict(networkIP='10.0.0.2',subnetwork='https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/runner-workers')],
                 scheduling=dict(provisioningModel='SPOT',instanceTerminationAction='DELETE')))
         if args[:3] == ['iam', 'service-accounts', 'describe']:
             return self.env['WORKER_SERVICE_ACCOUNT_UNIQUE_ID']
@@ -99,11 +99,40 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn('runner-count=1', metadata)
         self.assertIn('worker-profile=trusted-private-one-job', metadata)
         self.assertIn('--no-scopes', create)
+        self.assertIn('--subnet=https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/runner-workers', create)
         self.assertIn('--no-address', create)
         self.assertNotIn('docker-runner-image', metadata)
         self.assertIn("repo-owner=example", metadata)
         self.assertIn("job-id=10", metadata)
         self.assertEqual(next(iter(self.entries.values()))["state"], "active")
+
+    def test_template_missing_subnetwork_and_actual_subnetwork_mismatch_fail_closed(self):
+        ordinary = self.command
+        def missing_subnet(args):
+            raw = ordinary(args)
+            if args[:3] == ["compute", "instance-templates", "describe"]:
+                tpl = json.loads(raw)
+                tpl["properties"]["networkInterfaces"][0].pop("subnetwork", None)
+                return json.dumps(tpl)
+            return raw
+        with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", missing_subnet):
+            with self.assertRaisesRegex(ValueError, "private subnetwork"):
+                provision.main(self.env)
+        self.assertFalse(any(call[:3] == ["compute", "instances", "create"] for call in self.calls))
+        self.assertFalse(next(iter(self.entries.values()))["creationStarted"])
+
+        self.entries.clear(); self.pool.jobs.clear(); self.calls.clear(); self.live.clear()
+        def wrong_actual_subnet(args):
+            raw = ordinary(args)
+            if args[:3] == ["compute", "instances", "describe"]:
+                inst = json.loads(raw)
+                inst["networkInterfaces"][0]["subnetwork"] = "https://www.googleapis.com/compute/v1/projects/example-project/regions/us-central1/subnetworks/default"
+                return json.dumps(inst)
+            return raw
+        with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", wrong_actual_subnet):
+            with self.assertRaisesRegex(RuntimeError, "VM private network mismatch"):
+                provision.main(self.env)
+        self.assertTrue(next(iter(self.entries.values()))["creationStarted"])
 
     def pilot_gateway(self, change=None):
         def gateway(args):

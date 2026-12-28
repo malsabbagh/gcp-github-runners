@@ -84,7 +84,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provision-runner.py",
-      "sha256": "180c7f47d8c3cd869c4be31da1bd0e4dd6c0be2bc1bd445a7ff834140e887298"
+      "sha256": "61b2b1cfd0f00e17d02653bfbadfc02dc96f95e3560c45c2fec2170906c3644b"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",
