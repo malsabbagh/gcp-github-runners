@@ -26,8 +26,8 @@
   },
   "schema_version": 2,
   "selected_source": {
-    "commit": "0bf624bf9af3095332e89a329f5d1b4408f077d8",
-    "tree": "75cb6dd36e1dc06c81e460823f278be7cd3ddf37",
+    "commit": "6abf296d1c25d542595f3253c9770ec1f4125182",
+    "tree": "30017cc9b55a7fd38fe4279627430c72fbf4abf5",
     "sha256": {
       "deployment/archive-manifest.json": "5b6479fac1f486722834561490f53373d8f8ce7a75ed95791ac49ae208bdb0c7",
       "deployment/archive-source-map.json": "f1f7720113443761f0f094c7baf98960d3e43e4a55b1f1f90655fc527d03e85c",
@@ -343,9 +343,9 @@
     "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz",
     "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
     "provenance": "https://github.com/actions/runner/releases/tag/v2.338.2",
-    "metadata_verified_on": "2026-12-26",
+    "metadata_verified_on": "2026-12-27",
     "metadata_source": "https://api.github.com/repos/actions/runner/releases/tags/v2.338.2",
-    "verification_scope": "Official release asset digest matches the checked-in SHA-256; offline Linux/amd64 container extraction verified zero symlinks and working bundled Node CLI launchers; no cloud image built or live runner observed.",
+    "verification_scope": "Verified live via GitHub REST API (GET /repos/actions/runner/releases/tags/v2.338.2: published_at 2026-10-26T14:45:12Z, size 228071396, digest sha256:baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40; GET /repos/veraid/veraid/actions/runners/deprecations/2.338.2: null registration/runtime deprecation dates); archive extraction verified zero symlinks and working bundled Node CLI launchers; no cloud image built or live runner observed.",
     "rebuild_contract": "The operator must select a named rebuild owner, review supported release/version and checksum before each build, retain exact build/image identities, and record post-start binary version/hash plus update behavior. No automatic-update setting changes in this packet."
   },
   "subsequent_merged_evidence": [
