@@ -231,14 +231,24 @@ class BootstrapTests(unittest.TestCase):
 class ImageInstallerTests(unittest.TestCase):
     def node_archive(self, directory, *, name='externals/node24/bin/npm',
                      link='../lib/node_modules/npm/bin/npm-cli.js', omit_script=False,
-                     omit_node=False, node_mode=0o755, kind=tarfile.SYMTYPE,
-                     nested_child=False, run_sh_dir=False):
+                     omit_node=False, omit_parent_dir=False, node_mode=0o755,
+                     kind=tarfile.SYMTYPE, nested_child=False, run_sh_dir=False,
+                     link_after=False, regular_collision=False):
         archive = directory / 'upstream.tar.gz'
         with tarfile.open(archive, 'w:gz') as stream:
+            if not omit_parent_dir:
+                pdir = tarfile.TarInfo('./externals/node24/bin')
+                pdir.type, pdir.mode = tarfile.DIRTYPE, 0o755
+                stream.addfile(pdir)
+
+            def add_link():
+                member = tarfile.TarInfo('./' + name)
+                member.type, member.linkname, member.mode = kind, link, 0o777
+                stream.addfile(member)
+
             # Runner v2.338.2 places the CLI link before the target.
-            member = tarfile.TarInfo('./' + name)
-            member.type, member.linkname, member.mode = kind, link, 0o777
-            stream.addfile(member)
+            if not link_after and not regular_collision:
+                add_link()
             if nested_child:
                 child = tarfile.TarInfo('./' + name + '/child')
                 child.size, child.mode = 0, 0o644
@@ -255,11 +265,15 @@ class ImageInstallerTests(unittest.TestCase):
             if not omit_script:
                 files['externals/node24/lib/node_modules/npm/bin/npm-cli.js'] = (
                     b'process.stdout.write(JSON.stringify([__dirname, ...process.argv.slice(2)]))')
+            if regular_collision:
+                files[name] = b'not-a-symlink'
             for path, data in files.items():
                 member = tarfile.TarInfo('./' + path)
                 member.mode = node_mode if path == 'externals/node24/bin/node' else 0o755
                 member.size = len(data)
                 stream.addfile(member, io.BytesIO(data))
+            if link_after and not regular_collision:
+                add_link()
         lock = json.loads((ROOT / 'docker/runner-release.json').read_text())
         lock['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         lock_path = directory / 'fixture.json'
@@ -267,18 +281,19 @@ class ImageInstallerTests(unittest.TestCase):
         return lock_path, archive
 
     def test_verified_bundled_node_cli_runs_without_extracting_symlinks(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            lock, archive = self.node_archive(root)
-            target = root / 'runner with spaces'
-            installer.install(lock, archive, target)
-            launcher = target / 'externals/node24/bin/npm'
-            self.assertTrue(launcher.is_file())
-            self.assertFalse(any(p.is_symlink() for p in target.rglob('*')))
-            args = ['--version', 'two words', 'literal-$HOME']
-            actual = subprocess.check_output([str(launcher), *args], text=True, cwd=root)
-            self.assertEqual(json.loads(actual), [
-                str((target / 'externals/node24/lib/node_modules/npm/bin').resolve()), *args])
+        for link_after in (False, True):
+            with self.subTest(link_after=link_after), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                lock, archive = self.node_archive(root, link_after=link_after)
+                target = root / 'runner with spaces'
+                installer.install(lock, archive, target)
+                launcher = target / 'externals/node24/bin/npm'
+                self.assertTrue(launcher.is_file())
+                self.assertFalse(any(p.is_symlink() for p in target.rglob('*')))
+                args = ['--version', 'two words', 'literal-$HOME']
+                actual = subprocess.check_output([str(launcher), *args], text=True, cwd=root)
+                self.assertEqual(json.loads(actual), [
+                    str((target / 'externals/node24/lib/node_modules/npm/bin').resolve()), *args])
 
     def test_only_exact_node_aliases_with_complete_regular_targets_are_accepted(self):
         for options in [
@@ -287,6 +302,8 @@ class ImageInstallerTests(unittest.TestCase):
                 {'kind': tarfile.LNKTYPE},
                 {'omit_script': True},
                 {'omit_node': True},
+                {'omit_parent_dir': True},
+                {'regular_collision': True},
                 {'node_mode': 0o644},
                 {'nested_child': True},
                 {'run_sh_dir': True}]:

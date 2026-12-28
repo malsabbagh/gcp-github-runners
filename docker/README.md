@@ -19,7 +19,10 @@ Runner version, architecture, download URL and SHA-256 are in
 privileged modes and preconfigured credentials before extracting. It extracts
 no symlinks. For the exact bundled Node 20 and 24 `npm`, `npx` and `corepack`
 aliases, it requires the corresponding regular executable `node` binary and
-target CLI script and writes ordinary POSIX shell launchers. All other archive
+target CLI script and writes ordinary POSIX shell launchers. The generated
+launchers are tied to the exact bundled `node` binary in `externals/node20/bin`
+and `externals/node24/bin`; replacing bundled `node` post-install invalidates
+the launcher contract. All other archive
 links fail validation. Check the
 repository's supported download version before adopting the image because
 GitHub uses progressive releases. The worker is JIT/ephemeral; it never reruns or

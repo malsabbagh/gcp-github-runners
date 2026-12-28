@@ -58,6 +58,7 @@ def install(lock, archive, destination):
         if not members or len(members) > 50000 or sum(m.size for m in members) > 2000000000:
             raise ValueError('RUNNER_ARCHIVE_INVALID')
         seen = set()
+        dirs = set()
         regular = {}
         unpack = []
         launchers = {}
@@ -73,16 +74,21 @@ def install(lock, archive, destination):
             if member.issym() and normalized in NODE_CLI and member.size == 0 and \
                     member.linkname == NODE_CLI[normalized]:
                 launchers[normalized] = NODE_CLI[normalized]
-            elif member.isfile() or member.isdir():
+            elif (member.isfile() or member.isdir()) and normalized not in NODE_CLI:
                 unpack.append(member)
                 if member.isfile():
                     regular[normalized] = member.mode
+                else:
+                    dirs.add(normalized)
             else:
                 raise ValueError('RUNNER_ARCHIVE_INVALID')
         for name, script in launchers.items():
-            binary = posixpath.join(posixpath.dirname(name), 'node')
-            target_script = posixpath.normpath(posixpath.join(posixpath.dirname(name), script))
-            if not regular.get(binary, 0) & 0o111 or target_script not in regular or \
+            parent = posixpath.dirname(name)
+            binary = posixpath.join(parent, 'node')
+            target_script = posixpath.normpath(posixpath.join(parent, script))
+            if parent not in dirs or \
+                    not re.fullmatch(r'\.\./lib/node_modules/[A-Za-z0-9._/-]+', script) or \
+                    not regular.get(binary, 0) & 0o111 or target_script not in regular or \
                     any(other.startswith(name + '/') for other in seen):
                 raise ValueError('RUNNER_ARCHIVE_INVALID')
         if not {'run.sh', 'bin/Runner.Listener'}.issubset(regular):
@@ -95,6 +101,7 @@ def install(lock, archive, destination):
     for name, script in launchers.items():
         launcher = target / name
         with launcher.open('x', encoding='ascii') as handle:
+            # Omit '--' before "$@" intentionally so upstream npm/npx/corepack flags pass through.
             handle.write('#!/bin/sh\nset -eu\n'
                          'bin_dir=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\n'
                          f'exec "$bin_dir/node" "$bin_dir/{script}" "$@"\n')
