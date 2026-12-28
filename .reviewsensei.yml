@@ -9,8 +9,17 @@ inference:
   # Model slug for the selected backend
   model: deepseek-v4.1-flash:cloud
 
+decision:
+  enabled: true
+  provider: cloud-ollama
+  model: clef
+  allow_remote: true
+  api_key_env: OLLAMA_API_KEY
+  max_input_bytes: 262144
+
 # GitHub publication and conversation policy.
 github:
+  publication_inventory: complete
   # Review eligible pull requests automatically
   automatic_reviews: true
   # Publish the validated result to GitHub
@@ -26,6 +35,9 @@ github:
 
 # Optional limits and endpoint overrides.
 advanced:
+  review_work:
+    # Use complete evidence batches for full review and human reassessment.
+    mode: unified
   endpoint:
     # Required to send requests to a custom API root
     allow_custom_endpoint: false
@@ -44,6 +56,8 @@ advanced:
     allow_data_egress: false
   resources:
     # Provider request timeout in seconds
-    timeout_seconds: 900
+    timeout_seconds: 60
     # Maximum provider calls for one review
-    max_provider_calls: 8
+    max_provider_calls: 64
+    # Whole-review wall clock deadline in seconds (up to the 1800s ceiling).
+    review_deadline_seconds: 1800
