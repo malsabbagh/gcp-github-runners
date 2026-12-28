@@ -4,7 +4,7 @@
   "locks": [
     {
       "path": "package-lock.json",
-      "sha256": "87637fe3a716b8bf08fbf526a2f047288cefd6694015a55bb30e8f93248a6361",
+      "sha256": "b34060390e530c67939586b72f64ce1537af1e2917f4eeff9d8e6ce631f8ef03",
       "role": "maintainer-and-runtime",
       "directRuntimeDeclarations": [
         {
@@ -809,7 +809,7 @@
     },
     {
       "path": "source-compatible/templates/package-lock.json",
-      "sha256": "2a76f00b94027889df80ed70e207800bd22602018fed667f438b2b17899978df",
+      "sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
       "role": "reference-only",
       "directRuntimeDeclarations": [
         {
@@ -947,7 +947,7 @@
         },
         {
           "package": "fast-uri",
-          "version": "3.1.8",
+          "version": "3.1.9",
           "location": "node_modules/fast-uri",
           "reachability": [
             "reference-runtime"
@@ -958,7 +958,7 @@
               "@google-cloud/functions-framework@3.5.1",
               "cloudevents@8.0.3",
               "ajv@8.20.0",
-              "fast-uri@3.1.8"
+              "fast-uri@3.1.9"
             ]
           },
           "owners": [
@@ -1161,7 +1161,7 @@
     },
     {
       "path": "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json",
-      "sha256": "c068ab48b690ecde3a887e89df404140aec1785b27107af1812e990b7135b14d",
+      "sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
       "role": "reference-only",
       "directRuntimeDeclarations": [
         {
@@ -1212,10 +1212,10 @@
         {
           "from": "<root>",
           "name": "axios",
-          "requested": "^1.20.0",
+          "requested": "^1.22.0",
           "kind": "runtime",
           "location": "node_modules/axios",
-          "version": "1.20.0",
+          "version": "1.22.0",
           "context": "reference-runtime"
         }
       ],
@@ -1275,7 +1275,7 @@
         },
         {
           "package": "body-parser",
-          "version": "1.20.8",
+          "version": "1.20.9",
           "location": "node_modules/body-parser",
           "reachability": [
             "reference-runtime"
@@ -1283,7 +1283,7 @@
           "representativePaths": {
             "reference-runtime": [
               "@google-cloud/functions-framework@3.5.1",
-              "body-parser@1.20.8"
+              "body-parser@1.20.9"
             ]
           },
           "owners": [
@@ -1337,14 +1337,14 @@
           ],
           "representativePaths": {
             "reference-runtime": [
-              "axios@1.20.0",
+              "axios@1.22.0",
               "form-data@4.0.6"
             ]
           },
           "owners": [
             {
               "package": "axios",
-              "version": "1.20.0",
+              "version": "1.22.0",
               "location": "node_modules/axios",
               "kind": "runtime",
               "requested": "^4.0.6"
