@@ -311,6 +311,11 @@ def main(env=None):
     limit = int(env["MAX_RUNNER_VMS"])
     if limit < 1:
         raise ValueError("Invalid VM ceiling")
+    raw_runners_per_vm = env.get("RUNNERS_PER_VM", "1")
+    if not re.fullmatch(r"[1-9][0-9]*", raw_runners_per_vm) or not 1 <= int(raw_runners_per_vm) <= 16:
+        raise ValueError("Invalid RUNNERS_PER_VM")
+    runners_per_vm = int(raw_runners_per_vm)
+    expected_profile = "trusted-private-one-job" if runners_per_vm == 1 else "trusted-private-multi-runner"
     build = env["BUILD_ID"]
     token = env.get("RESERVATION_TOKEN") or build
     pool = Pool(project, command(["auth", "print-access-token"]), env["FIRESTORE_DATABASE_ID"])
@@ -376,8 +381,8 @@ def main(env=None):
             forbidden = {"github-token", "github-pat", "github-secret", "github-token-secret", "github-token-secret-name", "docker-runner-image"}
             if forbidden.intersection(inherited) or any(re.search(r"(?:github.*(?:token|pat|secret)|credential)", k, re.I) for k in inherited):
                 raise ValueError("Worker template contains management credential metadata")
-            if inherited.get("runner-count") != "1" or inherited.get("worker-profile") != "trusted-private-one-job":
-                raise ValueError("Template must declare trusted private one-job profile")
+            if inherited.get("runner-count") != str(runners_per_vm) or inherited.get("worker-profile") != expected_profile:
+                raise ValueError("Template must declare matching trusted private worker profile and runner count")
             expires_at_ms = claimed["bootstrapExpiresAtMs"]
             # Metadata items are a repeated field: a create override replaces
             # the template's whole list. Preserve its validated safe fields,
@@ -386,7 +391,7 @@ def main(env=None):
                 "run-id": env["RUN_ID"], "job-id": env["JOB_ID"], "run-attempt": env.get("RUN_ATTEMPT") or "1",
                 "allocation-key": key, "reservation-token": token,
                 "allocation-broker-url": broker_url, "bootstrap-expires-at-ms": str(expires_at_ms),
-                "worker-profile": "trusted-private-one-job", "runner-count": "1"}
+                "worker-profile": expected_profile, "runner-count": str(runners_per_vm)}
             # gcloud's alternate delimiter preserves commas/newlines in scripts;
             # argv prevents branch/repository values from becoming shell code.
             delimiter = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
@@ -449,7 +454,7 @@ def main(env=None):
         if actual_unique_id != worker_unique_id:
             raise RuntimeError("Worker service account unique identity mismatch")
         bootstrap_expires = int(actual_metadata["bootstrap-expires-at-ms"])
-        if bootstrap_expires != claimed["bootstrapExpiresAtMs"] or actual_metadata.get("worker-profile") != "trusted-private-one-job" or actual_metadata.get("runner-count") != "1":
+        if bootstrap_expires != claimed["bootstrapExpiresAtMs"] or actual_metadata.get("worker-profile") != expected_profile or actual_metadata.get("runner-count") != str(runners_per_vm):
             raise RuntimeError("VM immutable worker profile/deadline mismatch")
         def active(entries, job):
             current = entries.get(key)

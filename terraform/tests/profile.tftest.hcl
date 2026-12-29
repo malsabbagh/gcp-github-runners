@@ -146,3 +146,33 @@ run "reject_excessive_pilot_duration" {
   variables { pilot_worker_max_runtime_seconds = 1801 }
   expect_failures = [var.pilot_worker_max_runtime_seconds]
 }
+run "multi_runner_per_vm_configuration" {
+  command = plan
+  variables {
+    max_runner_vms = 2
+    runners_per_vm = 4
+  }
+  assert {
+    condition     = local.runtime_environment.RUNNERS_PER_VM == "4" && google_compute_instance_template.worker.metadata["runner-count"] == "4" && google_compute_instance_template.worker.metadata["worker-profile"] == "trusted-private-multi-runner"
+    error_message = "Multi-runner configuration must propagate RUNNERS_PER_VM and distinct worker-profile metadata."
+  }
+  assert {
+    condition     = output.infrastructure_config.runners_per_vm == 4 && output.infrastructure_config.runner_count == 4 && output.infrastructure_config.max_concurrent_runners == 8
+    error_message = "Outputs must reflect configured runner density and total concurrent runner capacity."
+  }
+}
+run "reject_zero_runners_per_vm" {
+  command = plan
+  variables { runners_per_vm = 0 }
+  expect_failures = [var.runners_per_vm]
+}
+run "reject_excessive_runners_per_vm" {
+  command = plan
+  variables { runners_per_vm = 17 }
+  expect_failures = [var.runners_per_vm]
+}
+run "reject_fractional_runners_per_vm" {
+  command = plan
+  variables { runners_per_vm = 2.5 }
+  expect_failures = [var.runners_per_vm]
+}

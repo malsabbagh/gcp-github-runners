@@ -16,6 +16,8 @@ github_app_installation_id = "123456"
 github_repository_id = "123456"
 admin_subject = "123456789012345678901"
 max_runner_vms = 1
+# Default 1 preserves strict one-job VM isolation; set 2..16 for shared-VM ephemeral runner slots.
+# runners_per_vm = 1
 # False/paused defaults are deliberate until qualification evidence is reviewed.
 scheduler_paused = true
 runtime_readiness = {}

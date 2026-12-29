@@ -41,10 +41,11 @@ function issuedBinding(entry, job) {
       typeof entry.instanceCreationTimestamp !== 'string' ||
       !Number.isFinite(Date.parse(entry.instanceCreationTimestamp))) throw Error('ASSOCIATION_BINDING_UNKNOWN');
   const runnerId = positive(entry.runnerIdentity.id);
-  if (entry.runnerIdentity.name !== entry.name || entry.bootstrap.runnerName !== entry.name ||
+  const expectedRunnerName = entry.runnerName || entry.name;
+  if (entry.runnerIdentity.name !== expectedRunnerName || entry.bootstrap.runnerName !== expectedRunnerName ||
       positive(entry.bootstrap.runnerId) !== runnerId ||
       !equal(entry.bootstrap, parseObject(job.bootstrap))) throw Error('ASSOCIATION_BINDING_UNKNOWN');
-  return { runnerId, runnerName: entry.name, claimId: entry.bootstrap.claimId,
+  return { runnerId, runnerName: expectedRunnerName, claimId: entry.bootstrap.claimId,
     reservationToken: entry.token, instanceId: positive(entry.instanceId),
     instanceCreationTimestamp: entry.instanceCreationTimestamp };
 }
@@ -112,8 +113,9 @@ function createActualJobAssociation({ firestore, repositoryOwner, repositoryName
           return { status: 'preserved', reason: 'pool_unknown' };
         const candidates = rows.filter(([, entry]) => {
           const ids = [entry.runnerIdentity?.id, entry.bootstrap?.runnerId];
+          const expectedRunnerName = entry.runnerName || entry.name;
           return ids.some(id => id !== undefined && String(id) === runnerId) ||
-            entry.name === event.runner_name ||
+            expectedRunnerName === event.runner_name ||
             entry.runnerIdentity?.name === event.runner_name || entry.bootstrap?.runnerName === event.runner_name ||
             entry.actualJob?.key === actualKey;
         });

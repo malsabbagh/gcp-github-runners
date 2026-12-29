@@ -70,6 +70,15 @@ variable "max_runner_vms" {
     error_message = "Use an integer ceiling from 1 to 9999."
   }
 }
+variable "runners_per_vm" {
+  type        = number
+  default     = 1
+  description = "Number of concurrent ephemeral runners per Spot VM (1 preserves strict one-job isolation; 2..16 enables shared-VM multi-runner density with per-slot JIT tokens)."
+  validation {
+    condition     = var.runners_per_vm >= 1 && var.runners_per_vm <= 16 && floor(var.runners_per_vm) == var.runners_per_vm
+    error_message = "Use an integer runner count from 1 to 16."
+  }
+}
 variable "firestore_database_id" {
   type    = string
   default = "autoscaler-state"

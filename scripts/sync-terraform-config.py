@@ -33,8 +33,9 @@ def main():
     env = cfg.get('runtime_environment')
     if not isinstance(env, dict) or not env:
         raise ValueError('Terraform infrastructure_config.runtime_environment is required; use the current Terraform module.')
-    if env.get('RUNNERS_PER_VM') != '1':
-        raise ValueError('Only one-job workers are supported.')
+    runners_per_vm = env.get('RUNNERS_PER_VM')
+    if not isinstance(runners_per_vm, str) or not re.fullmatch(r'[1-9][0-9]*', runners_per_vm) or not 1 <= int(runners_per_vm) <= 16:
+        raise ValueError('RUNNERS_PER_VM must be an integer from 1 to 16.')
     for key, value in env.items():
         if key not in RUNTIME_KEYS or not isinstance(value, str) or chr(0) in value or '\n' in value or '\r' in value:
             raise ValueError('Invalid runtime environment entry.')

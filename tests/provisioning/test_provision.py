@@ -106,6 +106,38 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn("job-id=10", metadata)
         self.assertEqual(next(iter(self.entries.values()))["state"], "active")
 
+    def test_multi_runner_profile_propagates_and_rejects_mismatch(self):
+        ordinary = self.command
+        def multi_template(args):
+            raw = ordinary(args)
+            if args[:3] == ["compute", "instance-templates", "describe"]:
+                tpl = json.loads(raw)
+                items = tpl["properties"]["metadata"]["items"]
+                for item in items:
+                    if item["key"] == "worker-profile":
+                        item["value"] = "trusted-private-multi-runner"
+                    if item["key"] == "runner-count":
+                        item["value"] = "4"
+                return json.dumps(tpl)
+            return raw
+        with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", multi_template):
+            provision.main(dict(self.env, RUNNERS_PER_VM="4"))
+        create = next(call for call in self.calls if call[:3] == ["compute", "instances", "create"])
+        metadata = next(arg for arg in create if arg.startswith("--metadata="))
+        self.assertIn("runner-count=4", metadata)
+        self.assertIn("worker-profile=trusted-private-multi-runner", metadata)
+        self.assertEqual(next(iter(self.entries.values()))["state"], "active")
+
+        self.entries.clear(); self.pool.jobs.clear(); self.calls.clear(); self.live.clear()
+        with patch.object(provision, "Pool", lambda *_: self.pool), patch.object(provision, "command", ordinary):
+            with self.assertRaisesRegex(ValueError, "matching trusted private worker profile"):
+                provision.main(dict(self.env, RUNNERS_PER_VM="4"))
+        self.assertFalse(any(call[:3] == ["compute", "instances", "create"] for call in self.calls))
+
+        for bad in ("0", "17", "02", "abc"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Invalid RUNNERS_PER_VM"):
+                self.execute(RUNNERS_PER_VM=bad)
+
     def test_template_missing_subnetwork_and_actual_subnetwork_mismatch_fail_closed(self):
         ordinary = self.command
         def missing_subnet(args):

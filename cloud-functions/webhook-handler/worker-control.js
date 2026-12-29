@@ -59,10 +59,14 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
     }
   };
   async function authenticate(worker,assertion) {
-    if (!exact(worker,workerKeys) || workerKeys.some(k=>typeof worker[k]!=='string' && k!=='runnerId') ||
+    const allowedWorkerKeys = Object.hasOwn(worker || {}, 'slotIndex') ? [...workerKeys, 'slotIndex'] : workerKeys;
+    if (!exact(worker,allowedWorkerKeys) || workerKeys.some(k=>typeof worker[k]!=='string' && k!=='runnerId') ||
+        (Object.hasOwn(worker,'slotIndex') && (!Number.isSafeInteger(worker.slotIndex) || worker.slotIndex<0 || worker.slotIndex>=16)) ||
         !/^[a-f0-9-]{36}$/.test(worker.reservationToken)) throw Error('CONTROL_INVALID');
     const observed=await transaction(worker.allocationKey,state=> {
       const c=context(state),event=JSON.parse(state.job.event),e=state.entry;
+      const isMulti = Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1;
+      if (isMulti ? worker.slotIndex !== e.slotIndex : Object.hasOwn(worker,'slotIndex')) throw Error('CONTROL_REJECTED');
       if (worker.reservationToken!==c.bound.token || worker.instanceId!==c.bound.instanceId || worker.incarnation!==c.bound.instanceCreationTimestamp ||
           String(worker.runnerId)!==String(c.bound.runnerId) || worker.runnerName!==c.bound.runnerName ||
           worker.repositoryOwner!==event.repo_owner || worker.repositoryName!==event.repo_name ||

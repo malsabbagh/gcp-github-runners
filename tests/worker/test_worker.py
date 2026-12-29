@@ -133,7 +133,8 @@ class BootstrapTests(unittest.TestCase):
         identity = worker_identity()
         attrs = {'allocation-key': identity['allocationKey'], 'reservation-token': identity['reservationToken'],
             'repo-owner': 'example', 'repo-name': 'fixture', 'run-id': '1', 'job-id': '2', 'run-attempt': '1',
-            'allocation-broker-url': 'https://broker.example.invalid/bootstrap', 'bootstrap-expires-at-ms': '200000'}
+            'allocation-broker-url': 'https://broker.example.invalid/bootstrap', 'bootstrap-expires-at-ms': '200000',
+            'runner-count': '1'}
         def metadata(path):
             if path.startswith('instance/attributes/'):
                 return attrs[path.split('/')[-1]]
@@ -370,6 +371,148 @@ class ImageInstallerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     installer.install(lock, archive, root / 'runner')
                 self.assertFalse((root / 'runner').exists())
+
+
+class MultiRunnerBootstrapTests(unittest.TestCase):
+    def test_runner_count_and_slot_name_bounds(self):
+        for raw, expected in [(None, 1), ('', 1), ('1', 1), ('2', 2), ('4', 4), ('16', 16)]:
+            self.assertEqual(worker_module.parse_runner_count(raw), expected)
+        for bad in ('0', '01', '17', '-1', '2.5', 'two'):
+            with self.assertRaises(RuntimeError):
+                worker_module.parse_runner_count(bad)
+        self.assertEqual(worker_module.slot_runner_name('fixture-worker', 0, 1), 'fixture-worker')
+        self.assertEqual(worker_module.slot_runner_name('fixture-worker', 0, 2), 'fixture-worker-s0')
+        self.assertEqual(worker_module.slot_runner_name('fixture-worker', 15, 16), 'fixture-worker-s15')
+        long_vm = 'runner-' + ('a' * 31) + '-' + ('b' * 24)
+        self.assertEqual(len(long_vm), 63)
+        slot_name = worker_module.slot_runner_name(long_vm, 12, 16)
+        self.assertLessEqual(len(slot_name), 63)
+        self.assertTrue(slot_name.endswith('-' + ('b' * 24) + '-s12'))
+
+    def test_prepare_slot_dirs_isolates_state_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            s0, r0 = worker_module.prepare_slot_dirs(base, runner, 0)
+            s1, r1 = worker_module.prepare_slot_dirs(base, runner, 1)
+            self.assertNotEqual(s0, s1)
+            self.assertTrue(r0.is_file() and r1.is_file())
+            self.assertFalse(r0.is_symlink() or r1.is_symlink())
+            self.assertEqual(s0.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(s1.stat().st_mode & 0o777, 0o700)
+            (s0 / 'marker.txt').write_text('slot0')
+            self.assertFalse((s1 / 'marker.txt').exists())
+            with self.assertRaises(RuntimeError):
+                worker_module.prepare_slot_dirs(base, runner, 0)
+
+    def test_multi_runner_spawns_isolated_slots_with_distinct_jit_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            key0, key1 = 'a' * 64, 'd' * 64
+            tok0 = '00000000-0000-4000-8000-000000000001'
+            tok1 = '00000000-0000-4000-8000-000000000002'
+            attrs = {
+                'runner-count': '2',
+                'allocation-key': key0,
+                'reservation-token': tok0,
+                'repo-owner': 'example',
+                'repo-name': 'fixture',
+                'run-id': '1',
+                'job-id': '2',
+                'run-attempt': '1',
+                'allocation-broker-url': 'https://broker.example.invalid/bootstrap',
+                'bootstrap-expires-at-ms': '200000',
+            }
+            def metadata(path):
+                if path.startswith('instance/attributes/'):
+                    return attrs[path.split('/')[-1]]
+                if path == 'instance/id':
+                    return '3'
+                if path == 'instance/name':
+                    return 'fixture-worker'
+                return 'synthetic_assertion'
+            spawned = []
+            supervised_calls = []
+            def bounded(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                payload = json.loads(request.data)
+                if op == 'readiness':
+                    return json.dumps({'ok': True, 'ready': True}).encode()
+                if op == 'slot-readiness':
+                    self.assertEqual(payload, {'vmName': 'fixture-worker', 'instanceId': '3', 'slotIndex': 1})
+                    return json.dumps({
+                        'ok': True, 'ready': True, 'allocationKey': key1, 'reservationToken': tok1,
+                        'repositoryOwner': 'example', 'repositoryName': 'fixture',
+                        'runId': '1', 'jobId': '3', 'attempt': '1', 'slotIndex': 1,
+                        'bootstrapExpiresAtMs': 200000,
+                    }).encode()
+                slot = payload['slotIndex']
+                return json.dumps({
+                    'ok': True,
+                    'allocationKey': key0 if slot == 0 else key1,
+                    'instanceId': '3',
+                    'encodedJitConfig': f'synthetic_jit_slot_{slot}',
+                    'runnerId': 10 + slot,
+                    'runnerName': f'fixture-worker-s{slot}',
+                    'incarnation': '2026-10-05T00:00:00.000Z',
+                    'releaseBeforeMs': 190000,
+                }).encode()
+            def popen(argv, **kwargs):
+                spawned.append((argv, kwargs))
+                return types.SimpleNamespace(wait=lambda: 0, poll=lambda: 0, pid=900000 + len(spawned))
+            def supervise(worker, child, broker_url, meta, bnd, opener, marker, **kwargs):
+                supervised_calls.append((worker, kwargs))
+                return None
+            control_module = types.SimpleNamespace(supervise=supervise)
+            spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']), \
+                    patch.object(worker_module.subprocess, 'Popen', popen), patch.object(worker_module.signal, 'signal'), \
+                    patch.object(worker_module.importlib.util, 'spec_from_file_location', lambda *args: spec), \
+                    patch.object(worker_module.importlib.util, 'module_from_spec', lambda *args: control_module):
+                self.assertEqual(worker_module.main(), 0)
+            self.assertEqual(len(spawned), 2)
+            dirs = {kwargs['cwd'] for _, kwargs in spawned}
+            self.assertEqual(dirs, {str(base / 'slots/slot-0'), str(base / 'slots/slot-1')})
+            jits = {argv[2] for argv, _ in spawned}
+            self.assertEqual(jits, {'synthetic_jit_slot_0', 'synthetic_jit_slot_1'})
+            self.assertTrue(all(call[1].get('slot_mode') is True for call in supervised_calls))
+            for slot in (0, 1):
+                slot_dir = base / 'slots' / f'slot-{slot}'
+                self.assertTrue((slot_dir / 'consumed-startup.json').exists())
+                self.assertTrue((slot_dir / 'issued-runner.json').exists())
+                self.assertTrue((slot_dir / 'local-exit.json').exists())
+                issued = json.loads((slot_dir / 'issued-runner.json').read_text())
+                self.assertEqual(issued['runnerName'], f'fixture-worker-s{slot}')
+                self.assertEqual(issued['slotIndex'], slot)
+                markers = '\n'.join(p.read_text() for p in slot_dir.glob('*.json'))
+                self.assertNotIn('synthetic_jit_slot', markers)
+
+    def test_slot_mode_drain_checks_process_group_while_stop_checks_cgroup(self):
+        with patch.object(control, 'process_group_quiet', return_value=True):
+            # Drain succeeds even if shared VM cgroup is NOT quiet (sibling slot active).
+            ack = control.acknowledge(operation('drain'), worker_identity(),
+                types.SimpleNamespace(poll=lambda: 0, pid=999999), quiet=lambda: False, slot_mode=True)
+            self.assertEqual(ack['state'], 'drained')
+            # Stop STILL requires recursive cgroup_quiet().
+            self.assertIsNone(control.acknowledge(operation('stop'), worker_identity(),
+                types.SimpleNamespace(poll=lambda: 0, pid=999999), quiet=lambda: False, slot_mode=True))
+            stop_ack = control.acknowledge(operation('stop'), worker_identity(),
+                types.SimpleNamespace(poll=lambda: 0, pid=999999), quiet=lambda: True, slot_mode=True)
+            self.assertEqual(stop_ack['state'], 'stopped')
+        with patch.object(control, 'process_group_quiet', return_value=False):
+            self.assertIsNone(control.acknowledge(operation('drain'), worker_identity(),
+                types.SimpleNamespace(poll=lambda: 0, pid=999999), quiet=lambda: True, slot_mode=True))
 
 
 if __name__ == '__main__':

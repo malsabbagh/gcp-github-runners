@@ -74,19 +74,38 @@ def cgroup_quiet(proc=Path('/proc/self/cgroup'), root=Path('/sys/fs/cgroup')):
         return False
 
 
-def acknowledge(operation, worker, child, quiet=cgroup_quiet):
+def process_group_quiet(pid):
+    """Ensure the runner child's own process group has no surviving processes."""
+    try:
+        os.killpg(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False):
     operation = envelope(operation, worker)
     # No active-job graceful drain protocol is invented. A completed ephemeral
     # listener cannot pick up another job; live listeners and lingering job
     # processes must finish (or remain charged pending explicit recovery).
-    if child.poll() is None or not quiet():
+    if child.poll() is None:
+        return None
+    if slot_mode and operation['phase'] == 'drain':
+        # On a shared multi-runner VM, sibling slots share the systemd cgroup.
+        # Drain verifies this slot's own process group is empty; final stop still
+        # gates on recursive cgroup_quiet() across the entire VM unit.
+        if not process_group_quiet(child.pid):
+            return None
+    elif not quiet():
         return None
     return {'worker': worker, 'operation': operation,
             'state': 'drained' if operation['phase'] == 'drain' else 'stopped'}
 
 
 def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
-              clock_sleep=time.sleep, quiet=cgroup_quiet):
+              clock_sleep=time.sleep, quiet=cgroup_quiet, slot_mode=False, stop_event=None):
     url = urllib.parse.urlsplit(broker_url)
     if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('WORKER_CONTROL_REJECTED')
@@ -99,14 +118,14 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
             data=json.dumps(body, separators=(',', ':')).encode(), method='POST',
             headers={'Authorization': 'Bearer ' + assertion, 'Content-Type': 'application/json'})))
     seen = {}
-    while True:
+    while stop_event is None or not stop_event.is_set():
         try:
             response = request('poll', worker)
             if not isinstance(response, dict) or set(response) != {'ok', 'operation'} or response['ok'] is not True:
                 raise ValueError('WORKER_CONTROL_REJECTED')
             operation = response['operation']
             if operation is not None:
-                ack = acknowledge(operation, worker, child, quiet)
+                ack = acknowledge(operation, worker, child, quiet, slot_mode=slot_mode)
                 if ack:
                     phase = operation['phase']
                     if phase in seen and seen[phase] != operation:

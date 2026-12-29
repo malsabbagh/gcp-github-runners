@@ -9,9 +9,10 @@ const instanceId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.te
 function readKnownReceipt({entry, job}, {allowClaimed = false} = {}) {
   if (!entry || !job || entry.associationConflict || job.associationConflict) return null;
   const receipt = entry.bootstrap, mirror = parse(job.bootstrap);
+  const expectedRunnerName = entry.runnerName || entry.name;
   if (!receipt || receipt.version !== 1 || !isDeepStrictEqual(receipt, mirror) ||
       typeof receipt.claimId !== 'string' || !/^[a-f0-9-]{36}$/.test(receipt.claimId) || !id(receipt.runnerId) ||
-      receipt.runnerName !== entry.name || typeof entry.token !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.token) ||
+      receipt.runnerName !== expectedRunnerName || typeof entry.token !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.token) ||
       !instanceId(entry.instanceId) || typeof entry.instanceCreationTimestamp !== 'string' ||
       !Number.isFinite(Date.parse(entry.instanceCreationTimestamp))) return null;
   if (allowClaimed && !Array.isArray(receipt.runnerLabels)) return null;
@@ -48,7 +49,10 @@ function readTerminalProof(state, repositoryOwner, repositoryName) {
   if (!['active', 'retiring', 'orphaned'].includes(state.entry?.state) ||
       !knownReceipt(state)) return false;
   const owner = identity(parse(state.job.event));
-  if (owner.key !== state.key || owner.name !== state.entry.name) return false;
+  const isReusedSlot = state.entry.reusedVm === true &&
+    Number.isSafeInteger(state.entry.runnersPerVm) && state.entry.runnersPerVm > 1 &&
+    typeof state.entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(state.entry.hostAllocationKey);
+  if (owner.key !== state.key || (!isReusedSlot && owner.name !== state.entry.name)) return false;
   const actual = state.entry.actualJob;
   if (actual || state.job.actualJob || state.job.actualCompletion) {
     return typeof actual?.repositoryOwner === 'string' && typeof actual?.repositoryName === 'string' &&
