@@ -63,10 +63,16 @@ def write_restricted_file(path: Path, content: str, *, exclusive: bool = False) 
     """Write UTF-8 text atomically with mode 0600 on POSIX."""
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else os.O_TRUNC)
+    if os.name == 'posix':
+        flags |= getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(path, flags, 0o600)
+    if os.name == 'posix' and hasattr(os, 'fchmod'):
+        try:
+            os.fchmod(descriptor, 0o600)
+        except Exception:
+            os.close(descriptor)
+            raise
     with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
-        if os.name == 'posix' and hasattr(os, 'fchmod'):
-            os.fchmod(handle.fileno(), 0o600)
         handle.write(content)
     if os.name == 'posix':
         os.chmod(path, 0o600)
@@ -277,13 +283,20 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     terraform_bin = _resolve_cli('terraform')
     gh_bin = _resolve_cli('gh')
     repo_root = _resolve_root(root)
-    url_proc = subprocess.run(
-        [terraform_bin, f'-chdir={repo_root / "terraform"}', 'output', '-raw', 'webhook_url'],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        url_proc = subprocess.run(
+            [terraform_bin, f'-chdir={repo_root / "terraform"}', 'output', '-raw', 'webhook_url'],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as error:
+        detail = _sanitize_stderr(error.stderr)
+        message = f'Terraform webhook_url output failed: {detail}' if detail else 'Terraform webhook_url output failed.'
+        raise ValueError(message) from None
     url = url_proc.stdout.strip()
+    if not url:
+        raise ValueError('A deployed HTTPS webhook_url output is required.')
     _validate_webhook_url(url)
     owner = _prompt_line('GitHub repository owner: ', secret=False, input_fn=input_fn)
     repo = _prompt_line('GitHub repository name: ', secret=False, input_fn=input_fn)
@@ -330,8 +343,8 @@ def run_prepare_destroy_plan(argv: list[str], *, root: Path | None = None) -> in
             [terraform_bin, f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
             check=True,
         )
-    except subprocess.CalledProcessError:
-        raise ValueError('Terraform destroy plan failed; review Terraform diagnostics above.') from None
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'Terraform destroy plan failed (exit {error.returncode}); review Terraform diagnostics above.') from None
     finally:
         if previous_umask is not None:
             os.umask(previous_umask)

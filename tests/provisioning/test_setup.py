@@ -339,6 +339,16 @@ class SetupTests(unittest.TestCase):
         old_node = self.run_shell("check-prerequisites.sh")
         self.assertNotEqual(old_node.returncode, 0)
         self.assertIn("Node.js 24 or newer is required.", old_node.stdout)
+        # Reject --deploy flag directly at shim boundary.
+        deploy_arg = self.run_shell("check-prerequisites.sh", "--deploy")
+        self.assertNotEqual(deploy_arg.returncode, 0)
+        self.assertIn("Direct deployment is disabled", deploy_arg.stderr)
+        # Missing webhook_url output surfaces sanitized ValueError message.
+        self.cli("terraform", "import sys; sys.stderr.write('Error: missing output https://secret.example/x\\n'); raise SystemExit(1)")
+        failed_hook = self.run_shell("setup-webhook.sh")
+        self.assertNotEqual(failed_hook.returncode, 0)
+        self.assertIn("Terraform webhook_url output failed:", failed_hook.stderr)
+        self.assertNotIn("secret.example", failed_hook.stderr)
 
     def test_prepare_destroy_plan_only_plans_and_rejects_args(self):
         result = self.run_shell("destroy-resources.sh")
