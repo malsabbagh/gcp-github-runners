@@ -26,17 +26,17 @@
   },
   "schema_version": 2,
   "selected_source": {
-    "commit": "34e9ba6d1b7a9ad2e1aae39f0da56e0dd1279add",
-    "tree": "94a991a8cd8aa362818fc6de031cab02c23b3910",
+    "commit": "54c55af2e4b6b062973baf85fc9375e2a50ea27b",
+    "tree": "ab48a2acebacfa8f009cab3d9a8fba751cf73d08",
     "sha256": {
-      "deployment/archive-manifest.json": "f6b671f2b60a83ea84efcb8b26c7293e1c0d37b308459b19f9c0602aa0457f9c",
-      "deployment/archive-source-map.json": "f1f7720113443761f0f094c7baf98960d3e43e4a55b1f1f90655fc527d03e85c",
+      "deployment/archive-manifest.json": "a9f84e395f8d97ac6c247d3f132f0fbd628ee97645ce3746d1f1322cd7a46ff0",
+      "deployment/archive-source-map.json": "0d1fc67eaf2ca727c57dae38fa20c632b555debd1abc55d2824bebdb627375df",
       "deployment/dependency-inventory.json": "69e236724b99abd8315e2be224769cff634a88f7bf86ccc276fec8a8caf99ab0",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",
       "cloud-functions/webhook-handler/deployment-runtime.js": "21f8dacadfb456ff2489e3ac7a484e5ab4944582039b961415fd268d8aa2c99d"
     },
-    "selection_context": "Committed zero-symlink runner installer, v2.338.2 release pin, and opt-in bounded image-builder profile. Current source qualification is pending. Do not borrow live or prior-build evidence."
+    "selection_context": "Direct Cloud Run v2 provisioner with Cloud Tasks OIDC dispatch, template subnetwork verification, and legacy Cloud Build fallback. Current source qualification is pending. Do not borrow live or prior-build evidence."
   },
   "flag_requirements": {
     "WEBHOOK_ENABLED": [
