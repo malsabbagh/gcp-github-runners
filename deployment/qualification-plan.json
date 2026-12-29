@@ -26,10 +26,10 @@
   },
   "schema_version": 2,
   "selected_source": {
-    "commit": "54c55af2e4b6b062973baf85fc9375e2a50ea27b",
-    "tree": "ab48a2acebacfa8f009cab3d9a8fba751cf73d08",
+    "commit": "10468b537cb740eaa520cda10a3f1aa5907986ad",
+    "tree": "45aa808c93cbbc3a67d9e028748a3517fc9d5df4",
     "sha256": {
-      "deployment/archive-manifest.json": "a9f84e395f8d97ac6c247d3f132f0fbd628ee97645ce3746d1f1322cd7a46ff0",
+      "deployment/archive-manifest.json": "bf57367011ae27398df8dcd572f33e570f22afc2f8662176fd5d7b1f4bca4d46",
       "deployment/archive-source-map.json": "0d1fc67eaf2ca727c57dae38fa20c632b555debd1abc55d2824bebdb627375df",
       "deployment/dependency-inventory.json": "69e236724b99abd8315e2be224769cff634a88f7bf86ccc276fec8a8caf99ab0",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
