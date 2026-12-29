@@ -49,6 +49,9 @@ def main(argv=None):
 
     pwsh_bin = os.environ.get('POWERSHELL_BIN') or shutil.which('pwsh')
     require_pwsh = args.require_pwsh or args.only_powershell or os.environ.get('CI_REQUIRE_PWSH') == '1'
+    if args.skip_pwsh and require_pwsh:
+        print('--skip-pwsh cannot be combined with --require-pwsh, --only-powershell, or CI_REQUIRE_PWSH=1.', file=sys.stderr)
+        return 2
 
     if args.only_powershell:
         if not has_ps_dir:

@@ -65,9 +65,25 @@ def write_restricted_file(path: Path, content: str, *, exclusive: bool = False) 
     flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else os.O_TRUNC)
     descriptor = os.open(path, flags, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+        if os.name == 'posix' and hasattr(os, 'fchmod'):
+            os.fchmod(handle.fileno(), 0o600)
         handle.write(content)
     if os.name == 'posix':
         os.chmod(path, 0o600)
+
+
+def _sanitize_stderr(stderr: str | None) -> str:
+    if not stderr:
+        return ''
+    for line in stderr.splitlines():
+        cleaned = line.strip()
+        if not cleaned:
+            continue
+        cleaned = re.sub(r'https?://\S+', '[redacted-url]', cleaned)
+        cleaned = re.sub(r'(?i)(bearer|token|secret|password|key)\s*[:=]\s*\S+', r'\1=[redacted]', cleaned)
+        cleaned = re.sub(r'\x1b\[[0-9;]*m', '', cleaned)
+        return cleaned[:160]
+    return ''
 
 
 def _prompt_line(prompt: str, *, secret: bool = False, input_fn=None) -> str:
@@ -116,8 +132,11 @@ def _resolve_cli(name: str) -> str:
     return resolved
 
 
-def run_check_prerequisites() -> int:
+def run_check_prerequisites(argv: list[str] | None = None) -> int:
     """Inspect local CLI availability and minimum runtimes without cloud calls."""
+    if argv:
+        reject_deploy_flag(argv)
+        raise ValueError('check-prerequisites accepts no arguments.')
     missing = 0
     for cli in ('git', 'node', 'npm', 'python3', 'terraform', 'gcloud', 'gh'):
         if cli == 'python3' and shutil.which('python3') is None and shutil.which('python') is not None:
@@ -199,8 +218,10 @@ def run_sync_terraform_config(argv: list[str], *, root: Path | None = None) -> i
             capture_output=True,
             text=True,
         )
-    except subprocess.CalledProcessError:
-        raise ValueError('Terraform output command failed.') from None
+    except subprocess.CalledProcessError as error:
+        detail = _sanitize_stderr(error.stderr)
+        message = f'Terraform output command failed: {detail}' if detail else 'Terraform output command failed.'
+        raise ValueError(message) from None
     try:
         cfg = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -309,6 +330,8 @@ def run_prepare_destroy_plan(argv: list[str], *, root: Path | None = None) -> in
             [terraform_bin, f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
             check=True,
         )
+    except subprocess.CalledProcessError:
+        raise ValueError('Terraform destroy plan failed; review Terraform diagnostics above.') from None
     finally:
         if previous_umask is not None:
             os.umask(previous_umask)
@@ -334,7 +357,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         return 0
     command, rest = args[0], args[1:]
     if command == 'check-prerequisites':
-        return run_check_prerequisites()
+        return run_check_prerequisites(rest)
     if command == 'setup':
         return run_setup(rest, allow_clean_flag=False, root=root)
     if command == 'setup-clean':

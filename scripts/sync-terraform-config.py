@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compatibility shim delegating to scripts/operator_cli.py sync-terraform-config."""
 from pathlib import Path
+import json
+import subprocess
 import sys
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -17,6 +19,6 @@ def main() -> int:
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except Exception as error:
+    except (ValueError, KeyError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         print(str(error) if isinstance(error, ValueError) else 'Configuration command failed.', file=sys.stderr)
         raise SystemExit(1)
