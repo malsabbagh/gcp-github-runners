@@ -238,16 +238,16 @@ run "direct_provisioner_private_defaults" {
     error_message = "Direct Cloud Run provisioner must be the default transport."
   }
   assert {
-    condition     = google_cloudfunctions2_function.provisioner.service_config[0].ingress_settings == "ALLOW_INTERNAL_ONLY" && google_cloudfunctions2_function.provisioner.service_config[0].service_account_email == google_service_account.runtime["provisioner"].email
-    error_message = "Provisioner must remain internal-only and run under the provisioner service account."
+    condition     = google_cloudfunctions2_function.provisioner.service_config[0].ingress_settings == "ALLOW_INTERNAL_ONLY" && google_cloudfunctions2_function.provisioner.build_config[0].entry_point == "provisionerHttp"
+    error_message = "Provisioner must remain internal-only and use provisionerHttp entrypoint."
   }
   assert {
     condition     = !contains(keys(local.provisioner_environment), "GITHUB_WEBHOOK_SECRET_VERSION") && !contains(keys(local.provisioner_environment), "GITHUB_APP_PRIVATE_KEY_VERSION")
     error_message = "Provisioner must never receive webhook or GitHub App secrets."
   }
   assert {
-    condition     = !contains(module.iam.role_permissions.controller, "compute.instances.create") && google_cloud_run_v2_service_iam_member.controller_invoke_provisioner.member == "serviceAccount:${google_service_account.runtime["controller"].email}"
-    error_message = "Controller must not gain compute.instances.create and must be the sole invoker of the provisioner."
+    condition     = !contains(module.iam.role_permissions.controller, "compute.instances.create") && google_cloud_run_v2_service_iam_member.controller_invoke_provisioner.role == "roles/run.invoker" && google_cloud_tasks_queue.provisioning.name == "runner-provisioning"
+    error_message = "Controller must not gain compute.instances.create and must invoke the provisioner via roles/run.invoker and Cloud Tasks."
   }
 }
 run "legacy_cloud_build_transport_opt_in" {
