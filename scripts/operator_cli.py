@@ -106,6 +106,13 @@ def _resolve_root(root: Path | None) -> Path:
     return DEFAULT_ROOT if root is None else Path(root)
 
 
+def _resolve_cli(name: str) -> str:
+    resolved = shutil.which(name)
+    if resolved is None:
+        raise ValueError(f'Missing prerequisite: {name}')
+    return resolved
+
+
 def run_check_prerequisites() -> int:
     """Inspect local CLI availability and minimum runtimes without cloud calls."""
     missing = 0
@@ -118,9 +125,10 @@ def run_check_prerequisites() -> int:
         else:
             print(f'{cli}: missing')
             missing = 1
-    if shutil.which('node') is not None:
+    node_bin = shutil.which('node')
+    if node_bin is not None:
         result = subprocess.run(
-            ['node', '-p', 'Number(process.versions.node.split(".")[0])'],
+            [node_bin, '-p', 'Number(process.versions.node.split(".")[0])'],
             capture_output=True,
             text=True,
         )
@@ -182,7 +190,7 @@ def run_sync_terraform_config(argv: list[str], *, root: Path | None = None) -> i
     args = parser.parse_args(argv)
     repo_root = _resolve_root(root)
     result = subprocess.run(
-        ['terraform', f'-chdir={repo_root / "terraform"}', 'output', '-json', 'infrastructure_config'],
+        [_resolve_cli('terraform'), f'-chdir={repo_root / "terraform"}', 'output', '-json', 'infrastructure_config'],
         check=True,
         capture_output=True,
         text=True,
@@ -236,12 +244,11 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     reject_deploy_flag(argv)
     if argv:
         raise ValueError('setup-webhook accepts no positional arguments.')
-    for cli in ('terraform', 'gh'):
-        if shutil.which(cli) is None:
-            raise ValueError(f'Missing prerequisite: {cli}')
+    terraform_bin = _resolve_cli('terraform')
+    gh_bin = _resolve_cli('gh')
     repo_root = _resolve_root(root)
     url_proc = subprocess.run(
-        ['terraform', f'-chdir={repo_root / "terraform"}', 'output', '-raw', 'webhook_url'],
+        [terraform_bin, f'-chdir={repo_root / "terraform"}', 'output', '-raw', 'webhook_url'],
         check=True,
         capture_output=True,
         text=True,
@@ -268,7 +275,7 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     })
     # Pipe via stdin and suppress stdout/stderr because responses can contain credentials.
     result = subprocess.run(
-        ['gh', 'api', '--method', 'POST', f'repos/{owner}/{repo}/hooks', '--input', '-'],
+        [gh_bin, 'api', '--method', 'POST', f'repos/{owner}/{repo}/hooks', '--input', '-'],
         input=payload,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -285,13 +292,12 @@ def run_prepare_destroy_plan(argv: list[str], *, root: Path | None = None) -> in
     reject_deploy_flag(argv)
     if argv:
         raise ValueError('This command only prepares a destroy plan and accepts no arguments.')
-    if shutil.which('terraform') is None:
-        raise ValueError('Missing prerequisite: terraform')
+    terraform_bin = _resolve_cli('terraform')
     repo_root = _resolve_root(root)
     if os.name == 'posix':
         os.umask(0o077)
     subprocess.run(
-        ['terraform', f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
+        [terraform_bin, f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
         check=True,
     )
     print('Prepared ignored terraform/destroy.tfplan. Review ownership, active workers and retained data before separately approving/applying it.')
