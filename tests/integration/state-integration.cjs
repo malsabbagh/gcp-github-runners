@@ -4,12 +4,12 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {python} = require('./python-process.cjs');
 const {Firestore} = require('@google-cloud/firestore');
-const {coordinator, identity} = require('../../cloud-functions/webhook-handler/provisioning-state');
-const {createAllocationBootstrapStore} = require('../../cloud-functions/webhook-handler/allocation-bootstrap-store');
-const {createAllocationBootstrapBroker} = require('../../cloud-functions/webhook-handler/allocation-bootstrap-broker');
-const {createActualJobAssociation, validatedActualCompletion} = require('../../cloud-functions/webhook-handler/actual-job-association');
-const {createWaitingRecovery} = require('../../cloud-functions/webhook-handler/waiting-recovery');
-const {createAllocationRecovery} = require('../../cloud-functions/webhook-handler/allocation-recovery');
+const {coordinator, identity} = require('../../cloud-functions/webhook-handler/provisioning/provisioning-state');
+const {createAllocationBootstrapStore} = require('../../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store');
+const {createAllocationBootstrapBroker} = require('../../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+const {createActualJobAssociation, validatedActualCompletion} = require('../../cloud-functions/webhook-handler/worker-control/actual-job-association');
+const {createWaitingRecovery} = require('../../cloud-functions/webhook-handler/recovery/waiting-recovery');
+const {createAllocationRecovery} = require('../../cloud-functions/webhook-handler/recovery/allocation-recovery');
 if (process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:18080' ||
     process.env.GOOGLE_CLOUD_PROJECT !== 'demo-gcp-runner-local' ||
     process.env.FIRESTORE_DATABASE_ID !== 'runner-local-state') throw Error('Explicit synthetic loopback target required');

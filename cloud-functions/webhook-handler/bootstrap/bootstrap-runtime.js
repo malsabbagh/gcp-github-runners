@@ -1,7 +1,7 @@
 'use strict';
 const { BootstrapDenied, createAllocationBootstrapStore } = require('./allocation-bootstrap-store');
 const { createGoogleManagedInstanceVerifier } = require('./managed-instance-verifier');
-const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('./github-app-runner-adapter');
+const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('../admission/github-app-runner-adapter');
 const { createAllocationBootstrapBroker } = require('./allocation-bootstrap-broker');
 const { createBootstrapHttpHandler } = require('./bootstrap-http');
 

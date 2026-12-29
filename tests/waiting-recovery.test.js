@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createWaitingRecovery} = require('../cloud-functions/webhook-handler/waiting-recovery');
-const {createScheduledRecovery} = require('../cloud-functions/webhook-handler/scheduled-recovery');
-const {coordinator,identity} = require('../cloud-functions/webhook-handler/provisioning-state');
+const {createWaitingRecovery} = require('../cloud-functions/webhook-handler/recovery/waiting-recovery');
+const {createScheduledRecovery} = require('../cloud-functions/webhook-handler/recovery/scheduled-recovery');
+const {coordinator,identity} = require('../cloud-functions/webhook-handler/provisioning/provisioning-state');
 const event = job => ({action:'queued',verifiedWebhook:true,repo_owner:'example',repo_name:'repository',run_id:'100',job_id:String(job),run_attempt:'1',labels:['self-hosted','gcp-one-job']});
 function database(initial = []) {
   const docs = new Map(initial);

@@ -435,7 +435,7 @@ function createDirectProvisioner({
 function createProductionProvisioner({ environment = process.env, clients = {}, verifyToken } = {}) {
   const { Firestore } = require('@google-cloud/firestore');
   const { InstancesClient, InstanceTemplatesClient } = require('@google-cloud/compute');
-  const { createGoogleInvocationVerifier } = require('./deployment-runtime');
+  const { createGoogleInvocationVerifier } = require('../runtime/deployment-runtime');
   const project = environment.GOOGLE_CLOUD_PROJECT;
   const firestore = clients.firestore || new Firestore({ databaseId: environment.FIRESTORE_DATABASE_ID });
   const compute = clients.compute || new InstancesClient();
@@ -462,7 +462,7 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     pilotWorkerMaxRuntimeSeconds: environment.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined
       ? undefined : Number(environment.PILOT_WORKER_MAX_RUNTIME_SECONDS),
     runnerZones: environment.RUNNER_ZONES_JSON
-      ? require('./infrastructure-config').parseRunnerZones(environment, environment.DEFAULT_ZONE)
+      ? require('../runtime/infrastructure-config').parseRunnerZones(environment, environment.DEFAULT_ZONE)
       : undefined,
     authenticate,
   });

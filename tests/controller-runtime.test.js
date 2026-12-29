@@ -1,8 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createControllerRuntime} = require('../cloud-functions/webhook-handler/controller-runtime');
-const {createControllerProfile} = require('../cloud-functions/webhook-handler/controller-profile');
+const {createControllerRuntime} = require('../cloud-functions/webhook-handler/runtime/controller-runtime');
+const {createControllerProfile} = require('../cloud-functions/webhook-handler/runtime/controller-profile');
 const authority = {expectedAudience: 'https://controller.example.invalid', expectedCallerSubject: '111111', schedulerSubject: '222222'};
 const principal = {verified: true, audience: authority.expectedAudience, subject: authority.expectedCallerSubject, role: 'admin'};
 const allocation = {key: 'a'.repeat(64), token: '11111111-1111-4111-8111-111111111111',

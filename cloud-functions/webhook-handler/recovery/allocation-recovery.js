@@ -4,7 +4,7 @@
 // registration/mint or inventory-based absence inference exists in this module.
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
-const { validRoutingLabels } = require('./runner-labels');
+const { validRoutingLabels } = require('../admission/runner-labels');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function problem() { throw new Error('RECOVERY_INPUT_INVALID'); }
@@ -75,7 +75,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) problem();
   // Root composes its pure source-derived job identity helper. Injection allows
   // fixture qualification without loading the controller or initializing SDKs.
-  const identify = identity || require('./job-identity').identity;
+  const identify = identity || require('../admission/job-identity').identity;
   if (typeof identify !== 'function') problem();
   const poolRef = firestore.collection('provisioning_pools').doc('global');
   const jobRef = key => firestore.collection('job_provisioning').doc(key);

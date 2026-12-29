@@ -1,8 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createProvisionerDispatcher } = require('../cloud-functions/webhook-handler/provisioner-dispatcher');
-const { BuildNotSubmitted } = require('../cloud-functions/webhook-handler/provisioning-state');
+const { createProvisionerDispatcher } = require('../cloud-functions/webhook-handler/provisioning/provisioner-dispatcher');
+const { BuildNotSubmitted } = require('../cloud-functions/webhook-handler/provisioning/provisioning-state');
 
 const ALLOC = { key: 'a'.repeat(64), name: 'runner-example-repo-' + 'a'.repeat(24) };
 const TOKEN = '11111111-2222-3333-4444-555555555555';

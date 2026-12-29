@@ -114,8 +114,8 @@ class LocalConfigurationTests(unittest.TestCase):
             self.assertEqual(LAUNCHER.verify_observation(root, record, ('one.py', 'two.py')), ['unexpected:other.py'])
 
     def test_observation_binds_production_adapters_and_rejects_the_historical_harness_only_manifest(self):
-        production = 'cloud-functions/webhook-handler/provision-runner.py'
-        coordinator = 'cloud-functions/webhook-handler/provisioning-state.js'
+        production = 'cloud-functions/webhook-handler/provisioning/provision-runner.py'
+        coordinator = 'cloud-functions/webhook-handler/provisioning/provisioning-state.js'
         hashes = LAUNCHER.evidence_hashes(LAUNCHER.ROOT)
         self.assertIn(production, hashes)
         self.assertIn(coordinator, hashes)

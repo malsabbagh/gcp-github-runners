@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('qualification_packet', Path(__file__).with_name('packet.py'))
 PACKET = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKET)
-COMMIT = 'f1886ea4b514c595d6fccfaa93759a7569a5ddf3'
-TREE = '1d0214910aae5d07f37d54d2dd4b2a089c175081'
+COMMIT = '2a0c8ce39242383a4eea3271166eda155ae52f79'
+TREE = '37bd3e8b8af756fdae99ab8544ff7b7e20126f0b'
 
 
 class PacketTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(report['preparation_complete'])
             self.assertFalse(report['execution_authorized'])
 
-            missing = 'cloud-functions/webhook-handler/deployment-runtime.js'
+            missing = 'cloud-functions/webhook-handler/runtime/deployment-runtime.js'
             (source / missing).unlink()
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
@@ -163,7 +163,7 @@ class PacketTests(unittest.TestCase):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes((ROOT / name).read_bytes())
-            adapter = root / 'cloud-functions/webhook-handler/deployment-runtime.js'
+            adapter = root / 'cloud-functions/webhook-handler/runtime/deployment-runtime.js'
             adapter.unlink()
             canary = root / 'unrelated.txt'
             canary.write_text('UNRELATED_FIXTURE')

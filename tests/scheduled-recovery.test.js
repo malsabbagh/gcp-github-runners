@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createScheduledRecovery}=require('../cloud-functions/webhook-handler/scheduled-recovery');
+const {createScheduledRecovery}=require('../cloud-functions/webhook-handler/recovery/scheduled-recovery');
 const authority={expectedAudience:'https://management.example.invalid',adminSubject:'admin-subject',schedulerSubject:'scheduler-subject'};
 const principal={verified:true,audience:authority.expectedAudience,subject:authority.schedulerSubject,role:'scheduler'};
 function fixture({enabled=true,batchSize=2,authenticateInvocation=async()=>principal}={}) {

@@ -1,11 +1,11 @@
 'use strict';
-const { readBootstrapConfiguration, createBootstrapRuntime } = require('./bootstrap-runtime');
-const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('./github-app-runner-adapter');
-const { createRetirementController } = require('../cleanup-function/retirement-controller');
-const { createActualJobAssociation } = require('./actual-job-association');
-const { createAllocationRecovery } = require('./allocation-recovery');
-const { createLifecycleDispatcher } = require('../cleanup-function/lifecycle-dispatcher');
-const { createScheduledRecovery } = require('./scheduled-recovery');
+const { readBootstrapConfiguration, createBootstrapRuntime } = require('../bootstrap/bootstrap-runtime');
+const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('../admission/github-app-runner-adapter');
+const { createRetirementController } = require('../../cleanup-function/retirement-controller');
+const { createActualJobAssociation } = require('../worker-control/actual-job-association');
+const { createAllocationRecovery } = require('../recovery/allocation-recovery');
+const { createLifecycleDispatcher } = require('../../cleanup-function/lifecycle-dispatcher');
+const { createScheduledRecovery } = require('../recovery/scheduled-recovery');
 
 // Source-only composition for the management identity. The caller supplies the
 // controller's existing clients and canonical labels; no parallel state store.
@@ -61,7 +61,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
   const dispatcher = createLifecycleDispatcher({firestore, compute, runnerAdapter, workerControl,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     dispatchEnabled, workerDrainQualified, workerStopQualified, approvedQuiescence});
-  const waitingRecovery = require('./waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
+  const waitingRecovery = require('../recovery/waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
   const scheduler = createScheduledRecovery({firestore, recovery, retirement, dispatcher,waitingRecovery,
     enabled: scheduledEnabled, batchSize: infrastructureConfig.RECONCILIATION_BATCH_SIZE,
     authenticateInvocation, expectedAudience, expectedCallerSubject, adminSubject, schedulerSubject});

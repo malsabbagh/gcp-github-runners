@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createGitHubAppRunnerAdapter} = require('../cloud-functions/webhook-handler/github-app-runner-adapter');
+const {createGitHubAppRunnerAdapter} = require('../cloud-functions/webhook-handler/admission/github-app-runner-adapter');
 const binding = {runnerId: 7, expectedName: 'fixture-worker', expectedLabels: ['self-hosted', 'fixture-route']};
 async function fixture({status, runner, permissions = {administration: 'write'}} = {}) {
   const routes = [];

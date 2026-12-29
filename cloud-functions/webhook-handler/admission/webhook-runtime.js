@@ -3,13 +3,13 @@ const { SecretManagerServiceClient } = require("@google-cloud/secret-manager");
 const { Firestore } = require("@google-cloud/firestore");
 const { InstancesClient } = require("@google-cloud/compute");
 const crypto = require("node:crypto");
-const { coordinator, identity, BuildNotSubmitted } = require("./provisioning-state");
-const { createProvisionerDispatcher } = require("./provisioner-dispatcher");
+const { coordinator, identity, BuildNotSubmitted } = require("../provisioning/provisioning-state");
+const { createProvisionerDispatcher } = require("../provisioning/provisioner-dispatcher");
 const { validRoutingLabels } = require("./runner-labels");
-const { createActualJobAssociation } = require("./actual-job-association");
-const { createAllocationRecovery } = require("./allocation-recovery");
-const { readInfrastructureConfiguration, validateConfiguration } = require("./infrastructure-config");
-const { readBootstrapConfiguration } = require("./bootstrap-runtime");
+const { createActualJobAssociation } = require("../worker-control/actual-job-association");
+const { createAllocationRecovery } = require("../recovery/allocation-recovery");
+const { readInfrastructureConfiguration, validateConfiguration } = require("../runtime/infrastructure-config");
+const { readBootstrapConfiguration } = require("../bootstrap/bootstrap-runtime");
 const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require("./github-app-runner-adapter");
 
 

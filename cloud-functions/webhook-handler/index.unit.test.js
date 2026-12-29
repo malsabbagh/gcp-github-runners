@@ -1,5 +1,5 @@
 'use strict';
-const {createWebhookRuntime}=require('./webhook-runtime');
+const {createWebhookRuntime}=require('./admission/webhook-runtime');
 const {load}=require('../../tests/provisioning/harness.cjs');
 const crypto=require('node:crypto');
 afterEach(()=>jest.restoreAllMocks());
@@ -23,7 +23,7 @@ test('store and secret failures stay retryable; no false successful evidence',as
 });
 test('build request keeps provisioning script and distinct identities and refuses unreserved creation',async()=> {
   const fs=require('node:fs'),path=require('node:path');
-  const script=fs.readFileSync(path.join(__dirname,'provision-runner.py'),'utf8');
+  const script=fs.readFileSync(path.join(__dirname,'provisioning','provision-runner.py'),'utf8');
   const expectedSha=crypto.createHash('sha256').update(script,'utf8').digest('hex');
   const t=load();await expect(t.handler.createVMInstance('example','repo')).rejects.toThrow('Durable reservation');
   await t.request();const build=t.calls.builds[0].build;

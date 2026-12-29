@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createManagementHttpHandler} = require('../cloud-functions/webhook-handler/management-http');
+const {createManagementHttpHandler} = require('../cloud-functions/webhook-handler/runtime/management-http');
 const authority = {expectedAudience: 'https://management.example.invalid', adminSubject: 'admin-subject', schedulerSubject: 'scheduler-subject'};
 const ownership = {key: 'a'.repeat(64), token: '11111111-1111-4111-8111-111111111111', name: 'fixture-worker',
   zone: 'us-central1-a', project: 'example-project', instanceId: '12345',

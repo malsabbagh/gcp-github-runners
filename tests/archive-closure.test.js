@@ -29,7 +29,7 @@ function fixture() {
     {path: 'package.json', kind: 'file', content: JSON.stringify(pkg)},
     {path: 'package-lock.json', kind: 'file', content: JSON.stringify(lock)},
     {path: 'controller-entry.js', kind: 'file', content: 'fixture-entry'},
-    {path: 'cloud-functions/webhook-handler/controller-profile.js', kind: 'file', content: 'fixture-profile'},
+    {path: 'cloud-functions/webhook-handler/runtime/controller-profile.js', kind: 'file', content: 'fixture-profile'},
     {path: 'cloud-functions/cleanup-function/retirement-controller.js', kind: 'file', content: 'fixture-retirement'},
     {path: 'cloud-functions/cleanup-function/runner-cleanup.sh', kind: 'file', content: 'fixture-helper'}
   ];
@@ -37,10 +37,10 @@ function fixture() {
     entry: 'controller-entry.js', rootPackage: 'package.json', packageLock: 'package-lock.json',
     files: files.map(row => ({path: row.path, sha256: hash(row.content)}))};
   const importDescriptors = [
-    {from: 'controller-entry.js', specifier: './cloud-functions/webhook-handler/controller-profile', kind: 'lazy'},
-    {from: 'cloud-functions/webhook-handler/controller-profile.js', specifier: '../cleanup-function/retirement-controller', kind: 'static'},
-    {from: 'cloud-functions/webhook-handler/controller-profile.js', specifier: '../cleanup-function/runner-cleanup.sh', kind: 'asset'},
-    {from: 'cloud-functions/webhook-handler/controller-profile.js', specifier: 'fixture-sdk', kind: 'lazy'},
+    {from: 'controller-entry.js', specifier: './cloud-functions/webhook-handler/runtime/controller-profile', kind: 'lazy'},
+    {from: 'cloud-functions/webhook-handler/runtime/controller-profile.js', specifier: '../../cleanup-function/retirement-controller', kind: 'static'},
+    {from: 'cloud-functions/webhook-handler/runtime/controller-profile.js', specifier: '../../cleanup-function/runner-cleanup.sh', kind: 'asset'},
+    {from: 'cloud-functions/webhook-handler/runtime/controller-profile.js', specifier: 'fixture-sdk', kind: 'lazy'},
     {from: 'cloud-functions/cleanup-function/retirement-controller.js', specifier: 'node:util', kind: 'static'}
   ];
   function rewrite(path, content) {
@@ -135,7 +135,7 @@ const inventories=['archive-manifest.json','declared-imports.json','archive-sour
 function packagingFixture(t) {
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'controller-inventory-')));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  for (const name of ['packaging','deployment','cloud-functions/webhook-handler','cloud-functions/cleanup-function']) {
+  for (const name of ['packaging','deployment','cloud-functions/webhook-handler','cloud-functions/cleanup-function','cloud-functions/shared-domain']) {
     fs.cpSync(path.join(root,name),path.join(dir,name),{recursive:true,
       filter:source=>!source.split(path.sep).some(part=>['node_modules','coverage','__pycache__'].includes(part))});
   }

@@ -20,7 +20,7 @@ def main():
             os.environ.get('FIRESTORE_DATABASE_ID') != DATABASE):
         raise ValueError('Explicit synthetic loopback target required')
     spec = importlib.util.spec_from_file_location('provisioner',
-        ROOT / 'cloud-functions/webhook-handler/provision-runner.py')
+        ROOT / 'cloud-functions/webhook-handler/provisioning/provision-runner.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     class LocalPool(module.Pool):

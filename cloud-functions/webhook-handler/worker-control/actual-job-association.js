@@ -1,7 +1,7 @@
 'use strict';
 // Independently authored actual dispatch observation. No SDK/provider side effects.
 // The caller must set verifiedWebhook only after authenticating exact webhook bytes.
-const { identity } = require('./job-identity');
+const { identity } = require('../admission/job-identity');
 const MAX_POOL_BYTES = 1048576;
 const MAX_ENTRIES = 1000;
 const recordKeys = ['version', 'key', 'repositoryOwner', 'repositoryName', 'runId',

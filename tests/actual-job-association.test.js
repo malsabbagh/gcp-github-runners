@@ -3,8 +3,8 @@
 // module and root's adjacent pure job-identity.js (itself node:crypto only).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { identity } = require('../cloud-functions/webhook-handler/job-identity');
-const { createActualJobAssociation, validatedActualCompletion } = require('../cloud-functions/webhook-handler/actual-job-association');
+const { identity } = require('../cloud-functions/webhook-handler/admission/job-identity');
+const { createActualJobAssociation, validatedActualCompletion } = require('../cloud-functions/webhook-handler/worker-control/actual-job-association');
 const clone = value => structuredClone(value);
 function fixture() {
   const ownerEvent = { repo_owner: 'Example', repo_name: 'Repo', run_id: '20', job_id: '10', run_attempt: '1', labels: ['self-hosted', 'private-one-job'] };

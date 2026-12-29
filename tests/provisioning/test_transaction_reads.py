@@ -6,7 +6,7 @@ import urllib.error
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("provision", ROOT / "cloud-functions/webhook-handler/provision-runner.py")
+spec = importlib.util.spec_from_file_location("provision", ROOT / "cloud-functions/webhook-handler/provisioning/provision-runner.py")
 provision = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provision)
 TX = "/+8="  # base64 bytes whose characters must not be URL-escaped in JSON

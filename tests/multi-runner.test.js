@@ -1,19 +1,19 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { identity, slotRunnerName } = require('../cloud-functions/webhook-handler/job-identity');
-const { coordinator } = require('../cloud-functions/webhook-handler/provisioning-state');
-const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/allocation-bootstrap-store');
-const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/allocation-bootstrap-broker');
-const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/managed-instance-verifier');
-const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap-http');
-const { createActualJobAssociation } = require('../cloud-functions/webhook-handler/actual-job-association');
-const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/allocation-recovery');
-const { createWorkerControl } = require('../cloud-functions/webhook-handler/worker-control');
+const { identity, slotRunnerName } = require('../cloud-functions/webhook-handler/admission/job-identity');
+const { coordinator } = require('../cloud-functions/webhook-handler/provisioning/provisioning-state');
+const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store');
+const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/bootstrap/managed-instance-verifier');
+const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap/bootstrap-http');
+const { createActualJobAssociation } = require('../cloud-functions/webhook-handler/worker-control/actual-job-association');
+const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
+const { createWorkerControl } = require('../cloud-functions/webhook-handler/worker-control/worker-control');
 const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
 const { createLifecycleDispatcher } = require('../cloud-functions/cleanup-function/lifecycle-dispatcher');
-const { createScheduledRecovery } = require('../cloud-functions/webhook-handler/scheduled-recovery');
-const { createWebhookRuntime } = require('../cloud-functions/webhook-handler/webhook-runtime');
+const { createScheduledRecovery } = require('../cloud-functions/webhook-handler/recovery/scheduled-recovery');
+const { createWebhookRuntime } = require('../cloud-functions/webhook-handler/admission/webhook-runtime');
 
 function makeStore(initial = {}) {
   const data = structuredClone(initial);

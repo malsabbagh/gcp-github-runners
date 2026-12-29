@@ -2,10 +2,10 @@
 // Offline contract regressions. Clients are injected; no SDK/API/secret access.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap-http');
-const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/managed-instance-verifier');
-const { identity } = require('../cloud-functions/webhook-handler/job-identity');
-const { readBootstrapConfiguration } = require('../cloud-functions/webhook-handler/bootstrap-runtime');
+const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap/bootstrap-http');
+const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/bootstrap/managed-instance-verifier');
+const { identity } = require('../cloud-functions/webhook-handler/admission/job-identity');
+const { readBootstrapConfiguration } = require('../cloud-functions/webhook-handler/bootstrap/bootstrap-runtime');
 const Module = require('node:module');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -167,7 +167,7 @@ test('managed verifier rejects invalid constructor clients and malformed asserti
 
 test('Google verifier wires official SDK constructors to the same invocation audience', async () => {
   const f = verifierFixture(); let authClients = 0; let computeClients = 0;
-  const { createGoogleManagedInstanceVerifier } = loadWithDependencies('managed-instance-verifier.js', {
+  const { createGoogleManagedInstanceVerifier } = loadWithDependencies('bootstrap/managed-instance-verifier.js', {
     'google-auth-library': { OAuth2Client: class {
       constructor() { authClients++; }
       async verifyIdToken(options) {
@@ -206,10 +206,10 @@ test('bootstrap runtime builds once, uses the canonical store and retrieves no k
   const counts = { stores: 0, secrets: 0, adapters: 0, mints: 0 };
   const canonicalFirestore = {};
   const dependencies = {
-    './allocation-bootstrap-store': { ...require('../cloud-functions/webhook-handler/allocation-bootstrap-store'),
+    './allocation-bootstrap-store': { ...require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store'),
       createAllocationBootstrapStore: options => { counts.stores++; assert.equal(options.firestore, canonicalFirestore); return {}; } },
     './managed-instance-verifier': { createGoogleManagedInstanceVerifier: () => async () => ({}) },
-    './github-app-runner-adapter': {
+    '../admission/github-app-runner-adapter': {
       createSecretManagerPrivateKeyProvider: () => { counts.secrets++; return async () => 'synthetic'; },
       createGitHubAppRunnerAdapter: () => { counts.adapters++; return {
         mintJit: async () => { counts.mints++; return { ok: true }; } }; } },
@@ -217,7 +217,7 @@ test('bootstrap runtime builds once, uses the canonical store and retrieves no k
     './allocation-bootstrap-broker': { createAllocationBootstrapBroker: options => ({
       inspect: async () => ({ ok: true }), exchange: async () => options.github.mintJit({}) }) },
   };
-  const { createBootstrapRuntime } = loadWithDependencies('bootstrap-runtime.js', dependencies);
+  const { createBootstrapRuntime } = loadWithDependencies('bootstrap/bootstrap-runtime.js', dependencies);
   const base = { infrastructureConfig: { PROJECT_ID: 'example-project', DEFAULT_ZONE: 'synthetic-a',
     ALLOCATION_BROKER_URL: 'https://bootstrap.example.invalid', FIRESTORE_DATABASE_ID: 'fixture-store',
     WORKER_SERVICE_ACCOUNT_UNIQUE_ID: '123456' }, firestore: canonicalFirestore,
@@ -256,20 +256,20 @@ test('controller profile validates repository scope and shares one lazy runner a
   const counts = { keys: 0, adapters: 0, calls: [] };
   const make = name => options => ({ name, options });
   const dependencies = {
-    './bootstrap-runtime': { readBootstrapConfiguration, createBootstrapRuntime: make('bootstrap') },
-    './github-app-runner-adapter': {
+    '../bootstrap/bootstrap-runtime': { readBootstrapConfiguration, createBootstrapRuntime: make('bootstrap') },
+    '../admission/github-app-runner-adapter': {
       createSecretManagerPrivateKeyProvider: () => { counts.keys++; return async () => 'synthetic'; },
       createGitHubAppRunnerAdapter: () => { counts.adapters++; return Object.fromEntries(
         ['inspectOwnedRunner', 'listRunnerPage', 'deregisterOwnedRunner'].map(name => [name,
           async input => { counts.calls.push([name, input]); return { status: 'synthetic' }; }])); } },
     '@google-cloud/secret-manager': { SecretManagerServiceClient: class {} },
-    '../cleanup-function/retirement-controller': { createRetirementController: options => options.runnerAdapter },
-    './actual-job-association': { createActualJobAssociation: make('association') },
-    './allocation-recovery': { createAllocationRecovery: make('recovery') },
-    '../cleanup-function/lifecycle-dispatcher': { createLifecycleDispatcher: make('dispatcher') },
-    './scheduled-recovery': { createScheduledRecovery: make('scheduler') },
+    '../../cleanup-function/retirement-controller': { createRetirementController: options => options.runnerAdapter },
+    '../worker-control/actual-job-association': { createActualJobAssociation: make('association') },
+    '../recovery/allocation-recovery': { createAllocationRecovery: make('recovery') },
+    '../../cleanup-function/lifecycle-dispatcher': { createLifecycleDispatcher: make('dispatcher') },
+    '../recovery/scheduled-recovery': { createScheduledRecovery: make('scheduler') },
   };
-  const { createControllerProfile } = loadWithDependencies('controller-profile.js', dependencies);
+  const { createControllerProfile } = loadWithDependencies('runtime/controller-profile.js', dependencies);
   const base = { infrastructureConfig: { PROJECT_ID: 'example-project' }, firestore: {}, compute: {},
     cloudBuild: {}, environment: bootstrapEnvironment(), registeredLabels: ['self-hosted', 'fixture-route'] };
   for (const environment of [{ ...base.environment, GITHUB_REPO_OWNER: '' },

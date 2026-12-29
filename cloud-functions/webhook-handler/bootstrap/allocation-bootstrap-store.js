@@ -1,5 +1,5 @@
 'use strict';
-const { validRoutingLabels } = require('./runner-labels');
+const { validRoutingLabels } = require('../admission/runner-labels');
 
 // New adaptation: only the canonical pool and existing demand document are used.
 // Do not instantiate a second Firestore database or allocation collection here.

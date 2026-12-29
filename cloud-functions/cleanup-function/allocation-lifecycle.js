@@ -1,8 +1,8 @@
 'use strict';
 const {isDeepStrictEqual} = require('node:util');
 const {createHash} = require('node:crypto');
-const {validatedActualCompletion} = require('../webhook-handler/actual-job-association');
-const {identity} = require('../webhook-handler/job-identity');
+const {validatedActualCompletion} = require('../webhook-handler/worker-control/actual-job-association');
+const {identity} = require('../webhook-handler/admission/job-identity');
 const parse = value => typeof value === 'string' ? JSON.parse(value) : null;
 const id = value => /^[1-9][0-9]*$/.test(String(value)) && Number.isSafeInteger(Number(value));
 const instanceId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);

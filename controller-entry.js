@@ -2,11 +2,11 @@
 // Framework registration creates no SDK clients, retrieves no credentials, and
 // makes no provider call. Runtime composition is lazy and closed by default.
 function createControllerDeployment(options, {runtimeFactory} = {}) {
-  const factory=runtimeFactory || require('./cloud-functions/webhook-handler/controller-runtime').createControllerRuntime;
+  const factory=runtimeFactory || require('./cloud-functions/webhook-handler/runtime/controller-runtime').createControllerRuntime;
   if (typeof factory!=='function') throw Error('CONTROLLER_ENTRY_UNWIRED');
   return factory(options);
 }
-const loadProvisioner=()=>require('./cloud-functions/webhook-handler/direct-provisioner').createProductionProvisioner;
+const loadProvisioner=()=>require('./cloud-functions/webhook-handler/provisioning/direct-provisioner').createProductionProvisioner;
 function createProvisionerDeployment(options, {provisionerFactory} = {}) {
   const factory=provisionerFactory || loadProvisioner();
   if (typeof factory!=='function') throw Error('PROVISIONER_ENTRY_UNWIRED');
@@ -14,7 +14,7 @@ function createProvisionerDeployment(options, {provisionerFactory} = {}) {
 }
 let deployment;
 async function controllerHttp(req,res) {
-  if (!deployment) deployment=require('./cloud-functions/webhook-handler/deployment-runtime').createProductionDeployment();
+  if (!deployment) deployment=require('./cloud-functions/webhook-handler/runtime/deployment-runtime').createProductionDeployment();
   return deployment.handle(req,res);
 }
 let provisioner;
