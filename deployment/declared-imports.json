@@ -75,6 +75,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/bootstrap-http.js",
+    "specifier": "./allocation-bootstrap-store",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/bootstrap-runtime.js",
     "specifier": "./allocation-bootstrap-store",
     "kind": "static"

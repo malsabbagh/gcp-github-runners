@@ -1,5 +1,5 @@
 const crypto = require("node:crypto");
-const { identity } = require("./job-identity");
+const { identity, slotRunnerName } = require("./job-identity");
 
 // Only a local caller that has not invoked the build API may construct this.
 // Service/RPC errors after submission retain their existing ambiguity rules.
@@ -33,20 +33,68 @@ function archiveBootstrap(job, entry) {
   job.bootstrapHistory = JSON.stringify(history);
   delete job.bootstrap;
 }
-function coordinator({ firestore, cloudBuild, compute, project, zone, limit, createBuild,
+function findReusableVmSlot(entries, live, runnersPerVm, now) {
+  const groups = new Map();
+  for (const [entryKey, entry] of Object.entries(entries)) {
+    const vmKey = `${entry.zone}/${entry.name}`;
+    if (!groups.has(vmKey)) groups.set(vmKey, []);
+    groups.get(vmKey).push([entryKey, entry]);
+  }
+  const sortedKeys = [...groups.keys()].sort();
+  for (const vmKey of sortedKeys) {
+    const liveInfo = live.get(vmKey);
+    if (!liveInfo) continue;
+    const rows = groups.get(vmKey);
+    if (rows.some(([, e]) => e.runnersPerVm !== runnersPerVm ||
+        ["submitting", "retiring", "orphaned", "unknown"].includes(e.state) ||
+        e.associationConflict || e.providerStop ||
+        (!e.runnerIdentity && !e.bootstrap &&
+          (!Number.isSafeInteger(e.bootstrapExpiresAtMs) || e.bootstrapExpiresAtMs <= now)))) continue;
+    const anchorRow = rows.find(([, e]) => e.state === "active" &&
+      typeof e.instanceId === "string" && e.instanceId &&
+      typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
+    if (!anchorRow) continue;
+    const [anchorKey, anchor] = anchorRow;
+    if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
+        !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
+        (liveInfo.status !== null && liveInfo.status !== "RUNNING")) continue;
+    const used = new Set();
+    for (const [, e] of rows) {
+      if (Number.isSafeInteger(e.slotIndex)) used.add(e.slotIndex);
+      if (Array.isArray(e.consumedSlotIndices)) {
+        for (const idx of e.consumedSlotIndices) if (Number.isSafeInteger(idx)) used.add(idx);
+      }
+    }
+    for (let slotIndex = 0; slotIndex < runnersPerVm; slotIndex++) {
+      if (!used.has(slotIndex)) {
+        return { anchorKey, anchor, slotIndex,
+          consumedSlotIndices: [...used].filter(idx => !rows.some(([, e]) => e.slotIndex === idx)).sort((a, b) => a - b) };
+      }
+    }
+  }
+  return null;
+}
+function coordinator({ firestore, cloudBuild, compute, project, zone, limit, runnersPerVm = 1, createBuild,
   recovery, workerServiceAccountEmail, workerServiceAccountUniqueId,
   brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20 }) {
+  if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
   const pool = firestore.collection("provisioning_pools").doc("global");
   const jobRef = key => firestore.collection("job_provisioning").doc(key);
   const cursor = firestore.collection('provisioning_cursors').doc('incarnation');
   async function inventory() {
-    const names = new Set();
+    const instances = new Map();
     for await (const [scopeName, scope] of compute.aggregatedListAsync({ project, filter: "labels.purpose = github-runner" })) {
       if ((scope.instances || []).length && !scopeName.startsWith("zones/")) throw new Error("Invalid VM zone inventory");
-      for (const instance of scope.instances || []) names.add(`${scopeName.slice(6)}/${instance.name}`);
+      for (const instance of scope.instances || []) {
+        instances.set(`${scopeName.slice(6)}/${instance.name}`, {
+          id: instance.id ? String(instance.id) : null,
+          creationTimestamp: typeof instance.creationTimestamp === "string" && instance.creationTimestamp ? instance.creationTimestamp : null,
+          status: typeof instance.status === "string" ? instance.status : null,
+        });
+      }
       if (scope.warning && scope.warning.code !== "NO_RESULTS_ON_PAGE") throw new Error("Incomplete VM inventory");
     }
-    return names;
+    return instances;
   }
   async function transition(key, entry, state) {
     await firestore.runTransaction(async tx => {
@@ -127,17 +175,41 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, cre
       const prior = entries[allocation.key];
       if (prior) return prior.state;
       if (job.bootstrap) throw new Error("Unarchived bootstrap receipt blocks new reservation");
-      const charged = new Set([...live, ...Object.values(entries).map(e => `${e.zone}/${e.name}`)]);
-      const demand = { ...job, done: false, event: JSON.stringify(event) };
-      if (charged.size >= limit) {
-        tx.set(jobRef(allocation.key), { ...demand, state: "waiting" });
-        return "capacity";
-      }
       const now = clock();
       if (!Number.isSafeInteger(now) || !Number.isSafeInteger(bootstrapTTLms) ||
           bootstrapTTLms < 1 || bootstrapTTLms > 900000 || !workerServiceAccountEmail ||
           !workerServiceAccountUniqueId || !brokerUrl) throw new Error('Invalid reservation profile');
-      entries[allocation.key] = { name: allocation.name, token, state: "submitting", zone,
+      const demand = { ...job, done: false, event: JSON.stringify(event) };
+      if (runnersPerVm > 1) {
+        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now);
+        if (reusable) {
+          const { anchorKey, anchor, slotIndex, consumedSlotIndices } = reusable;
+          const runnerName = slotRunnerName(anchor.name, slotIndex, runnersPerVm);
+          entries[allocation.key] = { name: anchor.name, vmName: anchor.name,
+            hostAllocationKey: anchor.hostAllocationKey || anchorKey,
+            slotIndex, runnersPerVm, runnerName, reusedVm: true,
+            ...(consumedSlotIndices.length ? { consumedSlotIndices } : {}),
+            token, state: "active", zone: anchor.zone, project,
+            instanceId: anchor.instanceId,
+            instanceCreationTimestamp: anchor.instanceCreationTimestamp,
+            workerServiceAccountEmail, workerServiceAccountUniqueId,
+            brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: true };
+          // All pool entries live in the single provisioning_pools/global document;
+          // Firestore optimistic concurrency serializes concurrent provision() calls
+          // and retries observe every committed sibling slotIndex.
+          tx.set(pool, { entries: JSON.stringify(entries) });
+          tx.set(jobRef(allocation.key), { ...demand, state: "active" });
+          return "active";
+        }
+      }
+      const charged = new Set([...live.keys(), ...Object.values(entries).map(e => `${e.zone}/${e.name}`)]);
+      if (charged.size >= limit) {
+        tx.set(jobRef(allocation.key), { ...demand, state: "waiting" });
+        return "capacity";
+      }
+      const slotFields = runnersPerVm > 1 ? { vmName: allocation.name, hostAllocationKey: allocation.key,
+        slotIndex: 0, runnersPerVm, runnerName: slotRunnerName(allocation.name, 0, runnersPerVm) } : {};
+      entries[allocation.key] = { name: allocation.name, ...slotFields, token, state: "submitting", zone,
         project, workerServiceAccountEmail, workerServiceAccountUniqueId,
         brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: false };
       tx.set(pool, { entries: JSON.stringify(entries) });

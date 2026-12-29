@@ -97,7 +97,10 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     if (entry.project !== undefined && entry.project !== project) problem();
     if (entry.buildId !== undefined && (typeof entry.buildId !== 'string' || !entry.buildId || entry.buildId.length > 256)) problem();
     const event = decode(job.event); const allocation = identify(event);
-    if (!allocation || allocation.key !== key || allocation.name !== entry.name ||
+    const isReusedSlot = entry.reusedVm === true &&
+      Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm > 1 &&
+      typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey);
+    if (!allocation || allocation.key !== key || (!isReusedSlot && allocation.name !== entry.name) ||
         typeof event.repo_owner !== 'string' || typeof event.repo_name !== 'string' ||
         event.repo_owner.toLowerCase() !== repositoryOwner.toLowerCase() ||
         event.repo_name.toLowerCase() !== repositoryName.toLowerCase() ||
@@ -146,18 +149,27 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         !emptyOptional(nic.accessConfigs) || !emptyOptional(nic.ipv6AccessConfigs)) problem();
     const attrs = strictMetadata(instance);
     for (const key of attrs.keys()) if (/(?:github.*(?:token|pat|secret)|credential)/i.test(key) || key === 'docker-runner-image') problem();
-    const expected = { 'allocation-key': state.key, 'reservation-token': e.token,
+    const runnersPerVm = e.runnersPerVm === undefined ? 1 : e.runnersPerVm;
+    if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) problem();
+    const expectedProfile = runnersPerVm === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
+    const expected = e.reusedVm === true && runnersPerVm > 1 ? {
+      'allocation-key': e.hostAllocationKey, 'vm-id': e.name, 'allocation-broker-url': brokerUrl,
+      'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile
+    } : { 'allocation-key': state.key, 'reservation-token': e.token,
       'repo-owner': b.owner, 'repo-name': b.repo, 'run-id': b.runId, 'job-id': b.jobId,
       'run-attempt': b.attempt, 'vm-id': e.name, 'allocation-broker-url': brokerUrl,
-      'runner-count': '1', 'worker-profile': 'trusted-private-one-job' };
+      'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile };
     for (const [key, value] of Object.entries(expected)) if (attrs.get(key) !== value) problem();
     const text = attrs.get('bootstrap-expires-at-ms');
     if (typeof text !== 'string' || !/^[1-9][0-9]{0,15}$/.test(text)) problem();
     const expiry = Number(text);
-    if (!Number.isSafeInteger(expiry) || expiry < createdMs || expiry > createdMs + bootstrapTTLms ||
-        (e.bootstrapExpiresAtMs !== undefined && e.bootstrapExpiresAtMs !== expiry)) problem();
+    if (e.reusedVm !== true) {
+      if (!Number.isSafeInteger(expiry) || expiry < createdMs || expiry > createdMs + bootstrapTTLms ||
+          (e.bootstrapExpiresAtMs !== undefined && e.bootstrapExpiresAtMs !== expiry)) problem();
+    }
     const fields = { instanceId: id, instanceCreationTimestamp: created, project, brokerUrl,
-      workerServiceAccountEmail, workerServiceAccountUniqueId, bootstrapExpiresAtMs: expiry };
+      workerServiceAccountEmail, workerServiceAccountUniqueId,
+      bootstrapExpiresAtMs: e.reusedVm === true ? e.bootstrapExpiresAtMs : expiry };
     for (const [key, value] of Object.entries(fields)) if (e[key] !== undefined && e[key] !== value) problem();
     return fields;
   }
@@ -171,7 +183,8 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         typeof current.entry.instanceId === 'string' && /^[1-9][0-9]{0,19}$/.test(current.entry.instanceId) &&
         typeof current.entry.instanceCreationTimestamp === 'string' && Number.isFinite(Date.parse(current.entry.instanceCreationTimestamp)) &&
         receipt.expiresAtMs === current.entry.bootstrapExpiresAtMs && receipt.mintOutcome === 'observed' &&
-        Number.isSafeInteger(receipt.runnerId) && receipt.runnerId > 0 && receipt.runnerName === current.entry.name &&
+        Number.isSafeInteger(receipt.runnerId) && receipt.runnerId > 0 &&
+        receipt.runnerName === (current.entry.runnerName || current.entry.name) &&
         validRoutingLabels(receipt.runnerLabels, routingLabel);
       const next = { ...current.entry, state: known ? 'orphaned' : 'unknown', recovery: {
         version: 1, state: known ? 'orphaned' : 'unknown', reason,

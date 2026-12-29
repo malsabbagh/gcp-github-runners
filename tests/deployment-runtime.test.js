@@ -57,7 +57,14 @@ test('portable configuration rejects ambient/private fallbacks and unsafe bounds
   const {readInfrastructureConfiguration,validateConfiguration}=require('../cloud-functions/webhook-handler/infrastructure-config');
   const valid={GOOGLE_CLOUD_PROJECT:'example-project',DEFAULT_ZONE:'europe-west10-a',INSTANCE_TEMPLATE_NAME:'one-job-template',MAX_RUNNER_VMS:'2',FIRESTORE_DATABASE_ID:'runner-state',VM_CREATION_TIMEOUT_SECONDS:'600',GITHUB_WEBHOOK_SECRET_VERSION:'projects/example-project/secrets/webhook/versions/1',BUILDER_IMAGE:'gcr.io/example-project/builder@sha256:'+'a'.repeat(64),WORKER_SERVICE_ACCOUNT:'worker@example-project.iam.gserviceaccount.com',WORKER_SERVICE_ACCOUNT_UNIQUE_ID:'123456789012345678901',ALLOCATION_BROKER_URL:'https://controller.example/bootstrap',GITHUB_REPO_OWNER:'example',GITHUB_REPO_NAME:'repo',CLOUDBUILD_SERVICE_ACCOUNT:'provisioner@example-project.iam.gserviceaccount.com'};
   assert.equal(readInfrastructureConfiguration(valid).DEFAULT_ZONE,'europe-west10-a');
-  for(const patch of [{BOOTSTRAP_TTL_MS:'0'},{BOOTSTRAP_TTL_MS:'900001'},{RECONCILIATION_BATCH_SIZE:'101'},{RECONCILIATION_BATCH_SIZE:'1.5'},{MAX_RUNNER_VMS:'0'},{DEFAULT_ZONE:'us-central1-a;anything'},{BUILDER_IMAGE:'latest'},{RUNNERS_PER_VM:'2'},{CLOUDBUILD_SERVICE_ACCOUNT:valid.WORKER_SERVICE_ACCOUNT},{GITHUB_WEBHOOK_SECRET_VERSION:'projects/other-project/secrets/webhook/versions/1'},{WORKER_SERVICE_ACCOUNT:'worker@other-project.iam.gserviceaccount.com'}]) {
+  assert.equal(readInfrastructureConfiguration(valid).RUNNERS_PER_VM,1);
+  for(const count of ['1','2','4','16']) {
+    const env={...valid,RUNNERS_PER_VM:count};
+    const cfg=readInfrastructureConfiguration(env);
+    assert.equal(cfg.RUNNERS_PER_VM,Number(count));
+    validateConfiguration(env,cfg);
+  }
+  for(const patch of [{BOOTSTRAP_TTL_MS:'0'},{BOOTSTRAP_TTL_MS:'900001'},{RECONCILIATION_BATCH_SIZE:'101'},{RECONCILIATION_BATCH_SIZE:'1.5'},{MAX_RUNNER_VMS:'0'},{DEFAULT_ZONE:'us-central1-a;anything'},{BUILDER_IMAGE:'latest'},{RUNNERS_PER_VM:'0'},{RUNNERS_PER_VM:'17'},{RUNNERS_PER_VM:'1.5'},{RUNNERS_PER_VM:'02'},{CLOUDBUILD_SERVICE_ACCOUNT:valid.WORKER_SERVICE_ACCOUNT},{GITHUB_WEBHOOK_SECRET_VERSION:'projects/other-project/secrets/webhook/versions/1'},{WORKER_SERVICE_ACCOUNT:'worker@other-project.iam.gserviceaccount.com'}]) {
     const env={...valid,...patch};assert.throws(()=>validateConfiguration(env,readInfrastructureConfiguration(env)));
   }
 });

@@ -1,6 +1,17 @@
 # Architecture
 
-The supported unit is one managed VM, one ephemeral runner and one job. A trusted, explicitly configured private repository and a dedicated routing label own admission. Multi-user batching, Docker shared-host isolation, public-fork jobs and arbitrary hostile workloads are outside this profile.
+The supported default unit is one managed VM, one ephemeral runner and one job (`runners_per_vm = 1`, profile `trusted-private-one-job`). An opt-in multi-runner mode (`runners_per_vm = 2..16`, profile `trusted-private-multi-runner`) runs multiple isolated ephemeral runner slots on a shared Spot VM. A trusted, explicitly configured private repository and a dedicated routing label own admission. Multi-user sudo batching, Docker shared-host isolation, public-fork jobs and arbitrary hostile workloads are outside both profiles.
+
+## Single-runner vs multi-runner trade-offs
+
+| Dimension | `runners_per_vm = 1` (default) | `runners_per_vm = 2..16` (opt-in) |
+|---|---|---|
+| Worker profile metadata | `trusted-private-one-job` | `trusted-private-multi-runner` |
+| OS / memory / disk isolation | Full VM boundary per job | Shared OS, memory, disk and network namespace across slots; isolated per-slot state/runner directories under `/var/lib/ephemeral-runner/slots/slot-<i>/` |
+| Runner credentials | Zero PATs; one single-use GitHub App JIT token per VM | Zero PATs; one distinct single-use GitHub App JIT token per runner slot (`<vm>-s<i>`), issued only after Compute Engine identity verification |
+| Capacity accounting | 1 job per VM (`max_runner_vms` slots) | Up to `max_runner_vms × runners_per_vm` slots; packs onto free unconsumed slots on active VMs before launching a new VM |
+| Preemption & fault blast radius | One job affected per Spot preemption | All active slots on the VM affected by a single Spot preemption, OOM, or kernel issue |
+| Retirement gating | Single allocation stops and deletes its VM | Non-final slot deregisters its runner and marks its slot index permanently consumed without stopping/deleting the VM; only the last remaining slot stops and deletes the VM |
 
 ## Allocation lifecycle
 

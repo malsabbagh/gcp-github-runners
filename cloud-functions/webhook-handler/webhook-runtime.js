@@ -42,6 +42,7 @@ const EVENTS_COLLECTION = INFRASTRUCTURE_CONFIG.EVENTS_COLLECTION;
 
 // Configuration
 const MAX_RUNNER_VMS = INFRASTRUCTURE_CONFIG.MAX_RUNNER_VMS;
+const RUNNERS_PER_VM = INFRASTRUCTURE_CONFIG.RUNNERS_PER_VM;
 
 /**
  * Check if an event has already been processed (for idempotency)
@@ -164,6 +165,7 @@ async function createVMInstance(owner, repo, branch = null, allocation = null, t
         `PROJECT_ID=${PROJECT_ID}`, `ZONE=${DEFAULT_ZONE}`, `INSTANCE_TEMPLATE=${INSTANCE_TEMPLATE_NAME}`,
         `FIRESTORE_DATABASE_ID=${INFRASTRUCTURE_CONFIG.FIRESTORE_DATABASE_ID}`,
         `MAX_RUNNER_VMS=${MAX_RUNNER_VMS}`, `RESERVATION_TOKEN=${token}`, "BUILD_ID=$BUILD_ID",
+        ...(RUNNERS_PER_VM > 1 ? [`RUNNERS_PER_VM=${RUNNERS_PER_VM}`] : []),
         `WORKER_SERVICE_ACCOUNT=${INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT}`,
         `WORKER_SERVICE_ACCOUNT_UNIQUE_ID=${INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID}`,
         `ALLOCATION_BROKER_URL=${INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL}`,
@@ -243,7 +245,7 @@ const recovery = createAllocationRecovery({ firestore, compute: computeClient, c
   bootstrapTTLms: INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS,
   registeredLabels: registeredLabels(), routingLabel: environment.RUNNER_ROUTING_LABEL });
 const coreProvisioning = coordinator({ firestore, cloudBuild, compute: computeClient, recovery,
-  project: PROJECT_ID, zone: DEFAULT_ZONE, limit: MAX_RUNNER_VMS,
+  project: PROJECT_ID, zone: DEFAULT_ZONE, limit: MAX_RUNNER_VMS, runnersPerVm: RUNNERS_PER_VM,
   workerServiceAccountEmail: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
   workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
   brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,

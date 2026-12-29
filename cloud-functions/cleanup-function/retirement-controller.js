@@ -34,8 +34,50 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
   async function readState(key) {
     return firestore.runTransaction(async tx => {
       const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(key))]);
-      return {key, entry: entriesFrom(pool.data())[key], job: job.data()};
+      const entries = entriesFrom(pool.data());
+      return {key, entry: entries[key], job: job.data(), entries};
     });
+  }
+  function isMultiRunner(entry) {
+    return Number.isSafeInteger(entry?.runnersPerVm) && entry.runnersPerVm > 1;
+  }
+  function sameVm(a, b) {
+    return a && b && a.zone === b.zone && a.name === b.name &&
+      a.project === b.project && a.instanceId === b.instanceId &&
+      a.instanceCreationTimestamp === b.instanceCreationTimestamp;
+  }
+  function siblingSlots(entries, key, entry) {
+    if (!entries || !isMultiRunner(entry)) return [];
+    return Object.entries(entries).filter(([otherKey, other]) =>
+      otherKey !== key && sameVm(other, entry));
+  }
+  function allowedSiblingRunners(entries, key, entry) {
+    const allowed = new Set();
+    for (const [, other] of siblingSlots(entries, key, entry)) {
+      const name = other.runnerName || other.name;
+      if (typeof name === 'string' && name) allowed.add(name);
+    }
+    return allowed;
+  }
+  function expectedRunnerConflict(rows, entry, receipt, entries, key) {
+    const allowedNames = allowedSiblingRunners(entries, key, entry);
+    return rows.some(row => {
+      if (row.id === receipt.runnerId) {
+        return row.name !== receipt.runnerName || row.busy;
+      }
+      if (row.name === receipt.runnerName) return true;
+      if (row.name === entry.name) return true;
+      if (row.name.startsWith(entry.name + '-') && !allowedNames.has(row.name)) return true;
+      return false;
+    });
+  }
+  function registrationRemains(rows, entry, identity, entries, key) {
+    const allowedNames = allowedSiblingRunners(entries, key, entry);
+    return rows.some(r =>
+      r.id === identity.id ||
+      r.name === identity.name ||
+      r.name === entry.name ||
+      (r.name.startsWith(entry.name + '-') && !allowedNames.has(r.name)));
   }
   async function inspectVm(entry) {
     try {
@@ -52,10 +94,16 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (!Array.isArray(rows) || rows.some(row => typeof row.key !== 'string' || typeof row.value !== 'string') ||
         new Set(rows.map(row => row.key)).size !== rows.length) return false;
     const metadata = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    const ownershipMatch = entry.reusedVm === true && isMultiRunner(entry) ?
+      (metadata['allocation-key'] === entry.hostAllocationKey &&
+       metadata['vm-id'] === entry.name &&
+       metadata['worker-profile'] === 'trusted-private-multi-runner' &&
+       metadata['runner-count'] === String(entry.runnersPerVm)) :
+      (metadata['allocation-key'] === key && metadata['reservation-token'] === entry.token);
     return String(vm.id) === entry.instanceId && vm.name === entry.name &&
       vm.creationTimestamp === entry.instanceCreationTimestamp && statuses.includes(vm.status) &&
       vm.zone?.split('/').pop() === entry.zone && vm.labels?.purpose === 'github-runner' &&
-      metadata['allocation-key'] === key && metadata['reservation-token'] === entry.token;
+      ownershipMatch;
   }
   function completed(state) {
     return terminalProof(state, repositoryOwner, repositoryName);
@@ -92,10 +140,8 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return true;
     });
   }
-  function registrationSafe(rows, entry, receipt) {
-    return !rows.some(row =>
-      ((row.id === receipt.runnerId || row.name === entry.name || row.name.startsWith(entry.name + '-')) &&
-       (row.id !== receipt.runnerId || row.name !== receipt.runnerName || row.busy)));
+  function registrationSafe(rows, entry, receipt, entries, key) {
+    return !expectedRunnerConflict(rows, entry, receipt, entries, key);
   }
   async function lifecycleIntent(request, phase) {
     if (!requestShape(request)) return result('invalid_request');
@@ -108,7 +154,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (!ownedVm(inspection.vm, entry, request.key, ['RUNNING', 'TERMINATED'])) return result('instance_changed_or_starting');
       const rows = await inventory();
       const exact = rows.find(row => row.id === receipt.runnerId);
-      if (!registrationSafe(rows, entry, receipt) || (exact && !labelsMatch(exact, receipt)))
+      if (!registrationSafe(rows, entry, receipt, state.entries, request.key) || (exact && !labelsMatch(exact, receipt)))
         return result('registration_ambiguous_or_busy');
       return firestore.runTransaction(async tx => {
         const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
@@ -166,7 +212,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     const proof=stopProof(state);
     if (!proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'])) return null;
     const rows=await inventory(),exact=rows.find(r=>r.id===receipt.runnerId);
-    if (!registrationSafe(rows,entry,receipt) || exact && !labelsMatch(exact,receipt)) return null;
+    if (!registrationSafe(rows,entry,receipt,state.entries,request.key) || exact && !labelsMatch(exact,receipt)) return null;
     const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels});
     if (exact ? lookup?.status!=='present' || lookup.busy!==false : lookup?.status!=='absent') return null;
     let shouldStop=false;
@@ -201,18 +247,23 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     try {
       let state = await readState(request.key); const entry = state.entry;
       if (!same(entry, request) || !completed(state)) return result('missing_terminal_ownership_proof');
+      const siblings = siblingSlots(state.entries, request.key, entry);
+      const sharedVmHasSiblings = siblings.length > 0;
       let initial = await inspectVm(entry);
-      if (!initial.absent && ['RUNNING','STOPPING'].includes(initial.vm?.status)) {
+      // On a shared multi-runner VM, never stop or delete the VM while any sibling slot remains active.
+      if (!sharedVmHasSiblings && !initial.absent && ['RUNNING','STOPPING'].includes(initial.vm?.status)) {
         const stopped=await stopCompletedWorker(state,request,initial);
         if (!stopped) return result('provider_stop_pending_or_unqualified');
         initial=stopped;
       }
-      if (!initial.absent && !ownedVm(initial.vm, entry, request.key)) return result('instance_running_or_changed');
+      if (!sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key)) return result('instance_running_or_changed');
+      if (sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED']))
+        return result('instance_running_or_changed');
       const rows = await inventory();
       const identity = entry.runnerIdentity;
       // Preserve every unknown near-prefix registration, including busy rows.
-      if (rows.some(r => (r.name === entry.name || r.name.startsWith(entry.name + '-')) &&
-          (r.id !== identity.id || r.name !== identity.name || r.busy))) return result('registration_ambiguous_or_busy');
+      if (expectedRunnerConflict(rows, entry, knownReceipt(state), state.entries, request.key))
+        return result('registration_ambiguous_or_busy');
       const exact = rows.find(r => r.id === identity.id);
       if (exact && (exact.name !== identity.name || exact.busy)) return result('runner_identity_changed_or_busy');
       const evidence = {state: 'retiring', runnerAbsent: false, instanceAbsent: initial.absent,
@@ -228,10 +279,58 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (deregistration?.status !== 'absent') return result('runner_absence_unconfirmed');
       // Recheck the COMPLETE paginated inventory after deregistration, not a prefix query.
       const after = await inventory();
-      if (after.some(r => r.id === identity.id || r.name === entry.name || r.name.startsWith(entry.name + '-')))
+      if (registrationRemains(after, entry, identity, state.entries, request.key))
         return result('registration_remains');
       state = await readState(request.key);
       if (!same(state.entry, entry) || !completed(state)) return result('allocation_changed');
+      const currentSiblings = siblingSlots(state.entries, request.key, state.entry);
+      if (sharedVmHasSiblings) {
+        if (!currentSiblings.length) return result('allocation_changed');
+        try {
+          return await firestore.runTransaction(async tx => {
+            const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+            const data = pool.data(); const entries = entriesFrom(data); const currentEntry = entries[request.key];
+            if (!same(currentEntry, entry) || !completed({key: request.key, entry: currentEntry, job: job.data()}))
+              return result('allocation_changed');
+            const txSiblings = siblingSlots(entries, request.key, currentEntry);
+            if (!txSiblings.length) return result('allocation_changed');
+            const terminalJob = {...job.data()};
+            const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
+            if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
+            if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
+            history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
+              reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
+            terminalJob.bootstrapHistory = JSON.stringify(history);
+            delete terminalJob.bootstrap;
+            terminalJob.cleanup = JSON.stringify({state: 'slot_retired', runnerAbsent: true, instanceAbsent: false,
+              sharedVmRetained: true, slotIndex: currentEntry.slotIndex,
+              instanceId: entry.instanceId, claimId: entry.bootstrap.claimId, allocation: currentEntry,
+              actualCompletion: terminalJob.actualCompletion || null, retiredAtMs: Date.now()});
+            delete terminalJob.actualJob; delete terminalJob.actualCompletion;
+            delete terminalJob.lifecycle; delete terminalJob.workerControl; delete terminalJob.providerStop;
+            terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
+            // Permanently mark this slot index as consumed on remaining sibling entries so it is never reused.
+            if (Number.isSafeInteger(currentEntry.slotIndex)) {
+              for (const [sibKey, sibEntry] of txSiblings) {
+                const consumed = new Set(Array.isArray(sibEntry.consumedSlotIndices) ? sibEntry.consumedSlotIndices : []);
+                if (Array.isArray(currentEntry.consumedSlotIndices)) {
+                  for (const idx of currentEntry.consumedSlotIndices) consumed.add(idx);
+                }
+                consumed.add(currentEntry.slotIndex);
+                entries[sibKey] = {...sibEntry, consumedSlotIndices: [...consumed].sort((a, b) => a - b)};
+              }
+            }
+            delete entries[request.key];
+            tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+            tx.set(jobRef(request.key), terminalJob);
+            return {status: 'slot_retired', sharedVmRetained: true};
+          });
+        } catch (err) {
+          if (err && (err.code === 10 || err.code === 'ABORTED')) return result('allocation_changed');
+          throw err;
+        }
+      }
+      if (currentSiblings.length > 0) return result('allocation_changed');
       const current = await inspectVm(entry);
       if (!current.absent) {
         if (!ownedVm(current.vm, entry, request.key)) return result('instance_running_or_changed');
@@ -244,15 +343,17 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const final = await inspectVm(entry);
       if (!final.absent) return result('instance_absence_unconfirmed');
       // A final fresh GitHub inventory closes absence before release.
-      if ((await inventory()).some(r => r.id === identity.id || r.name === entry.name || r.name.startsWith(entry.name + '-')))
+      if (registrationRemains(await inventory(), entry, identity, state.entries, request.key))
         return result('registration_remains');
       return firestore.runTransaction(async tx => {
         const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
         const data = pool.data(); const entries = entriesFrom(data); const currentEntry = entries[request.key];
         if (!same(currentEntry, entry) || !completed({key: request.key, entry: currentEntry, job: job.data()})) return result('allocation_changed');
+        if (siblingSlots(entries, request.key, currentEntry).length > 0) return result('allocation_changed');
         const terminalJob = {...job.data()};
         const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
         if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
+        if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
         history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
           reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
         terminalJob.bootstrapHistory = JSON.stringify(history);

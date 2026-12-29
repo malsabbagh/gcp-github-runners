@@ -23,7 +23,7 @@ return Object.freeze({
   DEFAULT_ZONE: required(env, "DEFAULT_ZONE", /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/),
   INSTANCE_TEMPLATE_NAME: required(env, "INSTANCE_TEMPLATE_NAME", /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/),
   MAX_RUNNER_VMS: Number(required(env, "MAX_RUNNER_VMS", /^[1-9][0-9]{0,3}$/)),
-  RUNNERS_PER_VM: 1,
+  RUNNERS_PER_VM: bounded(env, "RUNNERS_PER_VM", 1, 16, 1),
   FIRESTORE_DATABASE_ID: required(env, "FIRESTORE_DATABASE_ID", /^[a-z][a-z0-9-]{2,62}$/),
   VM_CREATION_TIMEOUT_SECONDS: Number(required(env, "VM_CREATION_TIMEOUT_SECONDS", /^(?:[6-9][0-9]|[1-9][0-9]{2}|1[0-7][0-9]{2}|1800)$/)),
   EVENTS_COLLECTION: "processed_events",
@@ -35,7 +35,7 @@ return Object.freeze({
 });
 }
 function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readInfrastructureConfiguration(env)) {
-  if (env.RUNNERS_PER_VM && env.RUNNERS_PER_VM !== "1") throw new Error("Only one-job workers are supported");
+  if (env.RUNNERS_PER_VM !== undefined) bounded(env, "RUNNERS_PER_VM", 1, 16, 1);
   required(env, "GITHUB_REPO_OWNER", /^[A-Za-z0-9-]{1,39}$/);
   required(env, "GITHUB_REPO_NAME", /^[A-Za-z0-9_.-]{1,100}$/);
   required(env, "CLOUDBUILD_SERVICE_ACCOUNT", /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/);

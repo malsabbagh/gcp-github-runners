@@ -12,8 +12,9 @@ output "infrastructure_config" {
     zone                                  = var.zone
     instance_template_name                = google_compute_instance_template.worker.name
     max_runner_vms                        = var.max_runner_vms
-    runners_per_vm                        = 1
-    runner_count                          = 1
+    runners_per_vm                        = var.runners_per_vm
+    runner_count                          = var.runners_per_vm
+    max_concurrent_runners                = var.max_runner_vms * var.runners_per_vm
     machine_type                          = var.machine_type
     github_repo_owner                     = var.repository_owner
     github_repo_name                      = var.repository_name

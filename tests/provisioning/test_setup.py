@@ -100,8 +100,8 @@ class SetupTests(unittest.TestCase):
         output = json.loads((self.root / 'cloud-functions/webhook-handler/.env.terraform.yaml').read_text())
         self.assertEqual(set(output), set(keys))
 
-    def test_sync_refuses_secret_values_and_shared_workers_before_writing(self):
-        for changes in [{"RUNNERS_PER_VM": "8"}, {"GITHUB_TOKEN": "synthetic-token"}]:
+    def test_sync_refuses_secret_values_and_invalid_runner_counts_before_writing(self):
+        for changes in [{"RUNNERS_PER_VM": "0"}, {"RUNNERS_PER_VM": "17"}, {"RUNNERS_PER_VM": "02"}, {"GITHUB_TOKEN": "synthetic-token"}]:
             config = json.loads(json.dumps(CONFIG))
             config["runtime_environment"].update(changes)
             self.env["FIXTURE_CONFIG"] = json.dumps(config)
@@ -109,6 +109,16 @@ class SetupTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((self.root / "cloud-functions/webhook-handler/.env.terraform").exists())
             self.assertNotIn("synthetic-token", result.stdout + result.stderr)
+
+    def test_sync_accepts_bounded_multi_runner_counts(self):
+        for count in ["1", "2", "4", "16"]:
+            config = json.loads(json.dumps(CONFIG))
+            config["runtime_environment"]["RUNNERS_PER_VM"] = count
+            self.env["FIXTURE_CONFIG"] = json.dumps(config)
+            result = self.run_script("sync-terraform-config.sh")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            output = json.loads((self.root / "cloud-functions/webhook-handler/.env.terraform.yaml").read_text())
+            self.assertEqual(output["RUNNERS_PER_VM"], count)
 
     def test_management_validation_does_not_invoke_cloud_or_authenticate(self):
         request = self.root / "request.local.json"

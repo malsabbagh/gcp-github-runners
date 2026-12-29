@@ -9,4 +9,18 @@ function identity(event) {
   const prefix = `runner-${fields[0]}-${fields[1]}`.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 38).replace(/-+$/, "");
   return { key, name: `${prefix}-${key.slice(0, 24)}` };
 }
-module.exports = { identity };
+function slotRunnerName(vmName, slotIndex = 0, runnersPerVm = 1) {
+  if (typeof vmName !== "string" || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(vmName)) throw new Error("Invalid VM name");
+  if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
+  if (!Number.isSafeInteger(slotIndex) || slotIndex < 0 || slotIndex >= runnersPerVm) throw new Error("Invalid runner slot index");
+  if (runnersPerVm === 1) return vmName;
+  const suffix = `-s${slotIndex}`;
+  if (vmName.length + suffix.length <= 63) return `${vmName}${suffix}`;
+  const hashMatch = /-[a-f0-9]{24}$/.exec(vmName);
+  if (hashMatch) {
+    const base = vmName.slice(0, 63 - hashMatch[0].length - suffix.length).replace(/-+$/, "");
+    return `${base}${hashMatch[0]}${suffix}`;
+  }
+  return `${vmName.slice(0, 63 - suffix.length).replace(/-+$/, "")}${suffix}`;
+}
+module.exports = { identity, slotRunnerName };

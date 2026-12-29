@@ -15,7 +15,7 @@ locals {
     DEFAULT_ZONE                        = var.zone
     INSTANCE_TEMPLATE_NAME              = google_compute_instance_template.worker.name
     MAX_RUNNER_VMS                      = tostring(var.max_runner_vms)
-    RUNNERS_PER_VM                      = "1"
+    RUNNERS_PER_VM                      = tostring(var.runners_per_vm)
     FIRESTORE_DATABASE_ID               = google_firestore_database.state.name
     VM_CREATION_TIMEOUT_SECONDS         = "600"
     GITHUB_WEBHOOK_SECRET_VERSION       = var.webhook_secret_version
@@ -139,8 +139,8 @@ resource "google_compute_instance_template" "worker" {
 
   }
   metadata = {
-    runner-count           = "1"
-    worker-profile         = "trusted-private-one-job"
+    runner-count           = tostring(var.runners_per_vm)
+    worker-profile         = var.runners_per_vm == 1 ? "trusted-private-one-job" : "trusted-private-multi-runner"
     block-project-ssh-keys = "true"
     enable-oslogin         = "true"
     serial-port-enable     = "false"

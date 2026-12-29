@@ -48,14 +48,31 @@ function createManagedInstanceVerifier({ audience, clock = Date.now,
           instance.networkInterfaces.some(n => (n.accessConfigs || []).length ||
             (n.ipv6AccessConfigs || []).length)) reject();
       const attrs = metadata(instance);
-      const expected = {
-        'allocation-key': allocation.allocationKey,
-        'reservation-token': allocation.reservationToken,
-        'repo-owner': allocation.repositoryOwner, 'repo-name': allocation.repositoryName,
-        'run-id': allocation.runId, 'job-id': allocation.jobId, 'run-attempt': allocation.attempt,
-        'allocation-broker-url': audience,
-        'bootstrap-expires-at-ms': String(allocation.bootstrapExpiresAtMs)
-      };
+      let expected;
+      if (allocation.reusedVm === true) {
+        if (!Number.isSafeInteger(allocation.runnersPerVm) || allocation.runnersPerVm <= 1 ||
+            typeof allocation.hostAllocationKey !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(allocation.hostAllocationKey)) reject();
+        expected = {
+          'allocation-key': allocation.hostAllocationKey,
+          'repo-owner': allocation.repositoryOwner,
+          'repo-name': allocation.repositoryName,
+          'allocation-broker-url': audience,
+          'runner-count': String(allocation.runnersPerVm),
+          'vm-id': allocation.name,
+        };
+      } else {
+        expected = {
+          'allocation-key': allocation.allocationKey,
+          'reservation-token': allocation.reservationToken,
+          'repo-owner': allocation.repositoryOwner, 'repo-name': allocation.repositoryName,
+          'run-id': allocation.runId, 'job-id': allocation.jobId, 'run-attempt': allocation.attempt,
+          'allocation-broker-url': audience,
+          'bootstrap-expires-at-ms': String(allocation.bootstrapExpiresAtMs)
+        };
+        if (Number.isSafeInteger(allocation.runnersPerVm) && allocation.runnersPerVm > 1)
+          expected['runner-count'] = String(allocation.runnersPerVm);
+      }
       for (const [key, value] of Object.entries(expected)) if (attrs.get(key) !== value) reject();
       return { audience, project: allocation.project, zone: allocation.zone,
         name: instance.name, instanceId: String(instance.id), incarnation: instance.creationTimestamp,

@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, saneNow } = require('./allocation-bootstrap-store');
+const { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, assertSlotRequest, saneNow } = require('./allocation-bootstrap-store');
 
 function createAllocationBootstrapBroker({ store, verifyIdentity, github,
   clock = Date.now, newClaimId = randomUUID, jitProviderLifetimeQualified = false }) {
@@ -15,6 +15,25 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         const allocation = await store.readBootstrapAllocation(request);
         await verifyIdentity(assertion, allocation);
         return { ok: true, ready: true };
+      } catch (error) {
+        return { ok: false, code: redactedBootstrapCode(error) };
+      }
+    },
+    async inspectSlot(request, assertion) {
+      try {
+        assertSlotRequest(request);
+        if (jitProviderLifetimeQualified !== true) throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
+        const assignment = await store.readSlotAssignment(request);
+        if (!assignment) return { ok: true, ready: false };
+        const identity = await verifyIdentity(assertion, assignment);
+        if (!identity || identity.incarnation !== assignment.incarnation ||
+            identity.instanceId !== assignment.instanceId || identity.name !== assignment.name)
+          throw new BootstrapDenied('BOOTSTRAP_IDENTITY_REJECTED');
+        return { ok: true, ready: true, allocationKey: assignment.allocationKey,
+          reservationToken: assignment.reservationToken, repositoryOwner: assignment.repositoryOwner,
+          repositoryName: assignment.repositoryName, runId: assignment.runId,
+          jobId: assignment.jobId, attempt: assignment.attempt, slotIndex: assignment.slotIndex,
+          bootstrapExpiresAtMs: assignment.bootstrapExpiresAtMs };
       } catch (error) {
         return { ok: false, code: redactedBootstrapCode(error) };
       }
@@ -35,7 +54,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         // below this point restores unused issuance or frees charged capacity.
         let material;
         try {
-          material = await github.mintJit({ runnerName: claimed.name,
+          material = await github.mintJit({ runnerName: claimed.runnerName || claimed.name,
             labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs });
         } catch (error) {
           if (error instanceof BootstrapMintFailure)

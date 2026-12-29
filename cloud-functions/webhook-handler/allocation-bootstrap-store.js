@@ -60,13 +60,27 @@ function eventBinding(event) {
 function assertRequest(request) {
   const keys = ['allocationKey', 'reservationToken', 'repositoryOwner',
     'repositoryName', 'runId', 'jobId', 'attempt', 'instanceId'];
-  if (!object(request) || Object.keys(request).length !== keys.length ||
+  const allowedKeys = Object.hasOwn(request || {}, 'slotIndex') ? [...keys, 'slotIndex'] : keys;
+  if (!object(request) || Object.keys(request).length !== allowedKeys.length ||
       keys.some(k => !Object.hasOwn(request, k) || typeof request[k] !== 'string') ||
       !/^[a-f0-9]{64}$/.test(request.allocationKey) ||
       !/^[a-f0-9-]{36}$/.test(request.reservationToken) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(request.repositoryOwner) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(request.repositoryName)) deny('BOOTSTRAP_INVALID');
+  if (Object.hasOwn(request, 'slotIndex') &&
+      (!Number.isSafeInteger(request.slotIndex) || request.slotIndex < 0 || request.slotIndex >= 16))
+    deny('BOOTSTRAP_INVALID');
   for (const k of ['runId', 'jobId', 'attempt', 'instanceId']) positiveId(request[k]);
+}
+function assertSlotRequest(request) {
+  const keys = ['vmName', 'instanceId', 'slotIndex'];
+  if (!object(request) || Object.keys(request).length !== keys.length ||
+      keys.some(k => !Object.hasOwn(request, k)) ||
+      typeof request.vmName !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(request.vmName) ||
+      typeof request.instanceId !== 'string' ||
+      !Number.isSafeInteger(request.slotIndex) || request.slotIndex < 0 || request.slotIndex >= 16)
+    deny('BOOTSTRAP_INVALID');
+  positiveId(request.instanceId);
 }
 
 function createAllocationBootstrapStore({ firestore, project, zone,
@@ -104,15 +118,32 @@ function createAllocationBootstrapStore({ firestore, project, zone,
         typeof entry.name !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) ||
         typeof entry.instanceCreationTimestamp !== 'string' ||
         !Number.isFinite(Date.parse(entry.instanceCreationTimestamp))) deny('BOOTSTRAP_BINDING_REJECTED');
+    const expectedRunnerName = entry.runnerName || entry.name;
+    const isMultiRunner = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm > 1;
+    if (isMultiRunner) {
+      if (request.slotIndex !== entry.slotIndex ||
+          !Number.isSafeInteger(entry.slotIndex) || entry.slotIndex < 0 || entry.slotIndex >= entry.runnersPerVm ||
+          typeof expectedRunnerName !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(expectedRunnerName))
+        deny('BOOTSTRAP_BINDING_REJECTED');
+    } else if (Object.hasOwn(request, 'slotIndex')) {
+      deny('BOOTSTRAP_BINDING_REJECTED');
+    }
     const now = saneNow(clock);
     if (!Number.isSafeInteger(entry.bootstrapExpiresAtMs) || (!evidenceOnly && entry.bootstrapExpiresAtMs <= now))
       deny('BOOTSTRAP_EXPIRED');
     const bootstrap = entry.bootstrap === undefined ? null : entry.bootstrap;
     const jobBootstrap = job.bootstrap === undefined ? null : decode(job.bootstrap);
     if (JSON.stringify(bootstrap) !== JSON.stringify(jobBootstrap)) deny('BOOTSTRAP_COMMIT_REJECTED');
-    return { poolRef, jobRef, entries, entry, bootstrap, now, binding,
+    return { poolRef, jobRef, entries, entry, bootstrap, now, binding, expectedRunnerName,
       allocation: { ...binding, allocationKey: request.allocationKey, reservationToken: entry.token,
-        name: entry.name, project, zone, instanceId: entry.instanceId,
+        name: entry.name, runnerName: expectedRunnerName,
+        ...(isMultiRunner ? {
+          slotIndex: entry.slotIndex,
+          runnersPerVm: entry.runnersPerVm,
+          reusedVm: entry.reusedVm === true,
+          ...(typeof entry.hostAllocationKey === 'string' ? { hostAllocationKey: entry.hostAllocationKey } : {}),
+        } : {}),
+        project, zone, instanceId: entry.instanceId,
         incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
         workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
         registeredLabels: [...registeredLabels] } };
@@ -140,6 +171,50 @@ function createAllocationBootstrapStore({ firestore, project, zone,
     async readBootstrapAllocation(request) {
       return firestore.runTransaction(async tx => (await read(tx, request)).allocation);
     },
+    async readSlotAssignment(request) {
+      assertSlotRequest(request);
+      return firestore.runTransaction(async tx => {
+        const poolSnap = await tx.get(poolRef);
+        if (!poolSnap.exists) return null;
+        const entries = decode(poolSnap.data().entries);
+        const now = saneNow(clock);
+        const matches = Object.entries(entries).filter(([, e]) =>
+          object(e) && e.name === request.vmName && e.instanceId === request.instanceId &&
+          e.project === project && e.zone === zone &&
+          e.workerServiceAccountEmail === workerServiceAccountEmail &&
+          e.workerServiceAccountUniqueId === workerServiceAccountUniqueId &&
+          Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
+          request.slotIndex < e.runnersPerVm &&
+          e.slotIndex === request.slotIndex &&
+          typeof e.instanceCreationTimestamp === 'string' &&
+          Number.isFinite(Date.parse(e.instanceCreationTimestamp)) &&
+          typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
+          e.state === 'active' && e.demandDone !== true &&
+          e.bootstrap === undefined &&
+          Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs > now);
+        if (matches.length !== 1) return null;
+        const [allocationKey, entry] = matches[0];
+        const jobRef = firestore.collection('job_provisioning').doc(allocationKey);
+        const jobSnap = await tx.get(jobRef);
+        if (!jobSnap.exists) return null;
+        const job = jobSnap.data();
+        if (job.done !== false || ['completed', 'cancelled', 'retiring'].includes(job.state) ||
+            job.bootstrap !== undefined) return null;
+        const binding = eventBinding(decode(job.event));
+        if (binding.repositoryOwner.toLowerCase() !== repositoryOwner.toLowerCase() ||
+            binding.repositoryName.toLowerCase() !== repositoryName.toLowerCase() ||
+            !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
+            binding.labels.some(label => !registeredLabels.includes(label))) return null;
+        return { ...binding, allocationKey, reservationToken: entry.token,
+          name: entry.name, runnerName: entry.runnerName || entry.name,
+          slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
+          reusedVm: entry.reusedVm === true, hostAllocationKey: entry.hostAllocationKey,
+          project, zone, instanceId: entry.instanceId,
+          incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
+          workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
+          registeredLabels: [...registeredLabels] };
+      });
+    },
     async claimBootstrap(request, identity, claimId) {
       if (typeof claimId !== 'string' || !/^[a-f0-9-]{36}$/.test(claimId)) deny('BOOTSTRAP_INVALID');
       return firestore.runTransaction(async tx => {
@@ -158,7 +233,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
         const state = await read(tx, request, true); const b = state.bootstrap;
         if (!object(b) || b.state !== 'claimed' || b.claimId !== claimId ||
             !material || !Number.isSafeInteger(material.runnerId) || material.runnerId <= 0 ||
-            material.runnerName !== state.entry.name ||
+            material.runnerName !== state.expectedRunnerName ||
             (b.runnerId !== undefined && b.runnerId !== material.runnerId))
           deny('BOOTSTRAP_COMMIT_REJECTED');
         const evidence = { ...b, runnerId: material.runnerId,
@@ -181,7 +256,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
             (material.providerExpiresAtMs !== null &&
               (!Number.isSafeInteger(material.providerExpiresAtMs) || material.providerExpiresAtMs <= state.now)) ||
             !Number.isSafeInteger(material.runnerId) ||
-            material.runnerId <= 0 || material.runnerName !== state.entry.name)
+            material.runnerId <= 0 || material.runnerName !== state.expectedRunnerName)
           deny('BOOTSTRAP_COMMIT_REJECTED');
         const runnerIdentity = { id: material.runnerId, name: material.runnerName,
           labels: [...registeredLabels] };
@@ -195,4 +270,4 @@ function createAllocationBootstrapStore({ firestore, project, zone,
     }
   };
 }
-module.exports = { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, saneNow, createAllocationBootstrapStore };
+module.exports = { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, assertSlotRequest, saneNow, createAllocationBootstrapStore };

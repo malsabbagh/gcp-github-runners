@@ -8,15 +8,15 @@
   "files": [
     {
       "path": "cloud-functions/cleanup-function/allocation-lifecycle.js",
-      "sha256": "27f9d00514b79ab238d2ef683697743831f2053378219bb9979aa1bcb910c2d8"
+      "sha256": "2e8819aef95d9fa8f73427e66e91d8aa4f2feccd568788c6d9f3ce7cde3f4fda"
     },
     {
       "path": "cloud-functions/cleanup-function/lifecycle-dispatcher.js",
-      "sha256": "eb997ddef0a8ca927b7467a5ccac52fd5a4277ac2b2d5f4db1e6e8fd341a4419"
+      "sha256": "12d22b05e05d9e92e4a38085f999c66754ea9fe41ea7e16045ed5f309cc2d4cf"
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "d87716d6835ab357642442471c6f4bfaee1686eb16b6ecc8d1015f43244ba0c1"
+      "sha256": "087ad22ea8ade846e4ef35425fbf0e5c93f99f09c2e1fdd3c24548e08ba7a348"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -24,23 +24,23 @@
     },
     {
       "path": "cloud-functions/webhook-handler/actual-job-association.js",
-      "sha256": "6dd80e4de707cde7b6f939307ca972295b6e3dda37e6bf4a832fb7f5d559083c"
+      "sha256": "49091fe1c423b37d76b5494bfe99aa1edd48399aa36d02f5e8831d3f08188b74"
     },
     {
       "path": "cloud-functions/webhook-handler/allocation-bootstrap-broker.js",
-      "sha256": "87eaa20e2dfebd8fbbd78a9222eb6c29cde03faa58720a0f0dcc33d45574e6ed"
+      "sha256": "96ca758c8fc3e88d9ba5649aae7e33211dc598f52d60bb4ef3df3e6d2944e151"
     },
     {
       "path": "cloud-functions/webhook-handler/allocation-bootstrap-store.js",
-      "sha256": "c288b8826f41328be11e7ba866840ca95dcbd9fd0f6e752437c6515c0c286cfb"
+      "sha256": "155ddc6f111470a54bdb4b833ab64d9ef7bd71ebfcfe015c5c3525fe98961cce"
     },
     {
       "path": "cloud-functions/webhook-handler/allocation-recovery.js",
-      "sha256": "5b53b533b1bd78b06b985460522e4cb5d955931a9a960f4b0d92971841668fba"
+      "sha256": "90389169cdffacfe69e93c81e44757702b67114c571f98810c622325b3c7b36a"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap-http.js",
-      "sha256": "39202c6baf004b8bcfbfb059b26211d7bd59b881fcf408a0a806cce454527742"
+      "sha256": "c47de5fd0067bf61e1f2491e108489ee83ff5b02599255da5dd9ac4433112a71"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap-runtime.js",
@@ -64,7 +64,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/infrastructure-config.js",
-      "sha256": "b415b254265af27e6488d9a7c2b4adb3fe11c581b38a294426380d2bea6a0c2d"
+      "sha256": "1fb7b5c5d2d22cf3fb9b57daab044f08c958b8d6d7afa78899712cd4add98b0b"
     },
     {
       "path": "cloud-functions/webhook-handler/invocation-auth.js",
@@ -72,11 +72,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/job-identity.js",
-      "sha256": "2afdeb3cdfdf8f89f0e59840abfbfe523ffd09671f91da09accdd318199502ae"
+      "sha256": "76dc10b3e29ef4bb0e1e10413e1d00916d014f036d3423d392f2af8a28df20aa"
     },
     {
       "path": "cloud-functions/webhook-handler/managed-instance-verifier.js",
-      "sha256": "84badc1754fbf75b8ba3e8352be7e51e0e5e3417305bcf46665d16c3e0e25b17"
+      "sha256": "03ee04de0a971aebccb4ebf7a4cc4b1e19e54fa85e9e8b9ab34ada146255014b"
     },
     {
       "path": "cloud-functions/webhook-handler/management-http.js",
@@ -84,11 +84,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provision-runner.py",
-      "sha256": "61b2b1cfd0f00e17d02653bfbadfc02dc96f95e3560c45c2fec2170906c3644b"
+      "sha256": "cfed68aea885d3d52609402f4e3c60449060a1784093ae707c1892cbbff70d4f"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",
-      "sha256": "76f07d616622e549d0d526244795c33b2eaf65a94fb394938f4541be7ca412ca"
+      "sha256": "2615c961dca2e08f381c7fabb9b9c469040fe0fcf14c8574fe7ef6b78bfde587"
     },
     {
       "path": "cloud-functions/webhook-handler/runner-labels.js",
@@ -104,11 +104,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/webhook-runtime.js",
-      "sha256": "3d7cd7855526d4adbbb786f8e58dab93d5d82fe7b510cdd101e41c5045be88c9"
+      "sha256": "fa2aa835ec209bc277331d862c617ccea06e29d64ba07996829c08d387b97e1c"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control.js",
-      "sha256": "9cd0ee16fddaed1faf564f379f890572682b39c86f88a11dad6fb4078c2bb961"
+      "sha256": "717cd093b97f559d4e9aa9d6d930e5c4854aedf7b5caeefc18929cc537c6dc26"
     },
     {
       "path": "controller-entry.js",

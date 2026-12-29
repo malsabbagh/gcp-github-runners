@@ -1,23 +1,27 @@
-"""New one-job worker candidate. No PAT/App key, state writes or cloud management.
+"""Ephemeral private worker bootstrap. No PAT/App key, state writes or cloud management.
 
-Runs once as the unprivileged image user. Provider material exists in memory and
-the required upstream runner argv only; that argv exposure is a qualification
-limit, not a claim of secret erasure. A private disposable VM is the boundary.
+Runs as the unprivileged image user. Default runner-count=1 preserves strict
+one-job-per-VM isolation; runner-count=2..16 runs concurrent isolated per-slot
+ephemeral runners, each exchanging its own single-use GitHub App JIT token.
+Provider material exists in memory and the required upstream runner argv only;
+that argv exposure is a qualification limit, not a claim of secret erasure.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import importlib.util
 
 STATE = Path('/var/lib/ephemeral-runner')
 # Image provisioning installs the verified runner into this private writable
@@ -25,6 +29,8 @@ STATE = Path('/var/lib/ephemeral-runner')
 RUNNER = STATE / 'runner/run.sh'
 METADATA = 'http://169.254.169.254/computeMetadata/v1/'
 MAX_RESPONSE = 131072
+MAX_RUNNERS_PER_VM = 16
+SLOT_POLL_TIMEOUT_MS = 21600000
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -56,22 +62,75 @@ def number(value):
     return value
 
 
-def private_marker(name, value):
-    fd = os.open(STATE / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+def parse_runner_count(raw):
+    if raw is None or raw == '':
+        return 1
+    if not isinstance(raw, str) or not re.fullmatch(r'[1-9][0-9]*', raw):
+        fail()
+    count = int(raw)
+    if not 1 <= count <= MAX_RUNNERS_PER_VM:
+        fail()
+    return count
+
+
+def slot_runner_name(vm_name, slot_index, runner_count):
+    if runner_count == 1:
+        return vm_name
+    suffix = f'-s{slot_index}'
+    if len(vm_name) + len(suffix) <= 63:
+        return vm_name + suffix
+    match = re.search(r'-[a-f0-9]{24}$', vm_name)
+    if match:
+        base = vm_name[:63 - len(match.group(0)) - len(suffix)].rstrip('-')
+        return base + match.group(0) + suffix
+    return vm_name[:63 - len(suffix)].rstrip('-') + suffix
+
+
+def private_marker(name, value, directory=None):
+    target_dir = STATE if directory is None else directory
+    fd = os.open(target_dir / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as stream:
         json.dump(value, stream, sort_keys=True)
         stream.write('\n')
         stream.flush()
         os.fsync(stream.fileno())
-    fd = os.open(STATE, os.O_RDONLY)
+    dir_fd = os.open(target_dir, os.O_RDONLY)
     try:
-        os.fsync(fd)
+        os.fsync(dir_fd)
     finally:
-        os.close(fd)
+        os.close(dir_fd)
 
 
-def main():
-    os.umask(0o077)
+def prepare_slot_dirs(base_state, base_runner, slot_index):
+    slots_root = base_state / 'slots'
+    if slots_root.is_symlink():
+        fail()
+    if not slots_root.exists():
+        slots_root.mkdir(mode=0o700, exist_ok=True)
+    slots_root_stat = slots_root.stat()
+    if not stat.S_ISDIR(slots_root_stat.st_mode) or slots_root_stat.st_uid != os.getuid() or slots_root_stat.st_mode & 0o077:
+        fail()
+    slot_state = slots_root / f'slot-{slot_index}'
+    if slot_state.is_symlink():
+        fail()
+    if not slot_state.exists():
+        slot_state.mkdir(mode=0o700, exist_ok=False)
+    s = slot_state.stat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        fail()
+    slot_runner_dir = slot_state / 'runner'
+    if slot_runner_dir.is_symlink() or slot_runner_dir.exists():
+        fail()
+    shutil.copytree(base_runner.parent, slot_runner_dir, symlinks=False)
+    slot_runner = slot_runner_dir / 'run.sh'
+    if slot_runner.is_symlink() or not slot_runner.is_file():
+        fail()
+    if any((slot_runner_dir / name).exists() for name in ('.runner', '.credentials', '.credentials_rsaparams')):
+        fail()
+    return slot_state, slot_runner
+
+
+def validate_base_dirs():
     if os.geteuid() == 0 or len(sys.argv) != 1 or STATE.is_symlink() or RUNNER.is_symlink():
         fail()
     s = STATE.stat()
@@ -81,55 +140,125 @@ def main():
         fail()
     if any((RUNNER.parent / name).exists() for name in ('.runner', '.credentials', '.credentials_rsaparams')):
         fail()
-    # Before any exchange. Restart, HTTP ambiguity, crash or power loss never
-    # automatically starts another registration. Controller recovery owns it.
-    private_marker('consumed-startup.json', {'state': 'started', 'at_ms': int(time.time() * 1000)})
-    attrs = {key: metadata('instance/attributes/' + key) for key in (
-        'allocation-key', 'reservation-token', 'repo-owner', 'repo-name',
-        'run-id', 'job-id', 'run-attempt', 'allocation-broker-url', 'bootstrap-expires-at-ms')}
-    url = urllib.parse.urlsplit(attrs['allocation-broker-url'])
+
+
+def validated_broker_url(broker_url):
+    url = urllib.parse.urlsplit(broker_url)
     if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
         fail()
-    deadline = int(number(attrs['bootstrap-expires-at-ms']))
-    now_ms = int(time.time() * 1000)
-    if not now_ms < deadline <= now_ms + 900000:
-        fail()
-    body = {
-        'allocationKey': attrs['allocation-key'], 'reservationToken': attrs['reservation-token'],
-        'repositoryOwner': attrs['repo-owner'], 'repositoryName': attrs['repo-name'],
-        'runId': number(attrs['run-id']), 'jobId': number(attrs['job-id']),
-        'attempt': number(attrs['run-attempt']), 'instanceId': number(metadata('instance/id'))}
-    # Full identity assertions contain Google-managed Compute identity claims.
-    # Broker verifies signature/audience and retrieves authoritative incarnation;
-    # worker cannot call Compute or supply its own creation timestamp.
-    assertion = metadata('instance/service-accounts/default/identity?audience=' +
-        urllib.parse.quote(attrs['allocation-broker-url'], safe='') + '&format=full')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+    return broker_url
+
+
+def make_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirect())
-    def broker_request(operation):
-        return urllib.request.Request(attrs['allocation-broker-url'], method='POST',
-            data=json.dumps(body, separators=(',', ':')).encode(),
+
+
+def run_slot(slot_index, runner_count, stop_event, active_children, children_lock, register_signals=True,
+             slot_poll_timeout_ms=SLOT_POLL_TIMEOUT_MS):
+    is_multi = runner_count > 1
+    if is_multi:
+        slot_state, slot_runner = prepare_slot_dirs(STATE, RUNNER, slot_index)
+    else:
+        slot_state, slot_runner = STATE, RUNNER
+    marker = lambda name, value: private_marker(name, value, slot_state)
+    vm_name = metadata('instance/name')
+    instance_id = number(metadata('instance/id'))
+    broker_url = validated_broker_url(metadata('instance/attributes/allocation-broker-url'))
+    expected_runner_name = slot_runner_name(vm_name, slot_index, runner_count)
+    opener = make_opener()
+
+    def fresh_assertion():
+        return metadata('instance/service-accounts/default/identity?audience=' +
+            urllib.parse.quote(broker_url, safe='') + '&format=full')
+
+    def broker_request(operation, payload, assertion):
+        return urllib.request.Request(broker_url, method='POST',
+            data=json.dumps(payload, separators=(',', ':')).encode(),
             headers={'Authorization': 'Bearer ' + assertion, 'Content-Type': 'application/json',
                 'X-Bootstrap-Operation': operation})
-    # VM starts before the provisioner may persist authoritative active identity.
-    # Readiness has no mint/state side effect and may be retried within the TTL.
-    ready = False
-    while int(time.time() * 1000) < deadline:
-        try:
-            readiness = json.loads(bounded(opener, broker_request('readiness')))
-            if readiness == {'ok': True, 'ready': True}:
-                ready = True
-                break
+
+    # Write durable consumed marker before any exchange for slot 0 / single-runner.
+    # For secondary slots (1..N-1), poll slot-readiness first and write
+    # consumed-startup.json immediately before the single exchange.
+    if slot_index == 0:
+        marker('consumed-startup.json', {'state': 'started', 'at_ms': int(time.time() * 1000)})
+        attrs = {key: metadata('instance/attributes/' + key) for key in (
+            'allocation-key', 'reservation-token', 'repo-owner', 'repo-name',
+            'run-id', 'job-id', 'run-attempt', 'bootstrap-expires-at-ms')}
+        deadline = int(number(attrs['bootstrap-expires-at-ms']))
+        now_ms = int(time.time() * 1000)
+        if not now_ms < deadline <= now_ms + 900000:
             fail()
-        except urllib.error.HTTPError as error:
-            if error.code != 503:
+        body = {
+            'allocationKey': attrs['allocation-key'], 'reservationToken': attrs['reservation-token'],
+            'repositoryOwner': attrs['repo-owner'], 'repositoryName': attrs['repo-name'],
+            'runId': number(attrs['run-id']), 'jobId': number(attrs['job-id']),
+            'attempt': number(attrs['run-attempt']), 'instanceId': instance_id}
+        if is_multi:
+            body['slotIndex'] = slot_index
+        assertion = fresh_assertion()
+        ready = False
+        while int(time.time() * 1000) < deadline and (stop_event is None or not stop_event.is_set()):
+            try:
+                readiness = json.loads(bounded(opener, broker_request('readiness', body, assertion)))
+                if readiness == {'ok': True, 'ready': True}:
+                    ready = True
+                    break
                 fail()
-        except (urllib.error.URLError, TimeoutError):
-            pass
-        time.sleep(2)
-    if not ready:
-        fail()
-    request = broker_request('exchange')
+            except urllib.error.HTTPError as error:
+                if error.code != 503:
+                    fail()
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            time.sleep(2)
+        if not ready:
+            if stop_event is not None and stop_event.is_set():
+                return 0
+            fail()
+    else:
+        slot_query = {'vmName': vm_name, 'instanceId': instance_id, 'slotIndex': slot_index}
+        poll_deadline = int(time.time() * 1000) + slot_poll_timeout_ms
+        assigned = None
+        while (stop_event is None or not stop_event.is_set()) and int(time.time() * 1000) < poll_deadline:
+            try:
+                assertion = fresh_assertion()
+                response = json.loads(bounded(opener, broker_request('slot-readiness', slot_query, assertion)))
+                if isinstance(response, dict) and response.get('ok') is True:
+                    if response.get('ready') is True:
+                        assigned = response
+                        break
+                    if response.get('ready') is not False:
+                        fail()
+                else:
+                    fail()
+            except urllib.error.HTTPError as error:
+                if error.code != 503:
+                    fail()
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            if stop_event is not None:
+                stop_event.wait(2)
+            else:
+                time.sleep(2)
+        if assigned is None:
+            return 0
+        if assigned.get('slotIndex') != slot_index:
+            fail()
+        deadline = int(number(str(assigned['bootstrapExpiresAtMs'])))
+        now_ms = int(time.time() * 1000)
+        if not now_ms < deadline <= now_ms + 900000:
+            fail()
+        marker('consumed-startup.json', {'state': 'started', 'slotIndex': slot_index, 'at_ms': now_ms})
+        body = {
+            'allocationKey': assigned['allocationKey'], 'reservationToken': assigned['reservationToken'],
+            'repositoryOwner': assigned['repositoryOwner'], 'repositoryName': assigned['repositoryName'],
+            'runId': number(str(assigned['runId'])), 'jobId': number(str(assigned['jobId'])),
+            'attempt': number(str(assigned['attempt'])), 'instanceId': instance_id,
+            'slotIndex': slot_index}
+        assertion = fresh_assertion()
+
+    request = broker_request('exchange', body, assertion)
     # Exactly one submission, including if response is lost. No blind remint.
     raw = bounded(opener, request)
     result = json.loads(raw)
@@ -139,39 +268,45 @@ def main():
             not isinstance(result.get('encodedJitConfig'), str) or \
             not 0 < len(result['encodedJitConfig']) <= 65536 or \
             type(result.get('runnerId')) is not int or result['runnerId'] < 1 or \
-            result.get('runnerName') != metadata('instance/name') or \
+            result.get('runnerName') != expected_runner_name or \
             not isinstance(result.get('incarnation'), str) or len(result['incarnation']) > 128 or \
             type(result.get('releaseBeforeMs')) is not int or \
             int(time.time() * 1000) >= min(deadline, result['releaseBeforeMs']):
         fail()
     if not re.fullmatch(r'[A-Za-z0-9+/=_-]+', result['encodedJitConfig']):
         fail()
-    private_marker('issued-runner.json', {'allocationKey': body['allocationKey'],
+    marker('issued-runner.json', {'allocationKey': body['allocationKey'],
         'instanceId': body['instanceId'], 'runnerId': result['runnerId'],
-        'runnerName': result['runnerName'], 'incarnation': result['incarnation']})
+        'runnerName': result['runnerName'], 'incarnation': result['incarnation'],
+        **({'slotIndex': slot_index} if is_multi else {})})
     material = result.pop('encodedJitConfig')
     assertion = None
     raw = None
     request = None
     # The upstream interface requires argv. Never print argv/material/environment.
     # JIT is one ephemeral runner; shared labels do not prove assigned job identity.
-    child = subprocess.Popen([str(RUNNER), '--jitconfig', material], cwd=str(STATE),
-        env={'PATH': '/usr/bin:/bin', 'HOME': str(STATE), 'LANG': 'C.UTF-8'},
+    child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
+        env={'PATH': '/usr/bin:/bin', 'HOME': str(slot_state), 'LANG': 'C.UTF-8'},
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True)
     material = None
-    def stop(signum, frame):
-        try:
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
-            else:
-                raise SystemExit(0)
-        except ProcessLookupError:
-            pass
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    with children_lock:
+        active_children.append(child)
+    if register_signals:
+        def stop(signum, frame):
+            if stop_event is not None:
+                stop_event.set()
+            try:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                else:
+                    raise SystemExit(0)
+            except ProcessLookupError:
+                pass
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
     code = child.wait()
-    private_marker('local-exit.json', {'state': 'exited', 'exit_code': code,
+    marker('local-exit.json', {'state': 'exited', 'exit_code': code,
         'at_ms': int(time.time() * 1000), 'completion_proof': False})
     # No second run, deregistration, poweroff, capacity change, or retirement claim.
     # Controller must correlate signed actual-job completion with issued runner.
@@ -183,9 +318,71 @@ def main():
     spec.loader.exec_module(control)
     worker = {**body, 'runnerId': result['runnerId'], 'runnerName': result['runnerName'],
         'incarnation': result['incarnation']}
-    control.supervise(worker, child, attrs['allocation-broker-url'], metadata, bounded,
-        opener, private_marker)
+    if is_multi:
+        control.supervise(worker, child, broker_url, metadata, bounded,
+            opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+    else:
+        control.supervise(worker, child, broker_url, metadata, bounded,
+            opener, marker)
     return 0 if code == 0 else 1
+
+
+def read_runner_count():
+    try:
+        raw = metadata('instance/attributes/runner-count')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return 1
+        fail()
+    return parse_runner_count(raw)
+
+
+def main():
+    os.umask(0o077)
+    validate_base_dirs()
+    runner_count = read_runner_count()
+    stop_event = threading.Event()
+    active_children = []
+    children_lock = threading.Lock()
+    if runner_count == 1:
+        return run_slot(0, 1, None, active_children, children_lock, register_signals=True)
+
+    def stop_all(signum, frame):
+        stop_event.set()
+        with children_lock:
+            for child in list(active_children):
+                try:
+                    if child.poll() is None:
+                        os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+    signal.signal(signal.SIGTERM, stop_all)
+    signal.signal(signal.SIGINT, stop_all)
+
+    results = {}
+    errors = []
+    results_lock = threading.Lock()
+
+    def worker_thread(index):
+        try:
+            code = run_slot(index, runner_count, stop_event, active_children, children_lock, register_signals=False)
+            with results_lock:
+                results[index] = code
+        except Exception as error:
+            with results_lock:
+                errors.append((index, error))
+                results[index] = 1
+
+    threads = [threading.Thread(target=worker_thread, args=(i,), name=f'runner-slot-{i}')
+               for i in range(runner_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0][1]
+    return 0 if all(results.get(i, 1) == 0 for i in range(runner_count)) else 1
 
 
 if __name__ == '__main__':

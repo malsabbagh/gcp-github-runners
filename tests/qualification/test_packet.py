@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('qualification_packet', Path(__file__).with_name('packet.py'))
 PACKET = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKET)
-COMMIT = '2dca7431bddb3fc514ce994ff3fc45d38e62b0f8'
-TREE = 'df8d6d214e177d78f04f40d531ab33eef52ad0ae'
+COMMIT = 'f57bd331c026635c805abec8148e59912e8525ee'
+TREE = 'a23a82ed26274038f5dfe7c199421bd0dcd17a76'
 
 
 class PacketTests(unittest.TestCase):
