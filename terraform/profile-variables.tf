@@ -184,6 +184,15 @@ variable "scheduler_paused" {
   type    = bool
   default = true
 }
+variable "recovery_schedule" {
+  type        = string
+  default     = "*/5 * * * *"
+  description = "5-field UTC cron schedule for the Cloud Scheduler recovery/retirement job (e.g. '*/5 * * * *' default or '* * * * *' for 1-minute ticks)."
+  validation {
+    condition     = can(regex("^[0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+$", var.recovery_schedule)) && length(var.recovery_schedule) <= 64
+    error_message = "recovery_schedule must be a valid 5-field cron expression."
+  }
+}
 variable "webhook_min_instance_count" {
   type        = number
   default     = 0

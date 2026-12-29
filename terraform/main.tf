@@ -186,7 +186,7 @@ module "worker_access" {
 resource "google_cloud_scheduler_job" "recovery" {
   name             = "${var.name_prefix}-recovery"
   region           = var.region
-  schedule         = "*/5 * * * *"
+  schedule         = var.recovery_schedule
   time_zone        = "Etc/UTC"
   paused           = var.scheduler_paused
   attempt_deadline = "300s"

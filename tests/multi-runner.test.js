@@ -1182,3 +1182,76 @@ test('scheduled recovery retires non-final slot without stopping VM and promotes
   assert.equal(JSON.parse(db.data[`job_provisioning/${k0}`].cleanup).state, 'slot_retired');
   assert.equal(JSON.parse(db.data[`job_provisioning/${k1}`].cleanup).state, 'retired');
 });
+
+test('coordinator retries transient Firestore ABORTED errors on provision and complete without retrying non-ABORTED errors', async () => {
+  const makeFixture = (failFn, extraOpts = {}) => {
+    const db = makeStore();
+    let txCalls = 0;
+    const firestore = {
+      ...db.firestore,
+      async runTransaction(fn) {
+        txCalls++;
+        const err = failFn(txCalls);
+        if (err) throw err;
+        return db.firestore.runTransaction(fn);
+      },
+    };
+    const compute = { async *aggregatedListAsync() { yield ['zones/us-central1-a', { instances: [] }]; } };
+    const sleeps = [];
+    let builds = 0;
+    const ctrl = coordinator({
+      firestore, compute, project: baseCfg.project, zone: baseCfg.zone, limit: 2, runnersPerVm: 4,
+      workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+      workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+      brokerUrl: baseCfg.brokerUrl,
+      sleep: async ms => { sleeps.push(ms); },
+      createBuild: async () => { builds++; return { metadata: { build: { id: 'b-retry' } } }; },
+      ...extraOpts,
+    });
+    return { db, ctrl, sleeps, getTxCalls: () => txCalls, getBuilds: () => builds };
+  };
+
+  // Retries numeric code 10 and string code 'ABORTED' on provision(), then succeeds.
+  {
+    const f = makeFixture(n => {
+      if (n === 1) return Object.assign(new Error('aborted'), { code: 10 });
+      if (n === 2) return Object.assign(new Error('aborted'), { code: 'ABORTED' });
+      return null;
+    });
+    assert.equal(await f.ctrl.provision(jobEvent(300)), 'pending');
+    assert.equal(f.getBuilds(), 1);
+    assert.equal(f.sleeps.length, 2);
+    assert.equal(f.getTxCalls(), 4); // 2 aborted + 1 reserve + 1 buildId update
+  }
+
+  // Retries numeric code 10 on complete() as well.
+  {
+    const f = makeFixture(n => (n === 1 ? Object.assign(new Error('aborted'), { code: 10 }) : null));
+    await f.ctrl.complete({ ...jobEvent(301), action: 'completed' });
+    assert.equal(f.sleeps.length, 1);
+    assert.equal(f.db.data[`job_provisioning/${identity(jobEvent(301)).key}`].done, true);
+  }
+
+  // Fails closed immediately on non-ABORTED error (code 7 PERMISSION_DENIED).
+  {
+    const f = makeFixture(() => Object.assign(new Error('denied'), { code: 7 }));
+    await assert.rejects(() => f.ctrl.provision(jobEvent(302)), { code: 7 });
+    assert.equal(f.sleeps.length, 0);
+    assert.equal(f.getTxCalls(), 1);
+    assert.equal(f.getBuilds(), 0);
+  }
+
+  // Exhausting maxTransactionRetries throws ABORTED without launching a build.
+  {
+    const f = makeFixture(() => Object.assign(new Error('aborted'), { code: 10 }), { maxTransactionRetries: 2 });
+    await assert.rejects(() => f.ctrl.provision(jobEvent(303)), { code: 10 });
+    assert.equal(f.getTxCalls(), 3);
+    assert.equal(f.sleeps.length, 2);
+    assert.equal(f.getBuilds(), 0);
+  }
+
+  // Rejects invalid maxTransactionRetries configuration.
+  for (const bad of [-1, 11, 1.5]) {
+    assert.throws(() => makeFixture(() => null, { maxTransactionRetries: bad }), /Invalid transaction retry limit/);
+  }
+});

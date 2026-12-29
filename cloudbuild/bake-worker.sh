@@ -10,6 +10,11 @@ case "${APT_SNAPSHOT:?fixed Debian snapshot timestamp required}" in
   [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
   *) exit 1 ;;
 esac
+WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"
+case "$WORKER_TOOLCHAIN_PROFILE" in
+  minimal|ci-docker) ;;
+  *) echo "Invalid WORKER_TOOLCHAIN_PROFILE: $WORKER_TOOLCHAIN_PROFILE" >&2; exit 1 ;;
+esac
 # No floating apt repository inputs. Authenticate Release metadata with the
 # Debian archive keyring supplied by the explicitly pinned GCE base image.
 rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
@@ -22,6 +27,14 @@ apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1
 getent passwd runner >/dev/null && exit 1
 useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/sbin/nologin runner
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
+  # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
+  apt-get install -y --no-install-recommends docker.io jq build-essential pkg-config libssl-dev clang lld unzip xz-utils zstd gnupg
+  usermod -aG docker runner
+  systemctl enable docker.service
+  systemctl stop docker.service docker.socket 2>/dev/null || true
+  rm -rf /var/lib/docker/*
+fi
 install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
 install -d -m 0755 /opt/runner-bootstrap
 runner_url=$(python3 -c 'import json; print(json.load(open("/tmp/worker-build/docker/runner-release.json"))["url"])')
@@ -38,6 +51,7 @@ install -d -m 0755 /usr/share/one-job-worker
 cp /tmp/worker-build/docker/runner-release.json /usr/share/one-job-worker/
 dpkg-query -W -f='${Package}\t${Version}\n' > /usr/share/one-job-worker/packages.tsv
 printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
+printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
 test -z "$(find /var/lib/ephemeral-runner -maxdepth 1 -type f -print -quit)"
 rm -rf /tmp/runner.tar.gz /tmp/worker-build
 apt-get clean

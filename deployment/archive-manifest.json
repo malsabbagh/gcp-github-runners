@@ -88,7 +88,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",
-      "sha256": "2615c961dca2e08f381c7fabb9b9c469040fe0fcf14c8574fe7ef6b78bfde587"
+      "sha256": "d7706b797c48a6baaea8e9baaf31fafa0672a0841f2273d1b3c253fbf3f2b490"
     },
     {
       "path": "cloud-functions/webhook-handler/runner-labels.js",

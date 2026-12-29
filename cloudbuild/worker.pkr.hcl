@@ -26,6 +26,14 @@ variable "image_builder_profile" {
     error_message = "Choose repository-default or bounded-on-demand-e2-1h."
   }
 }
+variable "worker_toolchain_profile" {
+  type    = string
+  default = "minimal"
+  validation {
+    condition     = contains(["minimal", "ci-docker"], var.worker_toolchain_profile)
+    error_message = "Choose minimal or ci-docker."
+  }
+}
 variable "apt_snapshot" {
   type = string
   validation {
@@ -53,7 +61,7 @@ source "googlecompute" "worker" {
   preemptible                 = false
   max_run_duration_in_seconds = var.image_builder_profile == "bounded-on-demand-e2-1h" ? 3600 : null
   instance_termination_action = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "DELETE" : null
-  image_labels                = { worker-profile = "trusted-private-one-job" }
+  image_labels                = { worker-profile = "trusted-private-one-job", worker-toolchain = var.worker_toolchain_profile }
 }
 
 build {
@@ -64,7 +72,7 @@ build {
     destination = "/tmp/worker-build/"
   }
   provisioner "shell" {
-    inline = ["sudo env APT_SNAPSHOT='${var.apt_snapshot}' bash /tmp/worker-build/cloudbuild/bake-worker.sh"]
+    inline = ["sudo env APT_SNAPSHOT='${var.apt_snapshot}' WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}' bash /tmp/worker-build/cloudbuild/bake-worker.sh"]
   }
   post-processor "manifest" { output = "worker-image-manifest.json" }
 }
