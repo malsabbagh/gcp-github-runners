@@ -74,15 +74,37 @@ def cgroup_quiet(proc=Path('/proc/self/cgroup'), root=Path('/sys/fs/cgroup')):
         return False
 
 
-def process_group_quiet(pid):
+def process_group_quiet(pid, proc_root=Path('/proc')):
     """Ensure the runner child's own process group has no surviving processes."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
     try:
         os.killpg(pid, 0)
         return False
     except ProcessLookupError:
-        return True
-    except (OSError, TypeError, ValueError):
+        pass
+    except OSError:
         return False
+    try:
+        if proc_root.is_dir():
+            for entry in os.listdir(proc_root):
+                if not entry.isascii() or not entry.isdigit():
+                    continue
+                try:
+                    stat_text = (proc_root / entry / 'stat').read_text()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                close = stat_text.rfind(')')
+                if close == -1:
+                    return False
+                fields = stat_text[close + 2:].split()
+                if len(fields) < 3:
+                    return False
+                if int(fields[2]) == pid:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False):

@@ -296,6 +296,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           const terminalJob = {...job.data()};
           const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
           if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
+          if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
           history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
             reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
           terminalJob.bootstrapHistory = JSON.stringify(history);
@@ -347,6 +348,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         const terminalJob = {...job.data()};
         const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
         if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
+        if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
         history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
           reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
         terminalJob.bootstrapHistory = JSON.stringify(history);

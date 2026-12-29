@@ -83,7 +83,18 @@ test('coordinator packs jobs onto free slots of active multi-runner VM before la
   const ctrl = coordinator({
     firestore: db.firestore,
     cloudBuild: {},
-    compute: { async *aggregatedListAsync() { yield ['zones/us-central1-a', { instances: [...live].map(n => ({ name: n.split('/')[1] })) }]; } },
+    compute: {
+      async *aggregatedListAsync() {
+        yield ['zones/us-central1-a', {
+          instances: [...live].map(n => ({
+            name: n.split('/')[1],
+            id: '101',
+            creationTimestamp: '2026-10-05T00:00:00.000Z',
+            status: 'RUNNING',
+          })),
+        }];
+      },
+    },
     project: baseCfg.project,
     zone: baseCfg.zone,
     limit: 2,
@@ -160,7 +171,18 @@ test('coordinator never reuses consumed slot index or retiring VM', async () => 
   const ctrl = coordinator({
     firestore: db.firestore,
     cloudBuild: {},
-    compute: { async *aggregatedListAsync() { yield ['zones/us-central1-a', { instances: [{ name: vm1 }] }]; } },
+    compute: {
+      async *aggregatedListAsync() {
+        yield ['zones/us-central1-a', {
+          instances: [{
+            name: vm1,
+            id: '101',
+            creationTimestamp: '2026-10-05T00:00:00.000Z',
+            status: 'RUNNING',
+          }],
+        }];
+      },
+    },
     project: baseCfg.project,
     zone: baseCfg.zone,
     limit: 2,
@@ -476,4 +498,163 @@ test('webhook-runtime passes RUNNERS_PER_VM to Cloud Build only when > 1', async
   await runtime.createVMInstance('example', 'repo', 'main', identity(ev), '00000000-0000-4000-8000-000000000050', { ...ev, repo_id: 1, repo_private: true });
   assert.equal(builds.length, 1);
   assert.ok(builds[0].build.steps[0].env.includes('RUNNERS_PER_VM=4'));
+});
+
+test('coordinator fails closed and launches new VM when live VM identity mismatches anchor', async () => {
+  for (const liveInstance of [
+    { id: '999', creationTimestamp: '2026-10-05T00:00:00.000Z', status: 'RUNNING' },
+    { id: '101', creationTimestamp: '2026-10-05T00:05:00.000Z', status: 'RUNNING' },
+    { id: '101', creationTimestamp: '2026-10-05T00:00:00.000Z', status: 'STOPPING' },
+    {},
+  ]) {
+    const db = makeStore();
+    const ev1 = jobEvent(71);
+    const k1 = identity(ev1).key;
+    const vm1 = identity(ev1).name;
+    db.data['provisioning_pools/global'] = {
+      entries: JSON.stringify({
+        [k1]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 0, runnersPerVm: 2,
+          runnerName: slotRunnerName(vm1, 0, 2),
+          token: '00000000-0000-4000-8000-000000000701',
+          state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+          instanceId: '101', instanceCreationTimestamp: '2026-10-05T00:00:00.000Z',
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+        },
+      }),
+    };
+    const builds = [];
+    const ctrl = coordinator({
+      firestore: db.firestore,
+      cloudBuild: {},
+      compute: {
+        async *aggregatedListAsync() {
+          yield ['zones/us-central1-a', { instances: [{ name: vm1, ...liveInstance }] }];
+        },
+      },
+      project: baseCfg.project,
+      zone: baseCfg.zone,
+      limit: 2,
+      runnersPerVm: 2,
+      workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+      workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+      brokerUrl: baseCfg.brokerUrl,
+      clock: () => 100000,
+      createBuild: async () => { builds.push(1); return { metadata: { build: { id: 'b-new' } } }; },
+    });
+    assert.equal(await ctrl.provision(jobEvent(72)), 'pending');
+    assert.equal(builds.length, 1);
+    const k2 = identity(jobEvent(72)).key;
+    assert.notEqual(db.pool()[k2].name, vm1);
+    assert.equal(db.pool()[k2].slotIndex, 0);
+  }
+});
+
+test('reverse-order multi-slot retirement (slot 1 first, then slot 0) and missing bootstrap archive fail closed', async () => {
+  const db = makeStore();
+  const ev0 = jobEvent(80), ev1 = jobEvent(81);
+  const k0 = identity(ev0).key, k1 = identity(ev1).key;
+  const vm = identity(ev0).name;
+  const r0 = slotRunnerName(vm, 0, 2), r1 = slotRunnerName(vm, 1, 2);
+  const tok0 = '00000000-0000-4000-8000-000000000800';
+  const tok1 = '00000000-0000-4000-8000-000000000801';
+  const claim0 = '00000000-0000-4000-8000-000000000900';
+  const claim1 = '00000000-0000-4000-8000-000000000901';
+  const incarnation = '2026-10-05T00:00:00.000Z';
+  const labels = ['self-hosted', 'fixture-route'];
+  const boot0 = { version: 1, state: 'issued', claimId: claim0, runnerId: 80, runnerName: r0, runnerLabels: labels, expiresAtMs: 700000, issuedAtMs: 100000, releaseBeforeMs: 190000, providerExpiresAtMs: null };
+  const boot1 = { version: 1, state: 'issued', claimId: claim1, runnerId: 81, runnerName: r1, runnerLabels: labels, expiresAtMs: 700000, issuedAtMs: 100000, releaseBeforeMs: 190000, providerExpiresAtMs: null };
+  const common = {
+    name: vm, vmName: vm, hostAllocationKey: k0, runnersPerVm: 2, state: 'active',
+    zone: baseCfg.zone, project: baseCfg.project, instanceId: '950',
+    instanceCreationTimestamp: incarnation,
+    workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+    workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+    brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+  };
+  db.data['provisioning_pools/global'] = {
+    entries: JSON.stringify({
+      [k0]: { ...common, slotIndex: 0, runnerName: r0, token: tok0, bootstrap: boot0, runnerIdentity: { id: 80, name: r0, labels } },
+      [k1]: { ...common, slotIndex: 1, runnerName: r1, token: tok1, reusedVm: true, bootstrap: boot1, runnerIdentity: { id: 81, name: r1, labels } },
+    }),
+  };
+  db.data[`job_provisioning/${k0}`] = { done: false, state: 'active', event: JSON.stringify(ev0), bootstrap: JSON.stringify(boot0) };
+  db.data[`job_provisioning/${k1}`] = { done: false, state: 'active', event: JSON.stringify(ev1), bootstrap: JSON.stringify(boot1) };
+
+  const assoc = createActualJobAssociation({ firestore: db.firestore, repositoryOwner: 'example', repositoryName: 'repo', clock: () => 120000 });
+  assert.equal((await assoc.observe({ ...ev0, action: 'completed', runner_id: 80, runner_name: r0 })).status, 'completed');
+  assert.equal((await assoc.observe({ ...ev1, action: 'completed', runner_id: 81, runner_name: r1 })).status, 'completed');
+
+  const zoneLink = `https://www.googleapis.com/compute/v1/projects/${baseCfg.project}/zones/${baseCfg.zone}`;
+  let vmStatus = 'RUNNING';
+  const computeCalls = [];
+  const compute = {
+    async get() {
+      if (vmStatus === 'ABSENT') throw Object.assign(new Error('not found'), { code: 5 });
+      return [{
+        selfLink: `${zoneLink}/instances/${vm}`, zone: zoneLink, name: vm, id: '950',
+        status: vmStatus, creationTimestamp: incarnation,
+        labels: { purpose: 'github-runner' },
+        scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE', automaticRestart: false },
+        serviceAccounts: [{ email: baseCfg.workerServiceAccountEmail, scopes: [] }],
+        networkInterfaces: [{ networkIP: '10.0.0.2', network: 'net', subnetwork: 'sub' }],
+        metadata: {
+          items: [
+            { key: 'allocation-key', value: k0 }, { key: 'reservation-token', value: tok0 },
+            { key: 'repo-owner', value: 'example' }, { key: 'repo-name', value: 'repo' },
+            { key: 'run-id', value: '100' }, { key: 'job-id', value: '80' }, { key: 'run-attempt', value: '1' },
+            { key: 'vm-id', value: vm }, { key: 'allocation-broker-url', value: baseCfg.brokerUrl },
+            { key: 'runner-count', value: '2' }, { key: 'worker-profile', value: 'trusted-private-multi-runner' },
+            { key: 'bootstrap-expires-at-ms', value: '700000' },
+          ],
+        },
+      }];
+    },
+    async stop() { computeCalls.push('stop'); vmStatus = 'TERMINATED'; },
+    async delete() { computeCalls.push('delete'); vmStatus = 'ABSENT'; },
+  };
+  let runners = [
+    { id: 80, name: r0, busy: false, labels: labels.map(name => ({ name })) },
+    { id: 81, name: r1, busy: false, labels: labels.map(name => ({ name })) },
+  ];
+  const runnerAdapter = {
+    async listRunnerPage() { return { total_count: runners.length, runners }; },
+    async inspectOwnedRunner({ runnerId }) {
+      const row = runners.find(r => r.id === runnerId);
+      return row ? { status: 'present', busy: row.busy } : { status: 'absent' };
+    },
+    async deregisterOwnedRunner({ runnerId }) {
+      runners = runners.filter(r => r.id !== runnerId);
+      return { status: 'absent' };
+    },
+  };
+  const retirement = createRetirementController({
+    firestore: db.firestore, compute, runnerAdapter,
+    projectId: baseCfg.project, repositoryOwner: 'example', repositoryName: 'repo',
+    approvedQuiescence: true, workerStopQualified: true,
+  });
+  const req0 = { key: k0, token: tok0, name: vm, zone: baseCfg.zone, project: baseCfg.project, instanceId: '950', instanceCreationTimestamp: incarnation, claimId: claim0 };
+  const req1 = { key: k1, token: tok1, name: vm, zone: baseCfg.zone, project: baseCfg.project, instanceId: '950', instanceCreationTimestamp: incarnation, claimId: claim1 };
+
+  // Missing bootstrap returns preserved cleanly without throwing.
+  delete db.data[`job_provisioning/${k1}`].bootstrap;
+  const preserved = await retirement.retireAllocation(req1);
+  assert.deepEqual(preserved, { status: 'preserved', reason: 'missing_terminal_ownership_proof' });
+  assert.ok(db.pool()[k1]);
+
+  // Restore bootstrap on slot 1, retire slot 1 first while slot 0 remains.
+  db.data[`job_provisioning/${k1}`].bootstrap = JSON.stringify(boot1);
+  const res1 = await retirement.retireAllocation(req1);
+  assert.deepEqual(res1, { status: 'slot_retired', sharedVmRetained: true });
+  assert.deepEqual(computeCalls, []);
+  assert.deepEqual(db.pool()[k0].consumedSlotIndices, [1]);
+
+  // Now retire slot 0 (last remaining slot) after VM stops -> deletes VM and clears pool.
+  vmStatus = 'TERMINATED';
+  const res0 = await retirement.retireAllocation(req0);
+  assert.deepEqual(res0, { status: 'retired' });
+  assert.deepEqual(computeCalls, ['delete']);
+  assert.deepEqual(db.pool(), {});
 });

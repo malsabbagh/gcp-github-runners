@@ -42,7 +42,8 @@ function findReusableVmSlot(entries, live, runnersPerVm) {
   }
   const sortedKeys = [...groups.keys()].sort();
   for (const vmKey of sortedKeys) {
-    if (!live.has(vmKey)) continue;
+    const liveInfo = live.get(vmKey);
+    if (!liveInfo) continue;
     const rows = groups.get(vmKey);
     if (rows.some(([, e]) => e.runnersPerVm !== runnersPerVm ||
         ["retiring", "orphaned", "unknown"].includes(e.state) ||
@@ -52,6 +53,9 @@ function findReusableVmSlot(entries, live, runnersPerVm) {
       typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
     if (!anchorRow) continue;
     const [anchorKey, anchor] = anchorRow;
+    if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
+        !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
+        (liveInfo.status !== null && liveInfo.status !== "RUNNING")) continue;
     const used = new Set();
     for (const [, e] of rows) {
       if (Number.isSafeInteger(e.slotIndex)) used.add(e.slotIndex);
@@ -76,13 +80,19 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
   const jobRef = key => firestore.collection("job_provisioning").doc(key);
   const cursor = firestore.collection('provisioning_cursors').doc('incarnation');
   async function inventory() {
-    const names = new Set();
+    const instances = new Map();
     for await (const [scopeName, scope] of compute.aggregatedListAsync({ project, filter: "labels.purpose = github-runner" })) {
       if ((scope.instances || []).length && !scopeName.startsWith("zones/")) throw new Error("Invalid VM zone inventory");
-      for (const instance of scope.instances || []) names.add(`${scopeName.slice(6)}/${instance.name}`);
+      for (const instance of scope.instances || []) {
+        instances.set(`${scopeName.slice(6)}/${instance.name}`, {
+          id: instance.id ? String(instance.id) : null,
+          creationTimestamp: typeof instance.creationTimestamp === "string" && instance.creationTimestamp ? instance.creationTimestamp : null,
+          status: typeof instance.status === "string" ? instance.status : null,
+        });
+      }
       if (scope.warning && scope.warning.code !== "NO_RESULTS_ON_PAGE") throw new Error("Incomplete VM inventory");
     }
-    return names;
+    return instances;
   }
   async function transition(key, entry, state) {
     await firestore.runTransaction(async tx => {
@@ -187,7 +197,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           return "active";
         }
       }
-      const charged = new Set([...live, ...Object.values(entries).map(e => `${e.zone}/${e.name}`)]);
+      const charged = new Set([...live.keys(), ...Object.values(entries).map(e => `${e.zone}/${e.name}`)]);
       if (charged.size >= limit) {
         tx.set(jobRef(allocation.key), { ...demand, state: "waiting" });
         return "capacity";

@@ -514,6 +514,22 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             self.assertIsNone(control.acknowledge(operation('drain'), worker_identity(),
                 types.SimpleNamespace(poll=lambda: 0, pid=999999), quiet=lambda: True, slot_mode=True))
 
+    def test_process_group_quiet_scans_proc_even_when_leader_reaped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = Path(tmp)
+            child_dir = proc_root / '43210'
+            child_dir.mkdir()
+            # Format: pid (comm) state ppid pgrp ...
+            (child_dir / 'stat').write_text('43210 (job helper) S 1 12345 12345 0 -1 0\n')
+            with patch.object(control.os, 'killpg', side_effect=ProcessLookupError):
+                self.assertFalse(control.process_group_quiet(12345, proc_root=proc_root))
+            (child_dir / 'stat').unlink()
+            child_dir.rmdir()
+            with patch.object(control.os, 'killpg', side_effect=ProcessLookupError):
+                self.assertTrue(control.process_group_quiet(12345, proc_root=proc_root))
+            self.assertFalse(control.process_group_quiet(1, proc_root=proc_root))
+            self.assertFalse(control.process_group_quiet(True, proc_root=proc_root))
+
 
 if __name__ == '__main__':
     unittest.main()
