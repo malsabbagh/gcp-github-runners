@@ -59,12 +59,14 @@ function mirroredBootstrap(entry, job) {
   return value;
 }
 
-function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone,
+function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
   repositoryOwner, repositoryName, workerServiceAccountEmail, workerServiceAccountUniqueId,
   brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, identity, clock = Date.now }) {
+  const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       !compute || typeof compute.get !== 'function' || !cloudBuild || typeof cloudBuild.getBuild !== 'function' ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(zone) ||
+      [...allowedZones].some(z => typeof z !== 'string' || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(z)) ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
       typeof workerServiceAccountEmail !== 'string' || !/^[1-9][0-9]{5,30}$/.test(workerServiceAccountUniqueId) ||
       !Number.isSafeInteger(bootstrapTTLms) || bootstrapTTLms < 1 || bootstrapTTLms > 900000 ||
@@ -92,7 +94,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const entries = decode(pool.entries); const entry = entries[key];
     if (!object(entry)) return null;
     if (!ENTRY_STATES.has(entry.state) || typeof entry.name !== 'string' ||
-        !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) || entry.zone !== zone ||
+        !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) || !allowedZones.has(entry.zone) ||
         typeof entry.token !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.token) || typeof job.done !== 'boolean') problem();
     if (entry.project !== undefined && entry.project !== project) problem();
     if (entry.buildId !== undefined && (typeof entry.buildId !== 'string' || !entry.buildId || entry.buildId.length > 256)) problem();
@@ -131,7 +133,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
   }
   function bindingFromInstance(state, instance) {
     const e = state.entry; const b = state.binding;
-    const prefix = `https://www.googleapis.com/compute/v1/projects/${project}/zones/${zone}`;
+    const prefix = `https://www.googleapis.com/compute/v1/projects/${project}/zones/${e.zone}`;
     if (instance.selfLink !== `${prefix}/instances/${e.name}` || instance.zone !== prefix ||
         instance.name !== e.name || instance.status !== 'RUNNING') problem();
     const id = positive(instance.id);

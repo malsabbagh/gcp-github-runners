@@ -14,6 +14,20 @@ import urllib.request
 
 UUID = r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 SHA = r'[a-f0-9]{64}'
+SHUTDOWN_REASONS = ('spot_preempted', 'normal_completion', 'controller_stop', 'unexpected_exit')
+
+
+def detect_shutdown_reason(child, metadata, stop_requested=False):
+    """Classify termination cause using GCE metadata preemption flag without failing shutdown."""
+    try:
+        raw = metadata('instance/preempted')
+        if isinstance(raw, str) and raw.strip().upper() == 'TRUE':
+            return 'spot_preempted'
+    except Exception:
+        pass
+    if stop_requested:
+        return 'controller_stop'
+    return 'normal_completion' if child.poll() == 0 else 'unexpected_exit'
 
 
 def envelope(operation, worker, expected_vm_name=None):
@@ -109,7 +123,7 @@ def process_group_quiet(pid, proc_root=Path('/proc')):
     return True
 
 
-def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False, vm_name=None):
+def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False, vm_name=None, shutdown_reason=None):
     operation = envelope(operation, worker, expected_vm_name=vm_name)
     # No active-job graceful drain protocol is invented. A completed ephemeral
     # listener cannot pick up another job; live listeners and lingering job
@@ -124,8 +138,13 @@ def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False, v
             return None
     elif not quiet():
         return None
-    return {'worker': worker, 'operation': operation,
-            'state': 'drained' if operation['phase'] == 'drain' else 'stopped'}
+    payload = {'worker': worker, 'operation': operation,
+               'state': 'drained' if operation['phase'] == 'drain' else 'stopped'}
+    if shutdown_reason is not None:
+        if shutdown_reason not in SHUTDOWN_REASONS:
+            raise ValueError('WORKER_CONTROL_REJECTED')
+        payload['shutdownReason'] = shutdown_reason
+    return payload
 
 
 def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
@@ -149,19 +168,23 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
                 raise ValueError('WORKER_CONTROL_REJECTED')
             operation = response['operation']
             if operation is not None:
-                ack = acknowledge(operation, worker, child, quiet, slot_mode=slot_mode, vm_name=vm_name)
+                phase = operation['phase']
+                reason = None if phase in seen else detect_shutdown_reason(
+                    child, metadata, stop_requested=bool(stop_event is not None and stop_event.is_set()))
+                ack = acknowledge(operation, worker, child, quiet, slot_mode=slot_mode, vm_name=vm_name, shutdown_reason=reason)
                 if ack:
-                    phase = operation['phase']
-                    if phase in seen and seen[phase] != operation:
+                    if phase in seen and seen[phase]['operation'] != operation:
                         raise ValueError('WORKER_CONTROL_REJECTED')
                     if phase == 'stop' and ('drain' not in seen or
-                            seen['drain']['binding'] != operation['binding']):
+                            seen['drain']['operation']['binding'] != operation['binding']):
                         raise ValueError('WORKER_CONTROL_REJECTED')
                     if phase not in seen:
                         # Durable local evidence before submission. Lost responses
                         # retry the same operation acknowledgement, never an action.
                         marker('control-' + operation['dispatchId'] + '.json', ack)
-                        seen[phase] = operation
+                        seen[phase] = ack
+                    else:
+                        ack = seen[phase]
                     request('ack', ack)
         except (OSError, ValueError, RuntimeError):
             # Provider/HTTP errors may contain material. No exception text logs.

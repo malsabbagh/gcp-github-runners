@@ -4,6 +4,26 @@ import os
 from pathlib import Path
 import sys
 import time
+import urllib.request
+
+PREEMPTION_METADATA_URL = 'http://169.254.169.254/computeMetadata/v1/instance/preempted'
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError('METADATA_REDIRECT_REJECTED')
+
+
+def is_preempted(metadata_url=PREEMPTION_METADATA_URL, timeout=2):
+    """Best-effort GCE metadata preemption check during shutdown."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        req = urllib.request.Request(metadata_url, headers={'Metadata-Flavor': 'Google'})
+        with opener.open(req, timeout=timeout) as response:
+            body = response.read(64).decode('utf-8', errors='ignore').strip().upper()
+            return body == 'TRUE'
+    except Exception:
+        return False
 
 
 def main():
@@ -18,8 +38,15 @@ def main():
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except FileExistsError:
         return
+    preempted = is_preempted()
+    record = {
+        'at_ms': int(time.time() * 1000),
+        'completion_proof': False,
+        'preempted': preempted,
+        'shutdown_reason': 'spot_preempted' if preempted else 'controller_stop',
+    }
     with os.fdopen(fd, 'w') as stream:
-        json.dump({'at_ms': int(time.time() * 1000), 'completion_proof': False}, stream)
+        json.dump(record, stream)
         stream.write('\n')
         stream.flush()
         os.fsync(stream.fileno())

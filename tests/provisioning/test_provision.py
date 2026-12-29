@@ -531,6 +531,19 @@ class ProvisionTests(unittest.TestCase):
         self.assertIs(caught.exception, error)
         request.assert_called_once_with(":beginTransaction", {})
 
+    def test_parse_runner_zones_and_stockout_detection(self):
+        self.assertEqual(provision.parse_runner_zones(None, "us-central1-a"), ["us-central1-a"])
+        self.assertEqual(
+            provision.parse_runner_zones('["us-central1-b","us-central1-a","us-central1-c"]', "us-central1-a"),
+            ["us-central1-a", "us-central1-b", "us-central1-c"],
+        )
+        for bad in ['["us-central1-a","europe-west1-b"]', '["us-central1-a","us-central1-a"]', "[]", "bad"]:
+            with self.assertRaises((ValueError, json.JSONDecodeError)):
+                provision.parse_runner_zones(bad, "us-central1-a")
+        self.assertTrue(provision.is_stockout_error("ERROR: ZONE_RESOURCE_POOL_EXHAUSTED"))
+        self.assertTrue(provision.is_stockout_error("resource stockout"))
+        self.assertFalse(provision.is_stockout_error("PERMISSION_DENIED"))
+
 
 if __name__ == "__main__":
     unittest.main()

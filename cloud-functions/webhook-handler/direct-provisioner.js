@@ -171,6 +171,13 @@ function validatePayload(body, { project, repoOwner, repoName, clock }) {
   };
 }
 
+const STOCKOUT_RE = /(ZONE_RESOURCE_POOL_EXHAUSTED|RESOURCE_POOL_EXHAUSTED|STOCKOUT)/;
+function isSpotStockout(error) {
+  if (!error) return false;
+  const text = `${error.code || ''} ${error.message || ''}`;
+  return STOCKOUT_RE.test(text);
+}
+
 function createDirectProvisioner({
   firestore,
   compute,
@@ -183,6 +190,7 @@ function createDirectProvisioner({
   repositoryOwner,
   repositoryName,
   pilotWorkerMaxRuntimeSeconds,
+  runnerZones,
   authenticate,
   clock = Date.now,
 } = {}) {
@@ -300,30 +308,59 @@ function createDirectProvisioner({
       },
     };
 
+    const candidateZones = [input.zone];
+    if (Array.isArray(runnerZones)) {
+      for (const z of runnerZones) {
+        if (typeof z === 'string' && !candidateZones.includes(z)) candidateZones.push(z);
+      }
+    }
+    let selectedZone = input.zone;
     let operationName = null;
     let alreadyExists = false;
-    try {
-      const [response] = await compute.insert({
-        project,
-        zone: input.zone,
-        sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${instanceTemplateName}`,
-        requestId,
-        instanceResource,
-      });
-      operationName = response?.name || response?.latestResponse?.name || null;
-    } catch (error) {
-      if (error && (error.code === 6 || error.code === 409)) {
-        operationName = null;
-        alreadyExists = true;
-      } else {
+    let inserted = false;
+    for (let i = 0; i < candidateZones.length; i++) {
+      const candidateZone = candidateZones[i];
+      try {
+        const [response] = await compute.insert({
+          project,
+          zone: candidateZone,
+          sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${instanceTemplateName}`,
+          requestId,
+          instanceResource,
+        });
+        operationName = response?.name || response?.latestResponse?.name || null;
+        selectedZone = candidateZone;
+        inserted = true;
+        break;
+      } catch (error) {
+        if (error && (error.code === 6 || error.code === 409)) {
+          operationName = null;
+          alreadyExists = true;
+          selectedZone = candidateZone;
+          inserted = true;
+          break;
+        }
+        if (isSpotStockout(error) && i + 1 < candidateZones.length) {
+          console.log(JSON.stringify({
+            event: 'zone_stockout_fallback',
+            failed_zone: candidateZone,
+            selected_zone: candidateZones[i + 1],
+            allocationId: input.allocationKey,
+            runnersPerVm: input.runnersPerVm,
+          }));
+          continue;
+        }
         // Conservative: never release reservation on ambiguous Compute insert failure.
         return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
       }
     }
+    if (!inserted) {
+      return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
+    }
 
     let state = 'pending';
     try {
-      const [instance] = await compute.get({ project, zone: input.zone, instance: input.name });
+      const [instance] = await compute.get({ project, zone: selectedZone, instance: input.name });
       const actualSub = instance?.networkInterfaces?.[0]?.subnetwork;
       const actualSubMatch = typeof actualSub === 'string' ? SUBNETWORK_RE.exec(actualSub) : null;
       const actualAccounts = instance?.serviceAccounts || [];
@@ -352,6 +389,7 @@ function createDirectProvisioner({
           entries[input.allocationKey] = {
             ...current,
             state: 'active',
+            zone: selectedZone,
             instanceId: String(instance.id),
             instanceCreationTimestamp: instance.creationTimestamp,
             workerServiceAccountUniqueId,
@@ -360,12 +398,16 @@ function createDirectProvisioner({
           tx.set(poolRef, { entries: JSON.stringify(entries) });
         });
         state = 'active';
-      } else if (operationName) {
+      } else if (operationName || selectedZone !== input.zone) {
         await firestore.runTransaction(async tx => {
           const entries = parsePool(await tx.get(poolRef));
           const current = entries[input.allocationKey];
           if (!current || current.token !== input.token) return;
-          entries[input.allocationKey] = { ...current, operationName };
+          entries[input.allocationKey] = {
+            ...current,
+            zone: selectedZone,
+            ...(operationName ? { operationName } : {}),
+          };
           tx.set(poolRef, { entries: JSON.stringify(entries) });
         });
       }
@@ -376,7 +418,7 @@ function createDirectProvisioner({
       /* Non-fatal; scheduled recovery hydrates once instance is ready. */
     }
 
-    return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId, operationName, state });
+    return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId, operationName, state, zone: selectedZone });
   }
 
   return Object.freeze({ handle, deterministicRequestId });
@@ -411,6 +453,7 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     repositoryName: environment.GITHUB_REPO_NAME,
     pilotWorkerMaxRuntimeSeconds: environment.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined
       ? undefined : Number(environment.PILOT_WORKER_MAX_RUNTIME_SECONDS),
+    runnerZones: environment.RUNNER_ZONES_JSON ? JSON.parse(environment.RUNNER_ZONES_JSON) : undefined,
     authenticate,
   });
 }

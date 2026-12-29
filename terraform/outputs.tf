@@ -10,6 +10,7 @@ output "infrastructure_config" {
     project_id                            = var.project_id
     region                                = var.region
     zone                                  = var.zone
+    runner_zones                          = local.effective_runner_zones
     instance_template_name                = google_compute_instance_template.worker.name
     max_runner_vms                        = var.max_runner_vms
     runners_per_vm                        = var.runners_per_vm

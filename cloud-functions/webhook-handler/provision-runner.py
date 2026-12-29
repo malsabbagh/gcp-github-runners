@@ -229,6 +229,31 @@ def reserve(entries, key, name, token, build, zone, live, limit, job=None):
     return True
 
 
+def parse_runner_zones(raw, default_zone):
+    if not raw:
+        return [default_zone]
+    zone_re = r"[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]"
+    if not isinstance(default_zone, str) or not re.fullmatch(zone_re, default_zone):
+        raise ValueError("Invalid default zone")
+    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(parsed, list) or not 1 <= len(parsed) <= 8:
+        raise ValueError("Invalid RUNNER_ZONES")
+    region = default_zone.rsplit("-", 1)[0]
+    seen = set()
+    for item in parsed:
+        if not isinstance(item, str) or not re.fullmatch(zone_re, item) or item in seen:
+            raise ValueError("Invalid RUNNER_ZONES")
+        if item.rsplit("-", 1)[0] != region:
+            raise ValueError("RUNNER_ZONES must belong to the same region")
+        seen.add(item)
+    return [default_zone, *[z for z in parsed if z != default_zone]] if default_zone in seen else list(parsed)
+
+
+def is_stockout_error(output):
+    text = (output or "").upper()
+    return any(code in text for code in ("ZONE_RESOURCE_POOL_EXHAUSTED", "RESOURCE_POOL_EXHAUSTED", "STOCKOUT"))
+
+
 def pilot_runtime(raw):
     if raw is None:
         return None
@@ -302,6 +327,8 @@ def main(env=None):
         return
     key, name = allocation(owner, repo, env["RUN_ID"], env["JOB_ID"], env.get("RUN_ATTEMPT") or "1")
     project, zone = env["PROJECT_ID"], env["ZONE"]
+    candidate_zones = parse_runner_zones(env.get("RUNNER_ZONES"), zone)
+    zone = candidate_zones[0]
     worker_sa = env["WORKER_SERVICE_ACCOUNT"]
     worker_unique_id = env["WORKER_SERVICE_ACCOUNT_UNIQUE_ID"]
     broker_url = env["ALLOCATION_BROKER_URL"]
@@ -417,13 +444,35 @@ def main(env=None):
                 return True
             if not pool.mutate(begin_creation, key):
                 raise RuntimeError("Creation already attempted or ownership changed")
-            command(["compute", "instances", "create", name, "--project=" + project, "--zone=" + zone,
-                "--source-instance-template=" + env["INSTANCE_TEMPLATE"], "--metadata=" + metadata_flag,
-                "--labels=purpose=github-runner,allocation=" + key[:40],
-                "--provisioning-model=SPOT", "--instance-termination-action=DELETE",
-                "--subnet=" + template_subnetwork, "--no-address",
-                *([f"--max-run-duration={worker_runtime}s"] if worker_runtime is not None else []),
-                "--service-account=" + worker_sa, "--no-scopes", "--quiet"])
+            for zone_index, candidate_zone in enumerate(candidate_zones):
+                zone = candidate_zone
+                try:
+                    command(["compute", "instances", "create", name, "--project=" + project, "--zone=" + zone,
+                        "--source-instance-template=" + env["INSTANCE_TEMPLATE"], "--metadata=" + metadata_flag,
+                        "--labels=purpose=github-runner,allocation=" + key[:40],
+                        "--provisioning-model=SPOT", "--instance-termination-action=DELETE",
+                        "--subnet=" + template_subnetwork, "--no-address",
+                        *([f"--max-run-duration={worker_runtime}s"] if worker_runtime is not None else []),
+                        "--service-account=" + worker_sa, "--no-scopes", "--quiet"])
+                    break
+                except subprocess.CalledProcessError as error:
+                    err_text = (getattr(error, "stderr", "") or "") + "\n" + (getattr(error, "output", "") or "")
+                    if is_stockout_error(err_text) and zone_index + 1 < len(candidate_zones):
+                        next_zone = candidate_zones[zone_index + 1]
+                        print(json.dumps({
+                            "event": "zone_stockout_fallback",
+                            "failed_zone": zone,
+                            "selected_zone": next_zone,
+                            "allocationKey": key,
+                        }, separators=(",", ":")))
+                        def advance_zone(entries, job, target_zone=next_zone):
+                            current = entries.get(key)
+                            if not current or current.get("token") != token or current.get("buildId") != build:
+                                raise RuntimeError("Reservation ownership lost")
+                            current["zone"] = target_zone
+                        pool.mutate(advance_zone, key)
+                        continue
+                    raise
         # Bind the actual VM incarnation before bootstrap can consume a JIT.
         instance = json.loads(command(["compute", "instances", "describe", name,
             "--project=" + project, "--zone=" + zone, "--format=json"]))

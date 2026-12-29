@@ -30,6 +30,18 @@ variable "zone" {
   }
 }
 
+variable "runner_zones" {
+  type        = list(string)
+  default     = []
+  description = "Ordered list of zones in var.region for Spot stockout fallback. Defaults to [var.zone] when empty."
+  validation {
+    condition = length(var.runner_zones) <= 8 && length(distinct(var.runner_zones)) == length(var.runner_zones) && alltrue([
+      for z in var.runner_zones : can(regex("^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$", z)) && startswith(z, "${var.region}-") && length(z) == length(var.region) + 2
+    ])
+    error_message = "runner_zones must contain up to 8 unique valid zones belonging to var.region."
+  }
+}
+
 variable "runner_labels" {
   type    = map(string)
   default = { purpose = "github-runner" }
