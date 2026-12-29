@@ -530,6 +530,85 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             self.assertFalse(control.process_group_quiet(1, proc_root=proc_root))
             self.assertFalse(control.process_group_quiet(True, proc_root=proc_root))
 
+    def test_secondary_slot_rejects_expired_deadline_and_exits_on_poll_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            attrs = {'allocation-broker-url': 'https://broker.example.invalid/bootstrap'}
+            def metadata(path):
+                if path.startswith('instance/attributes/'):
+                    return attrs[path.split('/')[-1]]
+                if path == 'instance/id':
+                    return '3'
+                if path == 'instance/name':
+                    return 'fixture-worker'
+                return 'synthetic_assertion'
+            # Expired bootstrapExpiresAtMs fails closed before exchange.
+            ops = []
+            def bounded_expired(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                ops.append(op)
+                return json.dumps({
+                    'ok': True, 'ready': True, 'allocationKey': 'd' * 64,
+                    'reservationToken': '00000000-0000-4000-8000-000000000002',
+                    'repositoryOwner': 'example', 'repositoryName': 'fixture',
+                    'runId': '1', 'jobId': '3', 'attempt': '1', 'slotIndex': 1,
+                    'bootstrapExpiresAtMs': 99000,
+                }).encode()
+            with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata), \
+                    patch.object(worker_module, 'bounded', bounded_expired), \
+                    patch.object(worker_module.time, 'time', lambda: 100):
+                with self.assertRaises(RuntimeError):
+                    worker_module.run_slot(1, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+            self.assertEqual(ops, ['slot-readiness'])
+
+        # Poll timeout returns 0 cleanly without calling exchange.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            attrs = {'allocation-broker-url': 'https://broker.example.invalid/bootstrap'}
+            def metadata(path):
+                if path.startswith('instance/attributes/'):
+                    return attrs[path.split('/')[-1]]
+                if path == 'instance/id':
+                    return '3'
+                if path == 'instance/name':
+                    return 'fixture-worker'
+                return 'synthetic_assertion'
+            ops = []
+            def bounded_idle(opener, request):
+                ops.append(request.get_header('X-bootstrap-operation'))
+                return json.dumps({'ok': True, 'ready': False}).encode()
+            stop_event = worker_module.threading.Event()
+            with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata), \
+                    patch.object(worker_module, 'bounded', bounded_idle):
+                self.assertEqual(worker_module.run_slot(1, 2, stop_event, [], worker_module.threading.Lock(),
+                    register_signals=False, slot_poll_timeout_ms=0), 0)
+            self.assertEqual(ops, [])
+
+    def test_slot_mode_envelope_checks_vm_name_separately_from_runner_name(self):
+        w = {**worker_identity(), 'runnerName': 'fixture-worker-s1'}
+        op = operation('drain')
+        op['binding']['name'] = 'fixture-worker'
+        op['binding']['runnerName'] = 'fixture-worker-s1'
+        with patch.object(control, 'process_group_quiet', return_value=True):
+            ack = control.acknowledge(op, w, types.SimpleNamespace(poll=lambda: 0, pid=999999),
+                quiet=lambda: False, slot_mode=True, vm_name='fixture-worker')
+            self.assertEqual(ack['state'], 'drained')
+            with self.assertRaises(ValueError):
+                control.acknowledge(op, w, types.SimpleNamespace(poll=lambda: 0, pid=999999),
+                    quiet=lambda: False, slot_mode=True, vm_name='other-worker')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -137,7 +137,12 @@ function createAllocationBootstrapStore({ firestore, project, zone,
     return { poolRef, jobRef, entries, entry, bootstrap, now, binding, expectedRunnerName,
       allocation: { ...binding, allocationKey: request.allocationKey, reservationToken: entry.token,
         name: entry.name, runnerName: expectedRunnerName,
-        ...(isMultiRunner ? { slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm } : {}),
+        ...(isMultiRunner ? {
+          slotIndex: entry.slotIndex,
+          runnersPerVm: entry.runnersPerVm,
+          reusedVm: entry.reusedVm === true,
+          ...(typeof entry.hostAllocationKey === 'string' ? { hostAllocationKey: entry.hostAllocationKey } : {}),
+        } : {}),
         project, zone, instanceId: entry.instanceId,
         incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
         workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
@@ -181,6 +186,9 @@ function createAllocationBootstrapStore({ firestore, project, zone,
           Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
           request.slotIndex < e.runnersPerVm &&
           e.slotIndex === request.slotIndex &&
+          typeof e.instanceCreationTimestamp === 'string' &&
+          Number.isFinite(Date.parse(e.instanceCreationTimestamp)) &&
+          typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
           e.state === 'active' && e.demandDone !== true &&
           e.bootstrap === undefined &&
           Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs > now);
@@ -200,6 +208,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
         return { ...binding, allocationKey, reservationToken: entry.token,
           name: entry.name, runnerName: entry.runnerName || entry.name,
           slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
+          reusedVm: entry.reusedVm === true, hostAllocationKey: entry.hostAllocationKey,
           project, zone, instanceId: entry.instanceId,
           incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
           workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,

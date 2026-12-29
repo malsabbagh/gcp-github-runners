@@ -25,7 +25,10 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (jitProviderLifetimeQualified !== true) throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
         const assignment = await store.readSlotAssignment(request);
         if (!assignment) return { ok: true, ready: false };
-        await verifyIdentity(assertion, assignment);
+        const identity = await verifyIdentity(assertion, assignment);
+        if (!identity || identity.incarnation !== assignment.incarnation ||
+            identity.instanceId !== assignment.instanceId || identity.name !== assignment.name)
+          throw new BootstrapDenied('BOOTSTRAP_IDENTITY_REJECTED');
         return { ok: true, ready: true, allocationKey: assignment.allocationKey,
           reservationToken: assignment.reservationToken, repositoryOwner: assignment.repositoryOwner,
           repositoryName: assignment.repositoryName, runId: assignment.runId,

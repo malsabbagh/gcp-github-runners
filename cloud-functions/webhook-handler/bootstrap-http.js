@@ -1,4 +1,5 @@
 'use strict';
+const { assertSlotRequest } = require('./allocation-bootstrap-store');
 
 // Cloud HTTPS/IAM ingress and an exact invocation audience must be explicitly
 // wired by the supported deployment. Never trust arbitrary forwarded headers.
@@ -17,6 +18,10 @@ function createBootstrapHttpHandler({ broker, transportGuard = () => false }) {
       const operation = req.get('x-bootstrap-operation');
       if (!['readiness', 'slot-readiness', 'exchange'].includes(operation))
         return res.status(400).json({ ok: false, code: 'BOOTSTRAP_INVALID' });
+      if (operation === 'slot-readiness') {
+        try { assertSlotRequest(req.body); }
+        catch (_) { return res.status(400).json({ ok: false, code: 'BOOTSTRAP_INVALID' }); }
+      }
       const result = await (operation === 'readiness' ? broker.inspect(req.body, authorization.slice(7)) :
         operation === 'slot-readiness' ? broker.inspectSlot(req.body, authorization.slice(7)) :
           broker.exchange(req.body, authorization.slice(7)));

@@ -5,6 +5,7 @@ const { identity, slotRunnerName } = require('../cloud-functions/webhook-handler
 const { coordinator } = require('../cloud-functions/webhook-handler/provisioning-state');
 const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/allocation-bootstrap-store');
 const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/allocation-bootstrap-broker');
+const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/managed-instance-verifier');
 const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap-http');
 const { createActualJobAssociation } = require('../cloud-functions/webhook-handler/actual-job-association');
 const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/allocation-recovery');
@@ -657,4 +658,350 @@ test('reverse-order multi-slot retirement (slot 1 first, then slot 0) and missin
   assert.deepEqual(res0, { status: 'retired' });
   assert.deepEqual(computeCalls, ['delete']);
   assert.deepEqual(db.pool(), {});
+});
+
+test('coordinator skips unbootstrapped expired anchor and submitting sibling but packs onto bootstrapped anchor', async () => {
+  const makeCtrl = (db, vm1, now) => {
+    const builds = [];
+    const ctrl = coordinator({
+      firestore: db.firestore,
+      cloudBuild: {},
+      compute: {
+        async *aggregatedListAsync() {
+          yield ['zones/us-central1-a', {
+            instances: [{
+              name: vm1, id: '101', creationTimestamp: '2026-10-05T00:00:00.000Z', status: 'RUNNING',
+            }],
+          }];
+        },
+      },
+      project: baseCfg.project, zone: baseCfg.zone, limit: 2, runnersPerVm: 3,
+      workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+      workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+      brokerUrl: baseCfg.brokerUrl, clock: () => now,
+      createBuild: async () => { builds.push(1); return { metadata: { build: { id: 'b-new' } } }; },
+    });
+    return { ctrl, builds };
+  };
+
+  // Case 1: unbootstrapped anchor with expired bootstrapExpiresAtMs -> MUST launch new VM.
+  {
+    const db = makeStore();
+    const ev1 = jobEvent(91), ev2 = jobEvent(92);
+    const k1 = identity(ev1).key, vm1 = identity(ev1).name;
+    db.data['provisioning_pools/global'] = {
+      entries: JSON.stringify({
+        [k1]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 0, runnersPerVm: 3,
+          runnerName: slotRunnerName(vm1, 0, 3), token: '00000000-0000-4000-8000-000000000911',
+          state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+          instanceId: '101', instanceCreationTimestamp: '2026-10-05T00:00:00.000Z',
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 50000,
+        },
+      }),
+    };
+    const { ctrl, builds } = makeCtrl(db, vm1, 100000);
+    assert.equal(await ctrl.provision(ev2), 'pending');
+    assert.equal(builds.length, 1);
+    assert.notEqual(db.pool()[identity(ev2).key].name, vm1);
+  }
+
+  // Case 2: group contains a submitting sibling -> MUST launch new VM.
+  {
+    const db = makeStore();
+    const ev1 = jobEvent(93), ev2 = jobEvent(94), ev3 = jobEvent(95);
+    const k1 = identity(ev1).key, k2 = identity(ev2).key, vm1 = identity(ev1).name;
+    db.data['provisioning_pools/global'] = {
+      entries: JSON.stringify({
+        [k1]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 0, runnersPerVm: 3,
+          runnerName: slotRunnerName(vm1, 0, 3), token: '00000000-0000-4000-8000-000000000912',
+          state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+          instanceId: '101', instanceCreationTimestamp: '2026-10-05T00:00:00.000Z',
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+        },
+        [k2]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 1, runnersPerVm: 3,
+          runnerName: slotRunnerName(vm1, 1, 3), token: '00000000-0000-4000-8000-000000000913',
+          state: 'submitting', zone: baseCfg.zone, project: baseCfg.project,
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+        },
+      }),
+    };
+    const { ctrl, builds } = makeCtrl(db, vm1, 100000);
+    assert.equal(await ctrl.provision(ev3), 'pending');
+    assert.equal(builds.length, 1);
+    assert.notEqual(db.pool()[identity(ev3).key].name, vm1);
+  }
+
+  // Case 3: bootstrapped anchor (has runnerIdentity) past bootstrapExpiresAtMs -> MAY still pack.
+  {
+    const db = makeStore();
+    const ev1 = jobEvent(96), ev2 = jobEvent(97);
+    const k1 = identity(ev1).key, vm1 = identity(ev1).name;
+    db.data['provisioning_pools/global'] = {
+      entries: JSON.stringify({
+        [k1]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 0, runnersPerVm: 3,
+          runnerName: slotRunnerName(vm1, 0, 3), token: '00000000-0000-4000-8000-000000000914',
+          state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+          instanceId: '101', instanceCreationTimestamp: '2026-10-05T00:00:00.000Z',
+          runnerIdentity: { id: 1, name: slotRunnerName(vm1, 0, 3), labels: ['self-hosted', 'fixture-route'] },
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 50000,
+        },
+      }),
+    };
+    const { ctrl, builds } = makeCtrl(db, vm1, 100000);
+    assert.equal(await ctrl.provision(ev2), 'active');
+    assert.equal(builds.length, 0);
+    assert.equal(db.pool()[identity(ev2).key].name, vm1);
+    assert.equal(db.pool()[identity(ev2).key].slotIndex, 1);
+  }
+});
+
+test('concurrent provision() transactions retry on Firestore optimistic concurrency and assign distinct slots', async () => {
+  const ev1 = jobEvent(101), ev2 = jobEvent(102), ev3 = jobEvent(103);
+  const k1 = identity(ev1).key, vm1 = identity(ev1).name;
+  const data = {
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [k1]: {
+          name: vm1, vmName: vm1, hostAllocationKey: k1, slotIndex: 0, runnersPerVm: 3,
+          runnerName: slotRunnerName(vm1, 0, 3), token: '00000000-0000-4000-8000-000000001001',
+          state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+          instanceId: '101', instanceCreationTimestamp: '2026-10-05T00:00:00.000Z',
+          workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+          workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+          brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+        },
+      }),
+    },
+  };
+  let version = 1;
+  let retries = 0;
+  let bothRead = 0;
+  let releaseBoth;
+  const barrier = new Promise(resolve => { releaseBoth = resolve; });
+  const snap = key => ({ exists: Object.hasOwn(data, key), data: () => structuredClone(data[key]) });
+  const ref = key => ({ key });
+  const firestore = {
+    collection: name => ({ doc: id => ref(`${name}/${id}`) }),
+    doc: path => ref(path),
+    async runTransaction(fn) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const readVersion = version;
+        const writes = [];
+        const tx = {
+          async get(r) {
+            const s = snap(r.key);
+            if (r.key === 'provisioning_pools/global' && readVersion === 1) {
+              bothRead += 1;
+              if (bothRead === 2) releaseBoth();
+              await barrier;
+            }
+            return s;
+          },
+          set: (r, value, opts) => writes.push([r.key, structuredClone(value), opts]),
+          update: (r, value) => writes.push([r.key, structuredClone(value), { merge: true }]),
+        };
+        const res = await fn(tx);
+        if (version !== readVersion) {
+          retries += 1;
+          continue;
+        }
+        version += 1;
+        for (const [key, value, opts] of writes) {
+          data[key] = opts?.merge ? { ...data[key], ...value } : value;
+        }
+        return res;
+      }
+      throw new Error('too many transaction conflicts');
+    },
+  };
+  const ctrl = coordinator({
+    firestore, cloudBuild: {},
+    compute: {
+      async *aggregatedListAsync() {
+        yield ['zones/us-central1-a', {
+          instances: [{ name: vm1, id: '101', creationTimestamp: '2026-10-05T00:00:00.000Z', status: 'RUNNING' }],
+        }];
+      },
+    },
+    project: baseCfg.project, zone: baseCfg.zone, limit: 2, runnersPerVm: 3,
+    workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+    workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+    brokerUrl: baseCfg.brokerUrl, clock: () => 100000,
+    createBuild: async () => { throw new Error('unexpected new VM build'); },
+  });
+  const [r2, r3] = await Promise.all([ctrl.provision(ev2), ctrl.provision(ev3)]);
+  assert.equal(r2, 'active');
+  assert.equal(r3, 'active');
+  assert.ok(retries >= 1);
+  const pool = JSON.parse(data['provisioning_pools/global'].entries);
+  const slots = [pool[identity(ev2).key].slotIndex, pool[identity(ev3).key].slotIndex].sort();
+  assert.deepEqual(slots, [1, 2]);
+});
+
+test('real managed-instance verifier accepts reused secondary slot metadata, rejects stale incarnation, and HTTP validates slot-readiness shape', async () => {
+  const db = makeStore();
+  const now = 100000;
+  const ev0 = jobEvent(110), ev1 = jobEvent(111);
+  const k0 = identity(ev0).key, k1 = identity(ev1).key;
+  const vm = identity(ev0).name;
+  const tok0 = '00000000-0000-4000-8000-000000001100';
+  const tok1 = '00000000-0000-4000-8000-000000001101';
+  const incarnation = '2026-10-05T00:00:00.000Z';
+  const common = {
+    name: vm, vmName: vm, hostAllocationKey: k0, runnersPerVm: 2, state: 'active',
+    zone: baseCfg.zone, project: baseCfg.project, instanceId: '777',
+    instanceCreationTimestamp: incarnation,
+    workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+    workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+    brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 200000,
+  };
+  db.data['provisioning_pools/global'] = {
+    entries: JSON.stringify({
+      [k0]: { ...common, slotIndex: 0, runnerName: slotRunnerName(vm, 0, 2), token: tok0 },
+      [k1]: { ...common, slotIndex: 1, runnerName: slotRunnerName(vm, 1, 2), token: tok1, reusedVm: true },
+    }),
+  };
+  db.data[`job_provisioning/${k0}`] = { done: false, state: 'active', event: JSON.stringify(ev0) };
+  db.data[`job_provisioning/${k1}`] = { done: false, state: 'active', event: JSON.stringify(ev1) };
+
+  let liveIncarnation = incarnation;
+  const verifyIdentity = createManagedInstanceVerifier({
+    audience: baseCfg.brokerUrl,
+    clock: () => now,
+    idTokenClient: {
+      async verifyIdToken() {
+        return {
+          getPayload: () => ({
+            iss: 'https://accounts.google.com', aud: baseCfg.brokerUrl, email_verified: true,
+            email: baseCfg.workerServiceAccountEmail, sub: baseCfg.workerServiceAccountUniqueId,
+            iat: 90, exp: 300,
+            google: { compute_engine: { instance_id: '777', instance_name: vm, project_id: baseCfg.project, zone: baseCfg.zone } },
+          }),
+        };
+      },
+    },
+    instancesClient: {
+      async get() {
+        return [{
+          id: '777', name: vm, status: 'RUNNING', creationTimestamp: liveIncarnation,
+          scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE' },
+          serviceAccounts: [{ email: baseCfg.workerServiceAccountEmail }],
+          networkInterfaces: [{ networkIP: '10.0.0.2' }],
+          metadata: {
+            items: [
+              { key: 'allocation-key', value: k0 }, { key: 'reservation-token', value: tok0 },
+              { key: 'repo-owner', value: 'example' }, { key: 'repo-name', value: 'repo' },
+              { key: 'run-id', value: '100' }, { key: 'job-id', value: '110' }, { key: 'run-attempt', value: '1' },
+              { key: 'vm-id', value: vm }, { key: 'allocation-broker-url', value: baseCfg.brokerUrl },
+              { key: 'runner-count', value: '2' }, { key: 'bootstrap-expires-at-ms', value: '200000' },
+            ],
+          },
+        }];
+      },
+    },
+  });
+
+  const store = createAllocationBootstrapStore({ ...baseCfg, firestore: db.firestore, clock: () => now });
+  const broker = createAllocationBootstrapBroker({
+    store, verifyIdentity, jitProviderLifetimeQualified: true, clock: () => now,
+    newClaimId: () => '00000000-0000-4000-8000-000000001201',
+    github: {
+      async mintJit(input) {
+        return {
+          encodedJitConfig: `jit_${input.runnerName}`, runnerId: 501,
+          runnerName: input.runnerName, releaseBeforeMs: 190000, providerExpiresAtMs: null,
+        };
+      },
+    },
+  });
+  const handler = createBootstrapHttpHandler({ broker, transportGuard: () => true });
+  const invoke = async (op, body) => {
+    const rawBody = Buffer.from(JSON.stringify(body));
+    const res = { statusCode: 0, body: null, set() {}, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+    await handler({
+      method: 'POST', rawBody, body, is: () => true,
+      get: name => name.toLowerCase() === 'authorization' ? 'Bearer ' + 'a'.repeat(80) :
+        name.toLowerCase() === 'x-bootstrap-operation' ? op : undefined,
+    }, res);
+    return res;
+  };
+
+  // Extra/invalid key rejected at HTTP layer with 400 BOOTSTRAP_INVALID.
+  const badReq = await invoke('slot-readiness', { vmName: vm, instanceId: '777', slotIndex: 1, extra: true });
+  assert.equal(badReq.statusCode, 400);
+  assert.equal(badReq.body.code, 'BOOTSTRAP_INVALID');
+
+  // Reused slot 1 passes slot-readiness AND exchange against real verifier!
+  const ready1 = await invoke('slot-readiness', { vmName: vm, instanceId: '777', slotIndex: 1 });
+  assert.equal(ready1.statusCode, 200);
+  assert.equal(ready1.body.ready, true);
+  assert.equal(ready1.body.allocationKey, k1);
+
+  const ex1 = await invoke('exchange', {
+    allocationKey: k1, reservationToken: tok1, repositoryOwner: 'example', repositoryName: 'repo',
+    runId: '100', jobId: '111', attempt: '1', instanceId: '777', slotIndex: 1,
+  });
+  assert.equal(ex1.statusCode, 200);
+  assert.equal(ex1.body.runnerName, slotRunnerName(vm, 1, 2));
+
+  // Verify worker-control authenticates slot 1 through real verifier too!
+  const assoc = createActualJobAssociation({ firestore: db.firestore, repositoryOwner: 'example', repositoryName: 'repo', clock: () => now });
+  assert.equal((await assoc.observe({ ...ev1, action: 'completed', runner_id: 501, runner_name: slotRunnerName(vm, 1, 2) })).status, 'completed');
+  const poolAfterEx = db.pool();
+  const receipt = poolAfterEx[k1].bootstrap;
+  const fakeDispatch = {
+    version: 1, dispatchId: '00000000-0000-4000-8000-000000001299', phase: 'drain', state: 'consumed',
+    evidenceSha256: 'e'.repeat(64),
+    binding: {
+      key: k1, token: tok1, name: vm, zone: baseCfg.zone, project: baseCfg.project,
+      instanceId: '777', instanceCreationTimestamp: incarnation, claimId: receipt.claimId,
+      runnerId: 501, runnerName: slotRunnerName(vm, 1, 2), labels: ['self-hosted', 'fixture-route'],
+      receiptSha256: require('node:crypto').createHash('sha256').update(JSON.stringify(receipt)).digest('hex'),
+    },
+  };
+  poolAfterEx[k1].lifecycle = { drain: { dispatch: fakeDispatch } };
+  db.data['provisioning_pools/global'].entries = JSON.stringify(poolAfterEx);
+  db.data[`job_provisioning/${k1}`].lifecycle = JSON.stringify({ drain: { dispatch: fakeDispatch } });
+  const wc = createWorkerControl({
+    firestore: db.firestore, verifyIdentity,
+    infrastructureConfig: {
+      PROJECT_ID: baseCfg.project, DEFAULT_ZONE: baseCfg.zone,
+      WORKER_SERVICE_ACCOUNT: baseCfg.workerServiceAccountEmail,
+      WORKER_SERVICE_ACCOUNT_UNIQUE_ID: baseCfg.workerServiceAccountUniqueId,
+    },
+    repositoryOwner: 'example', repositoryName: 'repo', enabled: true, clock: () => now,
+  });
+  await wc.requestDrain({ version: 1, dispatchId: fakeDispatch.dispatchId, phase: 'drain', binding: fakeDispatch.binding, evidenceSha256: fakeDispatch.evidenceSha256 });
+  const wcBody = {
+    allocationKey: k1, reservationToken: tok1, repositoryOwner: 'example', repositoryName: 'repo',
+    runId: '100', jobId: '111', attempt: '1', instanceId: '777', runnerId: 501,
+    runnerName: slotRunnerName(vm, 1, 2), incarnation, slotIndex: 1,
+  };
+  const wcRaw = Buffer.from(JSON.stringify(wcBody));
+  const wcRes = { statusCode: 0, body: null, set() {}, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+  await wc.handle({ path: '/bootstrap/worker-control/poll', originalUrl: '/bootstrap/worker-control/poll', method: 'POST', get: () => 'Bearer ' + 'a'.repeat(80), is: () => true, body: wcBody, rawBody: wcRaw }, wcRes);
+  assert.equal(wcRes.statusCode, 200);
+  assert.equal(wcRes.body.operation.dispatchId, fakeDispatch.dispatchId);
+
+  // Stale VM incarnation is rejected with 403 BOOTSTRAP_IDENTITY_REJECTED on slot-readiness!
+  liveIncarnation = '2026-10-06T00:00:00.000Z';
+  const ev2 = jobEvent(112), k2 = identity(ev2).key;
+  poolAfterEx[k2] = { ...common, slotIndex: 2, runnersPerVm: 3, runnerName: slotRunnerName(vm, 2, 3), token: '00000000-0000-4000-8000-000000001102', reusedVm: true };
+  db.data['provisioning_pools/global'].entries = JSON.stringify(poolAfterEx);
+  db.data[`job_provisioning/${k2}`] = { done: false, state: 'active', event: JSON.stringify(ev2) };
+  const stale = await invoke('slot-readiness', { vmName: vm, instanceId: '777', slotIndex: 2 });
+  assert.equal(stale.statusCode, 403);
+  assert.equal(stale.body.code, 'BOOTSTRAP_IDENTITY_REJECTED');
 });

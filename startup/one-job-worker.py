@@ -30,6 +30,7 @@ RUNNER = STATE / 'runner/run.sh'
 METADATA = 'http://169.254.169.254/computeMetadata/v1/'
 MAX_RESPONSE = 131072
 MAX_RUNNERS_PER_VM = 16
+SLOT_POLL_TIMEOUT_MS = 21600000
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -153,7 +154,8 @@ def make_opener():
         urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirect())
 
 
-def run_slot(slot_index, runner_count, stop_event, active_children, children_lock, register_signals=True):
+def run_slot(slot_index, runner_count, stop_event, active_children, children_lock, register_signals=True,
+             slot_poll_timeout_ms=SLOT_POLL_TIMEOUT_MS):
     is_multi = runner_count > 1
     if is_multi:
         slot_state, slot_runner = prepare_slot_dirs(STATE, RUNNER, slot_index)
@@ -216,8 +218,9 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             fail()
     else:
         slot_query = {'vmName': vm_name, 'instanceId': instance_id, 'slotIndex': slot_index}
+        poll_deadline = int(time.time() * 1000) + slot_poll_timeout_ms
         assigned = None
-        while stop_event is None or not stop_event.is_set():
+        while (stop_event is None or not stop_event.is_set()) and int(time.time() * 1000) < poll_deadline:
             try:
                 assertion = fresh_assertion()
                 response = json.loads(bounded(opener, broker_request('slot-readiness', slot_query, assertion)))
@@ -234,11 +237,19 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
                     fail()
             except (urllib.error.URLError, TimeoutError):
                 pass
-            time.sleep(2)
+            if stop_event is not None:
+                stop_event.wait(2)
+            else:
+                time.sleep(2)
         if assigned is None:
             return 0
-        marker('consumed-startup.json', {'state': 'started', 'slotIndex': slot_index, 'at_ms': int(time.time() * 1000)})
-        deadline = int(assigned['bootstrapExpiresAtMs'])
+        if assigned.get('slotIndex') != slot_index:
+            fail()
+        deadline = int(number(str(assigned['bootstrapExpiresAtMs'])))
+        now_ms = int(time.time() * 1000)
+        if not now_ms < deadline <= now_ms + 900000:
+            fail()
+        marker('consumed-startup.json', {'state': 'started', 'slotIndex': slot_index, 'at_ms': now_ms})
         body = {
             'allocationKey': assigned['allocationKey'], 'reservationToken': assigned['reservationToken'],
             'repositoryOwner': assigned['repositoryOwner'], 'repositoryName': assigned['repositoryName'],
@@ -309,7 +320,7 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
         'incarnation': result['incarnation']}
     if is_multi:
         control.supervise(worker, child, broker_url, metadata, bounded,
-            opener, marker, slot_mode=True, stop_event=stop_event)
+            opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
     else:
         control.supervise(worker, child, broker_url, metadata, bounded,
             opener, marker)

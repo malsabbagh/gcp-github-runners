@@ -33,7 +33,7 @@ function archiveBootstrap(job, entry) {
   job.bootstrapHistory = JSON.stringify(history);
   delete job.bootstrap;
 }
-function findReusableVmSlot(entries, live, runnersPerVm) {
+function findReusableVmSlot(entries, live, runnersPerVm, now) {
   const groups = new Map();
   for (const [entryKey, entry] of Object.entries(entries)) {
     const vmKey = `${entry.zone}/${entry.name}`;
@@ -46,8 +46,10 @@ function findReusableVmSlot(entries, live, runnersPerVm) {
     if (!liveInfo) continue;
     const rows = groups.get(vmKey);
     if (rows.some(([, e]) => e.runnersPerVm !== runnersPerVm ||
-        ["retiring", "orphaned", "unknown"].includes(e.state) ||
-        e.associationConflict || e.providerStop)) continue;
+        ["submitting", "retiring", "orphaned", "unknown"].includes(e.state) ||
+        e.associationConflict || e.providerStop ||
+        (!e.runnerIdentity && !e.bootstrap &&
+          (!Number.isSafeInteger(e.bootstrapExpiresAtMs) || e.bootstrapExpiresAtMs <= now)))) continue;
     const anchorRow = rows.find(([, e]) => e.state === "active" &&
       typeof e.instanceId === "string" && e.instanceId &&
       typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
@@ -179,7 +181,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           !workerServiceAccountUniqueId || !brokerUrl) throw new Error('Invalid reservation profile');
       const demand = { ...job, done: false, event: JSON.stringify(event) };
       if (runnersPerVm > 1) {
-        const reusable = findReusableVmSlot(entries, live, runnersPerVm);
+        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now);
         if (reusable) {
           const { anchorKey, anchor, slotIndex, consumedSlotIndices } = reusable;
           const runnerName = slotRunnerName(anchor.name, slotIndex, runnersPerVm);
@@ -192,6 +194,9 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
             instanceCreationTimestamp: anchor.instanceCreationTimestamp,
             workerServiceAccountEmail, workerServiceAccountUniqueId,
             brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: true };
+          // All pool entries live in the single provisioning_pools/global document;
+          // Firestore optimistic concurrency serializes concurrent provision() calls
+          // and retries observe every committed sibling slotIndex.
           tx.set(pool, { entries: JSON.stringify(entries) });
           tx.set(jobRef(allocation.key), { ...demand, state: "active" });
           return "active";

@@ -16,7 +16,7 @@ UUID = r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 SHA = r'[a-f0-9]{64}'
 
 
-def envelope(operation, worker):
+def envelope(operation, worker, expected_vm_name=None):
     if not isinstance(operation, dict) or set(operation) != {'version', 'dispatchId', 'phase', 'binding', 'evidenceSha256'} or \
             operation['version'] != 1 or operation['phase'] not in ('drain', 'stop') or \
             not isinstance(operation['dispatchId'], str) or not re.fullmatch(UUID, operation['dispatchId']) or \
@@ -27,10 +27,12 @@ def envelope(operation, worker):
             'claimId', 'runnerId', 'runnerName', 'labels', 'receiptSha256'}
     if not isinstance(bound, dict) or set(bound) != keys:
         raise ValueError('WORKER_CONTROL_REJECTED')
-    identity = {'key': 'allocationKey', 'token': 'reservationToken', 'name': 'runnerName',
+    expected_name = expected_vm_name if expected_vm_name is not None else worker['runnerName']
+    identity = {'key': 'allocationKey', 'token': 'reservationToken',
                 'instanceId': 'instanceId', 'instanceCreationTimestamp': 'incarnation',
                 'runnerId': 'runnerId', 'runnerName': 'runnerName'}
-    if any(bound[key] != worker[value] for key, value in identity.items()) or \
+    if bound['name'] != expected_name or \
+            any(bound[key] != worker[value] for key, value in identity.items()) or \
             not isinstance(bound['claimId'], str) or not re.fullmatch(UUID, bound['claimId']) or \
             not isinstance(bound['receiptSha256'], str) or not re.fullmatch(SHA, bound['receiptSha256']) or \
             not isinstance(bound['labels'], list) or not 2 <= len(bound['labels']) <= 16 or \
@@ -107,8 +109,8 @@ def process_group_quiet(pid, proc_root=Path('/proc')):
     return True
 
 
-def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False):
-    operation = envelope(operation, worker)
+def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False, vm_name=None):
+    operation = envelope(operation, worker, expected_vm_name=vm_name)
     # No active-job graceful drain protocol is invented. A completed ephemeral
     # listener cannot pick up another job; live listeners and lingering job
     # processes must finish (or remain charged pending explicit recovery).
@@ -127,7 +129,7 @@ def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False):
 
 
 def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
-              clock_sleep=time.sleep, quiet=cgroup_quiet, slot_mode=False, stop_event=None):
+              clock_sleep=time.sleep, quiet=cgroup_quiet, slot_mode=False, stop_event=None, vm_name=None):
     url = urllib.parse.urlsplit(broker_url)
     if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('WORKER_CONTROL_REJECTED')
@@ -147,7 +149,7 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
                 raise ValueError('WORKER_CONTROL_REJECTED')
             operation = response['operation']
             if operation is not None:
-                ack = acknowledge(operation, worker, child, quiet, slot_mode=slot_mode)
+                ack = acknowledge(operation, worker, child, quiet, slot_mode=slot_mode, vm_name=vm_name)
                 if ack:
                     phase = operation['phase']
                     if phase in seen and seen[phase] != operation:
@@ -164,4 +166,7 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
         except (OSError, ValueError, RuntimeError):
             # Provider/HTTP errors may contain material. No exception text logs.
             pass
-        clock_sleep(5)
+        if stop_event is not None and clock_sleep is time.sleep:
+            stop_event.wait(5)
+        else:
+            clock_sleep(5)

@@ -286,44 +286,49 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const currentSiblings = siblingSlots(state.entries, request.key, state.entry);
       if (sharedVmHasSiblings) {
         if (!currentSiblings.length) return result('allocation_changed');
-        return firestore.runTransaction(async tx => {
-          const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
-          const data = pool.data(); const entries = entriesFrom(data); const currentEntry = entries[request.key];
-          if (!same(currentEntry, entry) || !completed({key: request.key, entry: currentEntry, job: job.data()}))
-            return result('allocation_changed');
-          const txSiblings = siblingSlots(entries, request.key, currentEntry);
-          if (!txSiblings.length) return result('allocation_changed');
-          const terminalJob = {...job.data()};
-          const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
-          if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
-          if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
-          history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
-            reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
-          terminalJob.bootstrapHistory = JSON.stringify(history);
-          delete terminalJob.bootstrap;
-          terminalJob.cleanup = JSON.stringify({state: 'slot_retired', runnerAbsent: true, instanceAbsent: false,
-            sharedVmRetained: true, slotIndex: currentEntry.slotIndex,
-            instanceId: entry.instanceId, claimId: entry.bootstrap.claimId, allocation: currentEntry,
-            actualCompletion: terminalJob.actualCompletion || null, retiredAtMs: Date.now()});
-          delete terminalJob.actualJob; delete terminalJob.actualCompletion;
-          delete terminalJob.lifecycle; delete terminalJob.workerControl; delete terminalJob.providerStop;
-          terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
-          // Permanently mark this slot index as consumed on remaining sibling entries so it is never reused.
-          if (Number.isSafeInteger(currentEntry.slotIndex)) {
-            for (const [sibKey, sibEntry] of txSiblings) {
-              const consumed = new Set(Array.isArray(sibEntry.consumedSlotIndices) ? sibEntry.consumedSlotIndices : []);
-              if (Array.isArray(currentEntry.consumedSlotIndices)) {
-                for (const idx of currentEntry.consumedSlotIndices) consumed.add(idx);
+        try {
+          return await firestore.runTransaction(async tx => {
+            const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+            const data = pool.data(); const entries = entriesFrom(data); const currentEntry = entries[request.key];
+            if (!same(currentEntry, entry) || !completed({key: request.key, entry: currentEntry, job: job.data()}))
+              return result('allocation_changed');
+            const txSiblings = siblingSlots(entries, request.key, currentEntry);
+            if (!txSiblings.length) return result('allocation_changed');
+            const terminalJob = {...job.data()};
+            const history = terminalJob.bootstrapHistory ? JSON.parse(terminalJob.bootstrapHistory) : [];
+            if (!Array.isArray(history) || history.length >= 100) return result('bootstrap_archive_unavailable');
+            if (typeof terminalJob.bootstrap !== 'string' || !terminalJob.bootstrap) return result('bootstrap_archive_unavailable');
+            history.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
+              reservationToken: entry.token, bootstrap: JSON.parse(terminalJob.bootstrap), archivedAtMs: Date.now()});
+            terminalJob.bootstrapHistory = JSON.stringify(history);
+            delete terminalJob.bootstrap;
+            terminalJob.cleanup = JSON.stringify({state: 'slot_retired', runnerAbsent: true, instanceAbsent: false,
+              sharedVmRetained: true, slotIndex: currentEntry.slotIndex,
+              instanceId: entry.instanceId, claimId: entry.bootstrap.claimId, allocation: currentEntry,
+              actualCompletion: terminalJob.actualCompletion || null, retiredAtMs: Date.now()});
+            delete terminalJob.actualJob; delete terminalJob.actualCompletion;
+            delete terminalJob.lifecycle; delete terminalJob.workerControl; delete terminalJob.providerStop;
+            terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
+            // Permanently mark this slot index as consumed on remaining sibling entries so it is never reused.
+            if (Number.isSafeInteger(currentEntry.slotIndex)) {
+              for (const [sibKey, sibEntry] of txSiblings) {
+                const consumed = new Set(Array.isArray(sibEntry.consumedSlotIndices) ? sibEntry.consumedSlotIndices : []);
+                if (Array.isArray(currentEntry.consumedSlotIndices)) {
+                  for (const idx of currentEntry.consumedSlotIndices) consumed.add(idx);
+                }
+                consumed.add(currentEntry.slotIndex);
+                entries[sibKey] = {...sibEntry, consumedSlotIndices: [...consumed].sort((a, b) => a - b)};
               }
-              consumed.add(currentEntry.slotIndex);
-              entries[sibKey] = {...sibEntry, consumedSlotIndices: [...consumed].sort((a, b) => a - b)};
             }
-          }
-          delete entries[request.key];
-          tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
-          tx.set(jobRef(request.key), terminalJob);
-          return {status: 'slot_retired', sharedVmRetained: true};
-        });
+            delete entries[request.key];
+            tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+            tx.set(jobRef(request.key), terminalJob);
+            return {status: 'slot_retired', sharedVmRetained: true};
+          });
+        } catch (err) {
+          if (err && (err.code === 10 || err.code === 'ABORTED')) return result('allocation_changed');
+          throw err;
+        }
       }
       if (currentSiblings.length > 0) return result('allocation_changed');
       const current = await inspectVm(entry);
