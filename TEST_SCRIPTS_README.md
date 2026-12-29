@@ -1,6 +1,6 @@
 # Validation
 
-Use Node 24 and the checked-in npm lock. Python 3, Bash and PowerShell are required to exercise every regression suite without skips. Terraform 1.9.8 and the checked-in provider lock qualify configuration syntax/resources separately.
+Use Node 24 and the checked-in npm lock. Python 3 and Bash are required for the core local regression suite without skips; PowerShell (`pwsh`) is optional on Linux/macOS and required only for the `tests/powershell` wrapper/reference suite (set `CI_REQUIRE_PWSH=1` or pass `--require-pwsh` to enforce it, as core CI does on `ubuntu-24.04` and `windows-latest`). Terraform 1.9.8 and the checked-in provider lock qualify configuration syntax/resources separately.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -17,7 +17,7 @@ terraform -chdir=terraform validate -no-color
 terraform -chdir=terraform test -no-color
 ```
 
-`npm test` runs the complete built-in Node suite, full webhook and cleanup Jest suites, and `scripts/test-python.py`, which discovers every Python regression directory and fails if any test is skipped. The [CI workflow](.github/workflows/ci.yml) uses the same complete regression scope; see [CI and offline qualification](docs/CI_AND_QUALIFICATION.md) for automation guarantees and what green CI does not qualify. It also checks JavaScript/Python/Bash and PowerShell syntax, uses read-only repository permissions and performs no cloud deployment, Pages publication or provider inference.
+`npm test` runs the complete built-in Node suite, full webhook and cleanup Jest suites, and `scripts/test-python.py`, which discovers every core Python regression directory (including `scripts/operator_cli.py` unit/wrapper coverage) and fails if any core test is skipped. When `pwsh` is installed (or when `CI_REQUIRE_PWSH=1`), it also runs `tests/powershell` without allowing skips. The [CI workflow](.github/workflows/ci.yml) sets `CI_REQUIRE_PWSH=1` on `ubuntu-24.04` and runs `.ps1` wrapper smoke tests on `windows-latest`; see [CI and offline qualification](docs/CI_AND_QUALIFICATION.md) for automation guarantees and what green CI does not qualify. It also checks JavaScript/Python/Bash and PowerShell syntax, uses read-only repository permissions and performs no cloud deployment, Pages publication or provider inference.
 
 The built-in Node suites cover controller composition, durable allocation/recovery, bootstrap identity, actual-job association, invocation authentication, retirement, worker control and archive closure. Workspace Jest suites cover webhook and cleanup source. Python covers embedded provisioner, setup tooling, lifecycle helpers and worker behavior with controlled synthetic clients.
 

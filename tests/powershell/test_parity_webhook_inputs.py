@@ -1,5 +1,6 @@
-"""Exercise webhook script parameter binding without any network requests."""
-import importlib.util
+"""Exercise reference webhook PowerShell script parameter binding without network requests."""
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -58,13 +59,11 @@ $parameters = ConvertFrom-Json -AsHashtable $env:FIXTURE_PARAMETERS
                     self.assertEqual(calls, [])
 
     def test_cli_precedence_environment_fallback_and_signed_bytes(self):
-        import hashlib
-        import hmac
         for script in SCRIPTS:
             for parameters, expected in [(self.parameters(WebhookUrl='https://cli.example.invalid/webhook'), 'https://cli.example.invalid/webhook'),
                                          (self.parameters(), 'https://env.example.invalid/function/webhook')]:
                 with self.subTest(script=script, expected=expected):
-                    result, calls = self.invoke(script, parameters, {'GCP_RUNNER_WEBHOOK_URL':'https://env.example.invalid/function/webhook'})
+                    result, calls = self.invoke(script, parameters, {'GCP_RUNNER_WEBHOOK_URL': 'https://env.example.invalid/function/webhook'})
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(len(calls), 1)
                     call = calls[0]
@@ -75,7 +74,7 @@ $parameters = ConvertFrom-Json -AsHashtable $env:FIXTURE_PARAMETERS
                     self.assertEqual(call['headers']['x-hub-signature-256'], 'sha256=' + digest)
                     self.assertNotIn(digest, result.stdout + result.stderr)
                     self.assertNotIn('synthetic-test-hmac', result.stdout + result.stderr)
-            result, calls = self.invoke(script, self.parameters(WebhookUrl=''), {'GCP_RUNNER_WEBHOOK_URL':'https://env.example.invalid'})
+            result, calls = self.invoke(script, self.parameters(WebhookUrl=''), {'GCP_RUNNER_WEBHOOK_URL': 'https://env.example.invalid'})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(calls, [])
 

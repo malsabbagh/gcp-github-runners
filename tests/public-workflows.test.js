@@ -16,7 +16,8 @@ test('public validation and examples run contributed code only on hosted read-on
     assert.equal(workflow.on.pull_request_target, undefined);
     assert.deepEqual(workflow.permissions, {contents:'read'});
     for (const [id, job] of Object.entries(workflow.jobs)) {
-      assert.equal(job['runs-on'], 'ubuntu-24.04', name + ':' + id);
+      const allowedRunners = name === '.github/workflows/ci.yml' ? ['ubuntu-24.04', 'windows-latest'] : ['ubuntu-24.04'];
+      assert.ok(allowedRunners.includes(job['runs-on']), name + ':' + id);
       assert.ok(!job.permissions || Object.values(job.permissions).every(v=>v==='read'));
       const encoded = JSON.stringify(job);
       assert.equal(/secrets\.|id-token|gcloud|\/metadata|pull_request_target/.test(encoded), false, name);
