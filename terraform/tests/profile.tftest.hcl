@@ -176,3 +176,33 @@ run "reject_fractional_runners_per_vm" {
   variables { runners_per_vm = 2.5 }
   expect_failures = [var.runners_per_vm]
 }
+run "default_webhook_min_instance_count_zero" {
+  command = plan
+  assert {
+    condition     = module.controller.min_instance_count == 0
+    error_message = "Webhook controller must default to min_instance_count = 0."
+  }
+}
+run "warm_webhook_min_instance_count_enabled" {
+  command = plan
+  variables { webhook_min_instance_count = 1 }
+  assert {
+    condition     = module.controller.min_instance_count == 1
+    error_message = "Opt-in webhook_min_instance_count must wire through to the controller Cloud Function."
+  }
+}
+run "reject_negative_webhook_min_instance_count" {
+  command = plan
+  variables { webhook_min_instance_count = -1 }
+  expect_failures = [var.webhook_min_instance_count]
+}
+run "reject_excessive_webhook_min_instance_count" {
+  command = plan
+  variables { webhook_min_instance_count = 6 }
+  expect_failures = [var.webhook_min_instance_count]
+}
+run "reject_fractional_webhook_min_instance_count" {
+  command = plan
+  variables { webhook_min_instance_count = 1.5 }
+  expect_failures = [var.webhook_min_instance_count]
+}

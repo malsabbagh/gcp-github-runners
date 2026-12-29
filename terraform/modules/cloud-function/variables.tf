@@ -53,3 +53,12 @@ variable "zone" {
 
   }
 }
+
+variable "min_instance_count" {
+  type    = number
+  default = 0
+  validation {
+    condition     = floor(var.min_instance_count) == var.min_instance_count && var.min_instance_count >= 0 && var.min_instance_count <= 5
+    error_message = "min_instance_count must be an integer between 0 and 5."
+  }
+}

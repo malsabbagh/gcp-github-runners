@@ -53,9 +53,14 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
       claimId: entry.bootstrap?.claimId};
     return validRequest(request) ? request : null;
   }
+  async function unchangedState(request) {
+    const latestEntry = await currentEntry(request.key);
+    const latest = ownershipRequest(request.key, latestEntry);
+    return latest && Object.keys(request).every(key => latest[key] === request[key])
+      ? {request: latest, entry: latestEntry} : null;
+  }
   async function unchangedRequest(request) {
-    const latest = ownershipRequest(request.key, await currentEntry(request.key));
-    return latest && Object.keys(request).every(key => latest[key] === request[key]) ? latest : null;
+    return (await unchangedState(request))?.request || null;
   }
   return {
     async runScheduled(invocation) {
@@ -92,7 +97,7 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             // keeps deletion gated by its default-false quiescence approval.
             if (typeof retirement.retireAllocation !== 'function') continue;
             const initialRetirement = await retirement.retireAllocation(request);
-            if (initialRetirement?.status === 'retired') continue;
+            if (['retired', 'slot_retired'].includes(initialRetirement?.status)) continue;
             if (initialRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
             request = await unchangedRequest(request); if (!request) continue;
             if (!dispatcher || typeof dispatcher.dispatchIntent !== 'function' ||
@@ -104,12 +109,21 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             if ((await retirement.requestDrain(request))?.status !== 'intent_recorded') continue;
             request = await unchangedRequest(request); if (!request) continue;
             if ((await dispatcher.dispatchIntent({...request, phase: 'drain'}))?.status !== 'acknowledged') continue;
-            request = await unchangedRequest(request); if (!request) continue;
+            const postDrainState = await unchangedState(request); if (!postDrainState) continue;
+            request = postDrainState.request;
+            if (Number.isSafeInteger(postDrainState.entry?.runnersPerVm) && postDrainState.entry.runnersPerVm > 1) {
+              const postDrainRetirement = await retirement.retireAllocation(request);
+              if (['retired', 'slot_retired'].includes(postDrainRetirement?.status)) continue;
+              if (postDrainRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+              request = await unchangedRequest(request); if (!request) continue;
+            }
             if ((await retirement.prepareStop(request))?.status !== 'intent_recorded') continue;
             request = await unchangedRequest(request); if (!request) continue;
             if ((await dispatcher.dispatchIntent({...request, phase: 'stop'}))?.status !== 'acknowledged') continue;
             request = await unchangedRequest(request); if (!request) continue;
-            await retirement.retireAllocation(request);
+            const finalRetirement = await retirement.retireAllocation(request);
+            if (!['retired', 'slot_retired', 'preserved'].includes(finalRetirement?.status))
+              throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
           } catch (_) {failures++;}
         }
         if (waitingRecovery && typeof waitingRecovery.recoverWaiting === 'function') {

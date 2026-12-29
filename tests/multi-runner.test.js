@@ -12,6 +12,7 @@ const { createAllocationRecovery } = require('../cloud-functions/webhook-handler
 const { createWorkerControl } = require('../cloud-functions/webhook-handler/worker-control');
 const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
 const { createLifecycleDispatcher } = require('../cloud-functions/cleanup-function/lifecycle-dispatcher');
+const { createScheduledRecovery } = require('../cloud-functions/webhook-handler/scheduled-recovery');
 const { createWebhookRuntime } = require('../cloud-functions/webhook-handler/webhook-runtime');
 
 function makeStore(initial = {}) {
@@ -1004,4 +1005,180 @@ test('real managed-instance verifier accepts reused secondary slot metadata, rej
   const stale = await invoke('slot-readiness', { vmName: vm, instanceId: '777', slotIndex: 2 });
   assert.equal(stale.statusCode, 403);
   assert.equal(stale.body.code, 'BOOTSTRAP_IDENTITY_REJECTED');
+});
+
+test('scheduled recovery retires non-final slot without stopping VM and promotes drain/stop acks to retire final slot', async () => {
+  const db = makeStore();
+  const labels = ['self-hosted', 'fixture-route'];
+  const ev0 = jobEvent(200), ev1 = jobEvent(201);
+  const k0 = identity(ev0).key, k1 = identity(ev1).key;
+  const vm = identity(ev0).name;
+  const r0 = slotRunnerName(vm, 0, 2), r1 = slotRunnerName(vm, 1, 2);
+  const tok0 = '00000000-0000-4000-8000-000000002000', tok1 = '00000000-0000-4000-8000-000000002001';
+  const claim0 = '00000000-0000-4000-8000-000000003000', claim1 = '00000000-0000-4000-8000-000000003001';
+  const incarnation = '2026-10-05T00:00:00.000Z';
+  let now = 120000;
+  const boot0 = { version: 1, state: 'issued', claimId: claim0, runnerId: 90, runnerName: r0, runnerLabels: labels, expiresAtMs: 700000, issuedAtMs: 100000, releaseBeforeMs: 190000, providerExpiresAtMs: null };
+  const boot1 = { version: 1, state: 'issued', claimId: claim1, runnerId: 91, runnerName: r1, runnerLabels: labels, expiresAtMs: 700000, issuedAtMs: 100000, releaseBeforeMs: 190000, providerExpiresAtMs: null };
+  const common = {
+    name: vm, vmName: vm, hostAllocationKey: k0, runnersPerVm: 2,
+    state: 'active', zone: baseCfg.zone, project: baseCfg.project,
+    instanceId: '960', instanceCreationTimestamp: incarnation,
+    workerServiceAccountEmail: baseCfg.workerServiceAccountEmail,
+    workerServiceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+    brokerUrl: baseCfg.brokerUrl, bootstrapExpiresAtMs: 700000,
+  };
+  db.data['provisioning_pools/global'] = {
+    entries: JSON.stringify({
+      [k0]: { ...common, slotIndex: 0, runnerName: r0, token: tok0, bootstrap: boot0, runnerIdentity: { id: 90, name: r0, labels } },
+      [k1]: { ...common, slotIndex: 1, runnerName: r1, token: tok1, reusedVm: true, bootstrap: boot1, runnerIdentity: { id: 91, name: r1, labels } },
+    }),
+  };
+  db.data[`job_provisioning/${k0}`] = { done: false, state: 'active', event: JSON.stringify(ev0), bootstrap: JSON.stringify(boot0) };
+  db.data[`job_provisioning/${k1}`] = { done: false, state: 'active', event: JSON.stringify(ev1), bootstrap: JSON.stringify(boot1) };
+
+  const assoc = createActualJobAssociation({ firestore: db.firestore, repositoryOwner: 'example', repositoryName: 'repo', clock: () => now });
+  // Only slot 0 is completed initially; slot 1 is still running.
+  assert.equal((await assoc.observe({ ...ev0, action: 'completed', runner_id: 90, runner_name: r0 })).status, 'completed');
+
+  const zoneLink = `https://www.googleapis.com/compute/v1/projects/${baseCfg.project}/zones/${baseCfg.zone}`;
+  let vmStatus = 'RUNNING';
+  const computeCalls = [];
+  const compute = {
+    async get() {
+      if (vmStatus === 'ABSENT') throw Object.assign(new Error('not found'), { code: 5 });
+      return [{
+        selfLink: `${zoneLink}/instances/${vm}`, zone: zoneLink, name: vm, id: '960',
+        status: vmStatus, creationTimestamp: incarnation,
+        labels: { purpose: 'github-runner' },
+        scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE', automaticRestart: false },
+        serviceAccounts: [{ email: baseCfg.workerServiceAccountEmail, scopes: [] }],
+        networkInterfaces: [{ networkIP: '10.0.0.2', network: 'net', subnetwork: 'sub' }],
+        metadata: {
+          items: [
+            { key: 'allocation-key', value: k0 }, { key: 'reservation-token', value: tok0 },
+            { key: 'repo-owner', value: 'example' }, { key: 'repo-name', value: 'repo' },
+            { key: 'run-id', value: '100' }, { key: 'job-id', value: '200' }, { key: 'run-attempt', value: '1' },
+            { key: 'vm-id', value: vm }, { key: 'allocation-broker-url', value: baseCfg.brokerUrl },
+            { key: 'runner-count', value: '2' }, { key: 'worker-profile', value: 'trusted-private-multi-runner' },
+            { key: 'bootstrap-expires-at-ms', value: '700000' },
+          ],
+        },
+      }];
+    },
+    async stop() { computeCalls.push('stop'); vmStatus = 'TERMINATED'; },
+    async delete() { computeCalls.push('delete'); vmStatus = 'ABSENT'; },
+  };
+  let runners = [
+    { id: 90, name: r0, busy: false, labels: labels.map(name => ({ name })) },
+    { id: 91, name: r1, busy: false, labels: labels.map(name => ({ name })) },
+  ];
+  const runnerAdapter = {
+    async listRunnerPage() { return { total_count: runners.length, runners }; },
+    async inspectOwnedRunner({ runnerId }) {
+      const row = runners.find(r => r.id === runnerId);
+      return row ? { status: 'present', busy: row.busy } : { status: 'absent' };
+    },
+    async deregisterOwnedRunner({ runnerId }) {
+      runners = runners.filter(r => r.id !== runnerId);
+      return { status: 'absent' };
+    },
+  };
+  const verifyIdentity = async (_assertion, alloc) => ({
+    instanceId: alloc.instanceId, incarnation: alloc.incarnation,
+    project: alloc.project, zone: alloc.zone, name: alloc.name,
+    serviceAccountEmail: baseCfg.workerServiceAccountEmail,
+    serviceAccountUniqueId: baseCfg.workerServiceAccountUniqueId,
+    checkedAtMs: now - 1000, expiresAtMs: now + 60000,
+  });
+  const workerControl = createWorkerControl({
+    firestore: db.firestore, verifyIdentity,
+    infrastructureConfig: {
+      PROJECT_ID: baseCfg.project, DEFAULT_ZONE: baseCfg.zone,
+      WORKER_SERVICE_ACCOUNT: baseCfg.workerServiceAccountEmail,
+      WORKER_SERVICE_ACCOUNT_UNIQUE_ID: baseCfg.workerServiceAccountUniqueId,
+    },
+    repositoryOwner: 'example', repositoryName: 'repo', enabled: true, clock: () => now,
+  });
+  const retirement = createRetirementController({
+    firestore: db.firestore, compute, runnerAdapter,
+    projectId: baseCfg.project, repositoryOwner: 'example', repositoryName: 'repo',
+    approvedQuiescence: true, workerStopQualified: true,
+  });
+  const dispatcher = createLifecycleDispatcher({
+    firestore: db.firestore, compute, runnerAdapter, workerControl,
+    repositoryOwner: 'example', repositoryName: 'repo', projectId: baseCfg.project,
+    dispatchEnabled: true, workerDrainQualified: true, workerStopQualified: true, approvedQuiescence: true,
+    clock: () => now,
+  });
+  const authority = {
+    expectedAudience: 'https://controller.example.invalid',
+    adminSubject: 'admin-subject',
+    schedulerSubject: 'scheduler-subject',
+  };
+  const schedulerPrincipal = {
+    verified: true, audience: authority.expectedAudience,
+    subject: authority.schedulerSubject, role: 'scheduler',
+  };
+  const scheduler = createScheduledRecovery({
+    ...authority, firestore: db.firestore,
+    recovery: {
+      hydrateAllocation: async () => ({ status: 'hydrated' }),
+      recoverAbsentAllocation: async () => ({ status: 'preserved' }),
+    },
+    retirement, dispatcher, enabled: true, batchSize: 10,
+    authenticateInvocation: async () => schedulerPrincipal,
+  });
+  const workerCall = async (suffix, payload) => {
+    const raw = Buffer.from(JSON.stringify(payload));
+    const res = { statusCode: 0, body: null, set() {}, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+    await workerControl.handle({
+      path: `/bootstrap/worker-control/${suffix}`, originalUrl: `/bootstrap/worker-control/${suffix}`,
+      method: 'POST', get: () => 'Bearer ' + 'a'.repeat(80), is: () => true, body: payload, rawBody: raw,
+    }, res);
+    assert.equal(res.statusCode, 200);
+    return res.body;
+  };
+  const slot1Worker = {
+    allocationKey: k1, reservationToken: tok1, repositoryOwner: 'example', repositoryName: 'repo',
+    runId: '100', jobId: '201', attempt: '1', instanceId: '960', runnerId: 91,
+    runnerName: r1, incarnation, slotIndex: 1,
+  };
+
+  // Tick 1: slot 0 retires as slot_retired with failures: 0; VM stays RUNNING and slot 1 remains.
+  assert.deepEqual(await scheduler.runScheduled({}), { status: 'completed', processed: 2, failures: 0 });
+  assert.equal(db.pool()[k0], undefined);
+  assert.ok(db.pool()[k1]);
+  assert.deepEqual(db.pool()[k1].consumedSlotIndices, [0]);
+  assert.deepEqual(computeCalls, []);
+  assert.equal(vmStatus, 'RUNNING');
+
+  // Complete slot 1 (now the final slot on the shared VM).
+  now += 1000;
+  assert.equal((await assoc.observe({ ...ev1, action: 'completed', runner_id: 91, runner_name: r1 })).status, 'completed');
+
+  // Tick 2: queues drain dispatch (uncertain pending worker ack).
+  now += 1000;
+  assert.deepEqual(await scheduler.runScheduled({}), { status: 'completed', processed: 1, failures: 0 });
+  assert.equal(db.pool()[k1].lifecycle.drain.dispatch.state, 'uncertain');
+  const drainPoll = await workerCall('poll', slot1Worker);
+  assert.equal(drainPoll.operation.phase, 'drain');
+  await workerCall('ack', { worker: slot1Worker, operation: drainPoll.operation, state: 'drained' });
+
+  // Tick 3: promotes drain -> acknowledged, postDrainRetirement sees last slot & RUNNING VM, queues stop dispatch.
+  now += 1000;
+  assert.deepEqual(await scheduler.runScheduled({}), { status: 'completed', processed: 1, failures: 0 });
+  assert.equal(db.pool()[k1].lifecycle.drain.dispatch.state, 'acknowledged');
+  assert.equal(db.pool()[k1].lifecycle.stop.dispatch.state, 'uncertain');
+  const stopPoll = await workerCall('poll', slot1Worker);
+  assert.equal(stopPoll.operation.phase, 'stop');
+  await workerCall('ack', { worker: slot1Worker, operation: stopPoll.operation, state: 'stopped' });
+
+  // Tick 4: promotes stop -> acknowledged, stops and deletes VM, retires slot 1, empties pool.
+  now += 1000;
+  assert.deepEqual(await scheduler.runScheduled({}), { status: 'completed', processed: 1, failures: 0 });
+  assert.deepEqual(computeCalls, ['stop', 'delete']);
+  assert.deepEqual(db.pool(), {});
+  assert.equal(JSON.parse(db.data[`job_provisioning/${k0}`].cleanup).state, 'slot_retired');
+  assert.equal(JSON.parse(db.data[`job_provisioning/${k1}`].cleanup).state, 'retired');
 });
