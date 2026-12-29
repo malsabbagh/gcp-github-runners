@@ -2,7 +2,7 @@
 
 This packet prepares a bounded trusted-private, native Linux x64 runner trial. It records inputs, evidence, stop conditions and unresolved work; it does not perform a build, deployment, registration, job, cancellation or cleanup. Completing [issue #54](https://github.com/malsabbagh/gcp-github-runners/issues/54) does not complete #48 or #49, authorize #55, or establish production readiness.
 
-The checked-in [plan and worksheet](../deployment/qualification-plan.json) and [case inventory](../tests/qualification-cases.json) select the committed pilot-runtime candidate `70b05be220d25fdb8a339a007597435004e30713`, tree `eedd4b85e72de91f36474c30f269009ef7330570`. All six source bindings were compared with the selected Git objects. This packet does not qualify the source or any live operation. The previous batchGet remedy snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4` and earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) remain historical, not proof for this candidate. Retain the existing local composite diagnostic (19 passes and three deliberately retained legacy GET failures); no real Firestore, image, VM or billing result is asserted.
+The checked-in [plan and worksheet](../deployment/qualification-plan.json) and [case inventory](../tests/qualification-cases.json) select the `v0.1.0-rc.1` experimental source-only prerelease candidate `2ced5a1d7435656ee238b0b078bf3448cff986d8`, tree `24326dbbc5d86b47151273f11e91f22386664e73`. All six source bindings were compared with the selected Git objects. This packet does not qualify the source or any live operation. The previous batchGet remedy snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4` and earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) remain historical, not proof for this candidate. Retain the existing local composite diagnostic (19 passes and three deliberately retained legacy GET failures); no real Firestore, image, VM or billing result is asserted.
 
 ## Preparation and readiness reports
 
@@ -12,8 +12,8 @@ From the repository root, check structural preparation against the independently
 
 ```sh
 python3 -B tests/qualification/packet.py \
-  --source-commit 70b05be220d25fdb8a339a007597435004e30713 \
-  --source-tree eedd4b85e72de91f36474c30f269009ef7330570 \
+  --source-commit 2ced5a1d7435656ee238b0b078bf3448cff986d8 \
+  --source-tree 24326dbbc5d86b47151273f11e91f22386664e73 \
   --mode preparation
 ```
 
@@ -77,7 +77,7 @@ Every case specifies the expected durable/provider observation, evidence to reta
 
 ## Runner rebuild and diagnostic retention
 
-On 24 October 2026, the [official runner release metadata](https://github.com/actions/runner/releases/tag/v2.337.0) identified Linux x64 `2.337.0` with SHA-256 `70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613`, matching [the checked-in release](../docker/runner-release.json). This verifies the selected archive identity against public metadata; no archive download, new image or running binary was verified here. Confirm support for the intended repository before each authorized build because releases are progressive.
+On 27 December 2026, the [official runner release metadata](https://github.com/actions/runner/releases/tag/v2.338.2) identified Linux x64 `2.338.2` with SHA-256 `baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40`, matching [the checked-in release](../docker/runner-release.json). This verifies the selected archive identity against public metadata; no cloud image or live runner was verified here. Confirm support for the intended repository before each authorized build because releases are progressive.
 
 [GitHub's runner guidance](https://docs.github.com/en/actions/reference/runners/self-hosted-runners) describes automatic software updates by default and the maintenance deadline when automatic updates are disabled. The current worker invokes `run.sh --jitconfig` and does not disable updates. A baked version therefore does not prove the effective version after startup. The rebuild owner must retain source-stage/build/image identities and record the observed post-start version, binary digest and whether an update occurred. Rebuild from reviewed release/checksum inputs when needed; this packet changes neither update behavior nor images.
 

@@ -4,14 +4,10 @@ This document defines the pre-tag readiness checklist for cutting the first immu
 
 ## 1. Version Reconciliation
 
-Root `package.json` and the workspace packages currently declare:
+The private package manifests and lockfile headers are aligned to `"0.1.0-rc.1"` (still `"private": true`, with no public npm package published) for the experimental source-only prerelease tracked in [issue #56](https://github.com/malsabbagh/gcp-github-runners/issues/56). See [v0.1.0-rc.1 release notes](releases/v0.1.0-rc.1.md) for included scope, open Dependabot dispositions, and explicit non-claims.
 
-- `"version": "1.0.0"`
-
-Before cutting the first tag, the authorized release operator (or ReleaseMarshal per [AGENTS.md](../AGENTS.md)) must choose one consistent version contract:
-
-- **Option A (`v1.0.0`):** Tag `v1.0.0` directly once every offline and live qualification gate below is satisfied on the exact immutable commit.
-- **Option B (`v0.1.0`):** If publishing an initial pre-1.0 milestone, coordinate updating `package.json` (and workspace manifests/locks) to `0.1.0` in a reviewed PR before tagging `v0.1.0`.
+- **Option A (`v0.1.0-rc.1`, selected for source-only preview):** Clearly labeled experimental source-only prerelease; does **not** assert live GCP qualification.
+- **Option B (`v0.1.0` / `v1.0.0`, promotion path):** Only after completing the bounded capacity-1 sandbox lifecycle trial ([issue #55](https://github.com/malsabbagh/gcp-github-runners/issues/55)) and live qualification checks below on the exact immutable commit.
 
 ## 2. Offline CI & Source Qualification Gates
 

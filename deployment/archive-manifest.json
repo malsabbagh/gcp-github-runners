@@ -140,11 +140,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "de111e01ae3f3888a4c044d7ff897fe9a75fdb1a91ce2735df0e2eabaf988a44"
+      "sha256": "a6b3e644a50759b81065d25434acd7d51147785c2844095cc0aa749fbb618517"
     },
     {
       "path": "package.json",
-      "sha256": "ae2b2c98de563eb4c8bd54f3ebc9d7330648bb21659ad6648ccdadeb8283b5f8"
+      "sha256": "38d42cc6c6ebabf481832df693b0c25f556964ef356ccc7748a94709d3b73f15"
     }
   ]
 }
