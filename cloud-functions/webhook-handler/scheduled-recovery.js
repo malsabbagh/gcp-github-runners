@@ -2,7 +2,8 @@
 const {authorityConfiguration, principalRole, validRequest} = require('./management-http');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function createScheduledRecovery({firestore, recovery, retirement, dispatcher, waitingRecovery, enabled = false, batchSize = 20,
-                                  authenticateInvocation = async () => null, ...authority}) {
+                                  authenticateInvocation = async () => null,
+                                  logger = entry => console.log(JSON.stringify(entry)), ...authority}) {
   const configuration = enabled === true ? authorityConfiguration(authority) : null;
   if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       typeof authenticateInvocation !== 'function') throw Error('SCHEDULED_CONFIGURATION_INVALID');
@@ -82,6 +83,9 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
               const recovered = await recovery.recoverAbsentAllocation(key);
               if (!object(recovered) || !['released', 'preserved'].includes(recovered.status))
                 throw Error('SCHEDULED_RECOVERY_UNKNOWN');
+              if (recovered.status === 'released' && typeof logger === 'function') {
+                logger({event: 'stuck_allocation_recovery', allocationId: key, outcome: 'released'});
+              }
             }
             const entry = await currentEntry(key);
             if (!entry) continue;

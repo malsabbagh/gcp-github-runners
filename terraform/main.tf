@@ -1,10 +1,11 @@
 locals {
-  function_name    = "${var.name_prefix}-controller"
-  provisioner_name = "${var.name_prefix}-provisioner"
-  controller_url   = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
-  provisioner_url  = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
-  queue_name       = "${var.name_prefix}-provisioning"
-  queue_path       = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
+  function_name          = "${var.name_prefix}-controller"
+  provisioner_name       = "${var.name_prefix}-provisioner"
+  controller_url         = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
+  provisioner_url        = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
+  queue_name             = "${var.name_prefix}-provisioning"
+  queue_path             = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
+  effective_runner_zones = length(var.runner_zones) > 0 ? var.runner_zones : [var.zone]
   secret_refs = {
     webhook = var.webhook_secret_version
     app_key = var.github_app_private_key_secret_version
@@ -17,6 +18,7 @@ locals {
   runtime_environment = merge({
     GOOGLE_CLOUD_PROJECT                = var.project_id
     DEFAULT_ZONE                        = var.zone
+    RUNNER_ZONES_JSON                   = jsonencode(local.effective_runner_zones)
     INSTANCE_TEMPLATE_NAME              = google_compute_instance_template.worker.name
     MAX_RUNNER_VMS                      = tostring(var.max_runner_vms)
     RUNNERS_PER_VM                      = tostring(var.runners_per_vm)
@@ -61,6 +63,7 @@ locals {
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id
     DEFAULT_ZONE                         = var.zone
+    RUNNER_ZONES_JSON                    = jsonencode(local.effective_runner_zones)
     INSTANCE_TEMPLATE_NAME               = google_compute_instance_template.worker.name
     FIRESTORE_DATABASE_ID                = google_firestore_database.state.name
     WORKER_SERVICE_ACCOUNT               = google_service_account.runtime["worker"].email

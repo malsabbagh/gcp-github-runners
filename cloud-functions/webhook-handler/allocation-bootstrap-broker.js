@@ -3,7 +3,8 @@ const { randomUUID } = require('node:crypto');
 const { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, assertSlotRequest, saneNow } = require('./allocation-bootstrap-store');
 
 function createAllocationBootstrapBroker({ store, verifyIdentity, github,
-  clock = Date.now, newClaimId = randomUUID, jitProviderLifetimeQualified = false }) {
+  clock = Date.now, newClaimId = randomUUID, jitProviderLifetimeQualified = false,
+  logger = entry => console.log(JSON.stringify(entry)) }) {
   if (!store || !['readBootstrapAllocation', 'claimBootstrap', 'recordBootstrapMintEvidence', 'commitBootstrapReceipt']
     .every(k => typeof store[k] === 'function') || typeof verifyIdentity !== 'function' ||
     !github || typeof github.mintJit !== 'function') throw new BootstrapDenied('BOOTSTRAP_INVALID');
@@ -75,6 +76,20 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         const freshIdentity = await verifyIdentity(assertion, claimed);
         const receipt = await store.commitBootstrapReceipt(request, freshIdentity, claimId,
           material, mintedAt);
+        if (typeof logger === 'function') {
+          const issuedAtMs = saneNow(clock);
+          const originMs = Number.isSafeInteger(claimed.createdAtMs)
+            ? claimed.createdAtMs
+            : (Number.isSafeInteger(claimed.claimedAtMs) ? claimed.claimedAtMs : null);
+          logger({
+            event: 'bootstrap_issued',
+            allocationId: request.allocationKey,
+            zone: claimed.zone,
+            runnersPerVm: claimed.runnersPerVm || 1,
+            slotIndex: claimed.slotIndex || 0,
+            ...(originMs === null ? {} : { queueToBootstrapMs: Math.max(0, issuedAtMs - originMs) }),
+          });
+        }
         return { ok: true, allocationKey: receipt.allocationKey, instanceId: receipt.instanceId,
           incarnation: receipt.incarnation, runnerId: material.runnerId,
           runnerName: material.runnerName, encodedJitConfig: material.encodedJitConfig,

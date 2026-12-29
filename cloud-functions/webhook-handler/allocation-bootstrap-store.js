@@ -83,9 +83,10 @@ function assertSlotRequest(request) {
   positiveId(request.instanceId);
 }
 
-function createAllocationBootstrapStore({ firestore, project, zone,
+function createAllocationBootstrapStore({ firestore, project, zone, zones,
   repositoryOwner, repositoryName, workerServiceAccountEmail,
   workerServiceAccountUniqueId, registeredLabels, routingLabel, clock = Date.now }) {
+  const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       typeof project !== 'string' || typeof zone !== 'string' ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
@@ -112,7 +113,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
         !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
         binding.labels.some(label => !registeredLabels.includes(label)) ||
         entry.token !== request.reservationToken || entry.instanceId !== request.instanceId ||
-        entry.project !== project || entry.zone !== zone ||
+        entry.project !== project || !allowedZones.has(entry.zone) ||
         entry.workerServiceAccountEmail !== workerServiceAccountEmail ||
         entry.workerServiceAccountUniqueId !== workerServiceAccountUniqueId ||
         typeof entry.name !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) ||
@@ -143,7 +144,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
           reusedVm: entry.reusedVm === true,
           ...(typeof entry.hostAllocationKey === 'string' ? { hostAllocationKey: entry.hostAllocationKey } : {}),
         } : {}),
-        project, zone, instanceId: entry.instanceId,
+        project, zone: entry.zone, instanceId: entry.instanceId,
         incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
         workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
         registeredLabels: [...registeredLabels] } };
@@ -180,7 +181,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
         const now = saneNow(clock);
         const matches = Object.entries(entries).filter(([, e]) =>
           object(e) && e.name === request.vmName && e.instanceId === request.instanceId &&
-          e.project === project && e.zone === zone &&
+          e.project === project && allowedZones.has(e.zone) &&
           e.workerServiceAccountEmail === workerServiceAccountEmail &&
           e.workerServiceAccountUniqueId === workerServiceAccountUniqueId &&
           Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
@@ -209,7 +210,7 @@ function createAllocationBootstrapStore({ firestore, project, zone,
           name: entry.name, runnerName: entry.runnerName || entry.name,
           slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
           reusedVm: entry.reusedVm === true, hostAllocationKey: entry.hostAllocationKey,
-          project, zone, instanceId: entry.instanceId,
+          project, zone: entry.zone, instanceId: entry.instanceId,
           incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
           workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
           registeredLabels: [...registeredLabels] };

@@ -51,6 +51,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
   const association = createActualJobAssociation({ firestore, repositoryOwner, repositoryName });
   const recovery = createAllocationRecovery({ firestore, compute, cloudBuild,
     project: infrastructureConfig.PROJECT_ID, zone: infrastructureConfig.DEFAULT_ZONE,
+    zones: infrastructureConfig.RUNNER_ZONES,
     repositoryOwner, repositoryName,
     workerServiceAccountEmail: infrastructureConfig.WORKER_SERVICE_ACCOUNT,
     workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,

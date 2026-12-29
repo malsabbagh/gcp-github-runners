@@ -553,3 +553,64 @@ test('allocation recovery handles direct: buildId conservatively', async () => {
   const released = mkRecovery({ provisionerTerminalFailure: true, provisionerTransport: 'cloud_run_direct' });
   assert.equal((await released.rec.recoverAbsentAllocation(KEY)).status, 'released');
 });
+
+test('direct provisioner falls back across runnerZones on Spot stockout and persists winning zone', async () => {
+  const entry = {
+    name: NAME, token: TOKEN, state: 'pending', zone: 'us-central1-a', project: PROJECT,
+    bootstrapExpiresAtMs: EXPIRES, creationStarted: false,
+  };
+  const fs = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [KEY]: entry }) },
+    [`job_provisioning/${KEY}`]: { done: false, state: 'pending' },
+  });
+  const attempted = [];
+  const requestIds = [];
+  const logs = [];
+  const origLog = console.log;
+  console.log = msg => logs.push(msg);
+  try {
+    const provisioner = createDirectProvisioner({
+      firestore: fs,
+      compute: {
+        insert: async req => {
+          attempted.push(req.zone);
+          requestIds.push(req.requestId);
+          if (req.zone === 'us-central1-a') throw new Error('ZONE_RESOURCE_POOL_EXHAUSTED');
+          return [{ name: 'op-zone-b' }];
+        },
+        get: async req => [{
+          id: '1234567',
+          name: NAME,
+          creationTimestamp: '2026-12-29T12:00:00.000Z',
+          status: 'RUNNING',
+          networkInterfaces: [{ subnetwork: SUBNET }],
+          serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+          metadata: { items: [{ key: 'allocation-key', value: KEY }, { key: 'reservation-token', value: TOKEN }] },
+        }],
+      },
+      instanceTemplates: { get: async () => [makeTemplate()] },
+      project: PROJECT,
+      instanceTemplateName: 'runner-tpl',
+      workerServiceAccount: WORKER_SA,
+      workerServiceAccountUniqueId: WORKER_UID,
+      brokerUrl: BROKER_URL,
+      repositoryOwner: 'example',
+      repositoryName: 'repo',
+      runnerZones: ['us-central1-a', 'us-central1-b'],
+      authenticate: async () => ({ verified: true }),
+      clock: () => NOW,
+    });
+    const res = makeRes();
+    await provisioner.handle({ method: 'POST', body: makePayload() }, res);
+    assert.equal(res.code, 200);
+    assert.equal(res.body.state, 'active');
+    assert.equal(res.body.zone, 'us-central1-b');
+    assert.deepEqual(attempted, ['us-central1-a', 'us-central1-b']);
+    assert.notEqual(requestIds[0], requestIds[1]);
+    assert.equal(res.body.requestId, requestIds[1]);
+    assert.equal(JSON.parse(fs.docs.get('provisioning_pools/global').entries)[KEY].zone, 'us-central1-b');
+    assert.ok(logs.some(l => l.includes('zone_stockout_fallback') && l.includes('us-central1-b')));
+  } finally {
+    console.log = origLog;
+  }
+});

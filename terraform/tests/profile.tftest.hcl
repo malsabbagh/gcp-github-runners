@@ -263,3 +263,36 @@ run "reject_invalid_provisioning_transport" {
   variables { provisioning_transport = "invalid_transport" }
   expect_failures = [var.provisioning_transport]
 }
+run "default_runner_zones_falls_back_to_zone" {
+  command = plan
+  assert {
+    condition     = jsondecode(local.runtime_environment.RUNNER_ZONES_JSON) == ["us-central1-a"] && tolist(output.infrastructure_config.runner_zones) == tolist(["us-central1-a"])
+    error_message = "Empty runner_zones must default to [var.zone]."
+  }
+}
+run "custom_runner_zones_same_region" {
+  command = plan
+  variables { runner_zones = ["us-central1-a", "us-central1-b", "us-central1-c"] }
+  assert {
+    condition     = jsondecode(local.runtime_environment.RUNNER_ZONES_JSON) == ["us-central1-a", "us-central1-b", "us-central1-c"] && tolist(output.infrastructure_config.runner_zones) == tolist(["us-central1-a", "us-central1-b", "us-central1-c"])
+    error_message = "Custom runner_zones must propagate to runtime_environment and outputs."
+  }
+}
+run "reject_cross_region_runner_zones" {
+  command = plan
+  variables { runner_zones = ["us-central1-a", "europe-west1-b"] }
+  expect_failures = [var.runner_zones]
+}
+run "reject_duplicate_runner_zones" {
+  command = plan
+  variables { runner_zones = ["us-central1-a", "us-central1-a"] }
+  expect_failures = [var.runner_zones]
+}
+run "monitoring_enabled_creates_structured_metrics" {
+  command = plan
+  variables { monitoring_enabled = true }
+  assert {
+    condition     = length(google_logging_metric.spot_preemption_count) == 1 && length(google_logging_metric.zone_stockout_fallback_count) == 1 && length(google_logging_metric.webhook_to_bootstrap_latency_ms) == 1 && length(google_logging_metric.stuck_allocation_recovery_count) == 1 && length(google_monitoring_alert_policy.spot_preemption_spike) == 1
+    error_message = "Enabling monitoring must create all four structured metrics and the preemption spike alert."
+  }
+}

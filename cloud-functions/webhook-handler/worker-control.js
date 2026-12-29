@@ -5,10 +5,12 @@ const object = value => value && typeof value === 'object' && !Array.isArray(val
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value,k));
 const envelope = record => ({version:1,dispatchId:record.dispatchId,phase:record.phase,binding:record.binding,evidenceSha256:record.evidenceSha256});
 const workerKeys = ['allocationKey','reservationToken','repositoryOwner','repositoryName','runId','jobId','attempt','instanceId','runnerId','runnerName','incarnation'];
+const SHUTDOWN_REASONS = new Set(['spot_preempted','normal_completion','controller_stop','unexpected_exit']);
 // Worker identities have no Firestore authority. This controller-owned mailbox
 // only carries already consumed, terminal-proof-bound operations. A receipt is
 // authenticated by the managed-instance verifier, never request body flags.
-function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,repositoryOwner,repositoryName,enabled=false,clock=Date.now}) {
+function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,repositoryOwner,repositoryName,enabled=false,clock=Date.now,logger=entry=>console.log(JSON.stringify(entry))}) {
+  const allowedZones = new Set(Array.isArray(cfg.RUNNER_ZONES) && cfg.RUNNER_ZONES.length ? cfg.RUNNER_ZONES : [cfg.DEFAULT_ZONE]);
   async function transaction(key,fn) {
     if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) throw Error('CONTROL_INVALID');
     return firestore.runTransaction(async tx => {
@@ -23,7 +25,7 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
   }
   function context(state) {
     const receipt=knownReceipt(state),e=state.entry;
-    if (!receipt || !terminalProof(state,repositoryOwner,repositoryName) || e.project!==cfg.PROJECT_ID || e.zone!==cfg.DEFAULT_ZONE ||
+    if (!receipt || !terminalProof(state,repositoryOwner,repositoryName) || e.project!==cfg.PROJECT_ID || !allowedZones.has(e.zone) ||
         e.workerServiceAccountEmail!==cfg.WORKER_SERVICE_ACCOUNT || e.workerServiceAccountUniqueId!==cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID) throw Error('CONTROL_UNKNOWN');
     const bound=binding(state.key,e,receipt);
     const lifecycle=e.lifecycle,mirror=typeof state.job.lifecycle==='string'?JSON.parse(state.job.lifecycle):null;
@@ -78,7 +80,7 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
     });
     const id=await verifyIdentity(assertion,observed.allocation),now=clock();
     if (!id || id.instanceId!==observed.bound.instanceId || id.incarnation!==observed.bound.instanceCreationTimestamp ||
-        id.project!==cfg.PROJECT_ID || id.zone!==cfg.DEFAULT_ZONE || id.name!==observed.bound.name ||
+        id.project!==cfg.PROJECT_ID || id.zone!==observed.bound.zone || id.name!==observed.bound.name ||
         id.serviceAccountEmail!==cfg.WORKER_SERVICE_ACCOUNT || id.serviceAccountUniqueId!==cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID ||
         !Number.isSafeInteger(now) || !Number.isSafeInteger(id.checkedAtMs) || id.checkedAtMs>now || id.expiresAtMs<=now) throw Error('CONTROL_REJECTED');
     return observed.bound;
@@ -93,8 +95,13 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
           !Buffer.isBuffer(req.rawBody) || req.rawBody.length>16384 || typeof auth!=='string' || !/^Bearer [A-Za-z0-9_.-]{64,16384}$/.test(auth)) return reply(400,{ok:false,code:'WORKER_CONTROL_INVALID'});
       const body=JSON.parse(req.rawBody.toString('utf8'));
       if (!Buffer.from(JSON.stringify(body)).equals(req.rawBody) || !equal(body,req.body)) return reply(400,{ok:false,code:'WORKER_CONTROL_INVALID'});
-      if (route==='ack' && (!exact(body,['worker','operation','state']) || !['drained','stopped'].includes(body.state))) return reply(400,{ok:false,code:'WORKER_CONTROL_INVALID'});
+      if (route==='ack') {
+        const ackKeys = Object.hasOwn(body,'shutdownReason') ? ['worker','operation','state','shutdownReason'] : ['worker','operation','state'];
+        if (!exact(body,ackKeys) || !['drained','stopped'].includes(body.state) ||
+            (Object.hasOwn(body,'shutdownReason') && !SHUTDOWN_REASONS.has(body.shutdownReason))) return reply(400,{ok:false,code:'WORKER_CONTROL_INVALID'});
+      }
       const worker=route==='poll'?body:body.worker,bound=await authenticate(worker,auth.slice(7));
+      let telemetry=null;
       const response=await transaction(worker.allocationKey,(state,write)=> {
         const current=context(state),old=mailbox(state);
         if (!equal(current.bound,bound)) throw Error('CONTROL_CHANGED');
@@ -103,8 +110,18 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
             body.state!==(old.operation.phase==='drain'?'drained':'stopped')) throw Error('CONTROL_CHANGED');
         const ack={...old.operation,authenticated:true,incarnationFenced:true,state:body.state};
         if (old.acknowledgement && !equal(old.acknowledgement,ack)) throw Error('CONTROL_CHANGED');
-        write({...old,acknowledgement:ack});return {ok:true};
+        const isFirstAck = !old.acknowledgement;
+        write({...old,acknowledgement:ack});
+        if (isFirstAck) {
+          telemetry={event:'worker_control_ack',allocationId:worker.allocationKey,
+            runnersPerVm:Number.isSafeInteger(state.entry.runnersPerVm)?state.entry.runnersPerVm:1,
+            slotIndex:Number.isSafeInteger(state.entry.slotIndex)?state.entry.slotIndex:0,
+            zone:bound.zone,phase:old.operation.phase,
+            shutdownReason:body.shutdownReason || 'normal_completion'};
+        }
+        return {ok:true};
       });
+      if (telemetry && typeof logger==='function') logger(telemetry);
       return reply(200,response);
     } catch (_) {return reply(409,{ok:false,code:'WORKER_CONTROL_PRESERVED'});}
   }

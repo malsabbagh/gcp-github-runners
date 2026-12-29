@@ -118,8 +118,9 @@ class ControlTests(unittest.TestCase):
                 object(), lambda name, value: markers.append((name, value)), sleep, lambda: True)
         self.assertEqual(len(markers), 1)
         self.assertEqual(calls[1][1], calls[3][1])
-        self.assertEqual(len(identity_calls), 4)
-        self.assertTrue(all('audience=https%3A%2F%2Fbroker.example.invalid%2Fbootstrap' in x for x in identity_calls))
+        tokens = [p for p in identity_calls if 'identity?' in p]
+        self.assertEqual(len(tokens), 4)
+        self.assertTrue(all('audience=https%3A%2F%2Fbroker.example.invalid%2Fbootstrap' in x for x in tokens))
 
 
 class BootstrapTests(unittest.TestCase):
@@ -608,6 +609,57 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 control.acknowledge(op, w, types.SimpleNamespace(poll=lambda: 0, pid=999999),
                     quiet=lambda: False, slot_mode=True, vm_name='other-worker')
+
+    def test_detect_shutdown_reason_and_acknowledge_validation(self):
+        self.assertEqual(
+            control.detect_shutdown_reason(types.SimpleNamespace(poll=lambda: -15), lambda p: 'TRUE\n'),
+            'spot_preempted',
+        )
+        self.assertEqual(
+            control.detect_shutdown_reason(types.SimpleNamespace(poll=lambda: -15), lambda p: 'FALSE', stop_requested=True),
+            'controller_stop',
+        )
+        self.assertEqual(
+            control.detect_shutdown_reason(types.SimpleNamespace(poll=lambda: 0), lambda p: 'FALSE'),
+            'normal_completion',
+        )
+        def boom(_path):
+            raise OSError('metadata unreachable')
+        self.assertEqual(
+            control.detect_shutdown_reason(types.SimpleNamespace(poll=lambda: 2), boom),
+            'unexpected_exit',
+        )
+        ack = control.acknowledge(operation('drain'), worker_identity(),
+            types.SimpleNamespace(poll=lambda: -15), quiet=lambda: True, shutdown_reason='spot_preempted')
+        self.assertEqual(ack['shutdownReason'], 'spot_preempted')
+        with self.assertRaises(ValueError):
+            control.acknowledge(operation('drain'), worker_identity(),
+                types.SimpleNamespace(poll=lambda: 0), quiet=lambda: True, shutdown_reason='invalid_reason')
+
+    def test_shutdown_worker_is_preempted_handles_true_false_and_error(self):
+        shutdown = load('shutdown_worker', 'startup/shutdown-worker.py')
+        class FakeResp:
+            def __init__(self, data):
+                self._data = data
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, _n):
+                return self._data
+        class FakeOpener:
+            def __init__(self, data=None, exc=None):
+                self._data, self._exc = data, exc
+            def open(self, req, timeout=2):
+                if self._exc:
+                    raise self._exc
+                return FakeResp(self._data)
+        with patch.object(shutdown.urllib.request, 'build_opener', return_value=FakeOpener(b'TRUE\n')):
+            self.assertTrue(shutdown.is_preempted())
+        with patch.object(shutdown.urllib.request, 'build_opener', return_value=FakeOpener(b'FALSE\n')):
+            self.assertFalse(shutdown.is_preempted())
+        with patch.object(shutdown.urllib.request, 'build_opener', return_value=FakeOpener(exc=OSError('down'))):
+            self.assertFalse(shutdown.is_preempted())
 
 
 if __name__ == '__main__':

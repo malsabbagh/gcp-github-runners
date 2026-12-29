@@ -41,7 +41,7 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
         throw new BootstrapDenied('BOOTSTRAP_INVALID');
       const store = createAllocationBootstrapStore({ firestore, project: cfg.PROJECT_ID,
-        zone: cfg.DEFAULT_ZONE, repositoryOwner, repositoryName,
+        zone: cfg.DEFAULT_ZONE, zones: cfg.RUNNER_ZONES, repositoryOwner, repositoryName,
         workerServiceAccountEmail: cfg.WORKER_SERVICE_ACCOUNT,
         workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
         registeredLabels, routingLabel });

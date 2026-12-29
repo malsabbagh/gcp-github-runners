@@ -1,5 +1,6 @@
 "use strict";
 // Independently authored profile adaptation. No source private fallbacks.
+const ZONE_RE = /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/;
 function required(env, name, pattern) {
   const value = env[name];
   if (typeof value !== "string" || !pattern.test(value)) throw new Error(`Invalid ${name}`);
@@ -17,8 +18,24 @@ const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct", "cloud_build_legacy"]);
 
+function parseRunnerZones(env, defaultZone) {
+  if (env.RUNNER_ZONES_JSON === undefined) return Object.freeze([defaultZone]);
+  let parsed;
+  try { parsed = JSON.parse(env.RUNNER_ZONES_JSON); } catch (_) { throw new Error("Invalid RUNNER_ZONES_JSON"); }
+  if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 8) throw new Error("Invalid RUNNER_ZONES_JSON");
+  const region = defaultZone.slice(0, defaultZone.lastIndexOf("-"));
+  const seen = new Set();
+  for (const item of parsed) {
+    if (typeof item !== "string" || !ZONE_RE.test(item) || seen.has(item)) throw new Error("Invalid RUNNER_ZONES_JSON");
+    if (item.slice(0, item.lastIndexOf("-")) !== region) throw new Error("Invalid RUNNER_ZONES_JSON");
+    seen.add(item);
+  }
+  return Object.freeze(parsed);
+}
+
 function readInfrastructureConfiguration(env = process.env) {
   const project = required(env, "GOOGLE_CLOUD_PROJECT", /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+  const defaultZone = required(env, "DEFAULT_ZONE", ZONE_RE);
   const provisioningTransport = env.PROVISIONING_TRANSPORT === undefined ? "cloud_build_legacy" : env.PROVISIONING_TRANSPORT;
   if (typeof provisioningTransport !== "string" || !PROVISIONING_TRANSPORTS.has(provisioningTransport)) {
     throw new Error("Invalid PROVISIONING_TRANSPORT");
@@ -38,7 +55,8 @@ function readInfrastructureConfiguration(env = process.env) {
       bounded(env, "PILOT_WORKER_MAX_RUNTIME_SECONDS", null, 1800, 30),
     BOOTSTRAP_TTL_MS: bounded(env, "BOOTSTRAP_TTL_MS", 600000, 900000),
     RECONCILIATION_BATCH_SIZE: bounded(env, "RECONCILIATION_BATCH_SIZE", 20, 100),
-    DEFAULT_ZONE: required(env, "DEFAULT_ZONE", /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/),
+    DEFAULT_ZONE: defaultZone,
+    RUNNER_ZONES: parseRunnerZones(env, defaultZone),
     INSTANCE_TEMPLATE_NAME: required(env, "INSTANCE_TEMPLATE_NAME", /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/),
     MAX_RUNNER_VMS: Number(required(env, "MAX_RUNNER_VMS", /^[1-9][0-9]{0,3}$/)),
     RUNNERS_PER_VM: bounded(env, "RUNNERS_PER_VM", 1, 16, 1),
@@ -66,5 +84,5 @@ function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readIn
   if (!INFRASTRUCTURE_CONFIG.WEBHOOK_SECRET_VERSION.startsWith(`projects/${INFRASTRUCTURE_CONFIG.PROJECT_ID}/`)) throw new Error("Secret project mismatch");
   if (!INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT.endsWith(`@${INFRASTRUCTURE_CONFIG.PROJECT_ID}.iam.gserviceaccount.com`)) throw new Error("Worker project mismatch");
 }
-module.exports = { readInfrastructureConfiguration, validateConfiguration };
+module.exports = { parseRunnerZones, readInfrastructureConfiguration, validateConfiguration };
 Object.defineProperty(module.exports, "INFRASTRUCTURE_CONFIG", {get: () => readInfrastructureConfiguration()});
