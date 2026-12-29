@@ -36,7 +36,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/allocation-recovery.js",
-      "sha256": "0563a4ec81bf2bb5d8330b1dce6819f2f6d47f980e15690722c0b7fbf63e4b78"
+      "sha256": "054b01bb90be7c4bd975486a6e86ab014c2317899f2c70c038f1623d724f6ea5"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap-http.js",
@@ -60,7 +60,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/direct-provisioner.js",
-      "sha256": "e2ee879dac5e36756e1a4af764a8949e89a3a8f0ab57baef19cd3af7ed87e2dd"
+      "sha256": "7fa662f731e2d2809f66df411ff6dba3e0063441f1d4f8aed5893ee2903e5441"
     },
     {
       "path": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
@@ -92,7 +92,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
-      "sha256": "1e5d1a6430bee9898c88c700fca86c94068454070a06d611cb547fe43b4a537a"
+      "sha256": "833559fe07394680ec8bcee9c6729a2793da9e5ad23a7e3c3a6934953b94b7ef"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",

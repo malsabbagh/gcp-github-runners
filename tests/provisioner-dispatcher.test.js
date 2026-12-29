@@ -132,9 +132,23 @@ test('dispatcher cloud_build_legacy mode preserves chunked SHA-256 build submiss
   assert.ok(submitted.build.steps[0].env.includes('PILOT_WORKER_MAX_RUNTIME_SECONDS=300'));
 });
 
-test('dispatcher supports string access token and fails cleanly without fetch', async () => {
+test('dispatcher supports string access token, distinct payload task names, and fails cleanly without fetch', async () => {
   const noFetch = createProvisionerDispatcher({ ...BASE, transport: 'cloud_run_direct', fetchImpl: null });
   await assert.rejects(() => noFetch.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT), /HTTP fetch unavailable/);
+  const seen = [];
+  const taskDispatcher = createProvisionerDispatcher({
+    ...BASE,
+    transport: 'cloud_run_direct',
+    cloudTasksQueuePath: 'projects/example-project/locations/us-central1/queues/runner-provisioning',
+    authClient: { getAccessToken: async () => 'string-token' },
+    fetchImpl: async (_url, init) => {
+      seen.push(JSON.parse(init.body).task.name);
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await taskDispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT, { bootstrapExpiresAtMs: 1111, runnersPerVm: 1 });
+  await taskDispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT, { bootstrapExpiresAtMs: 2222, runnersPerVm: 1 });
+  assert.notEqual(seen[0], seen[1]);
   const dispatcher = createProvisionerDispatcher({
     ...BASE,
     transport: 'cloud_run_direct',

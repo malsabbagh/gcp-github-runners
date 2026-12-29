@@ -536,7 +536,20 @@ test('allocation recovery handles direct: buildId conservatively', async () => {
   // Without provisionerTerminalFailure, direct: remains charged.
   const preserved = mkRecovery({});
   assert.equal((await preserved.rec.recoverAbsentAllocation(KEY)).status, 'preserved');
-  // With explicit provisionerTerminalFailure + creationStarted=false + absent GET, releases cleanly.
-  const released = mkRecovery({ provisionerTerminalFailure: true });
+  // With creationStarted=true even if provisionerTerminalFailure is set, remains charged.
+  const startedPreserved = mkRecovery({
+    creationStarted: true,
+    provisionerTerminalFailure: true,
+    provisionerTransport: 'cloud_run_direct',
+  });
+  assert.equal((await startedPreserved.rec.recoverAbsentAllocation(KEY)).status, 'preserved');
+  // With wrong/missing provisionerTransport, remains charged.
+  const wrongTransport = mkRecovery({
+    provisionerTerminalFailure: true,
+    provisionerTransport: 'cloud_build_legacy',
+  });
+  assert.equal((await wrongTransport.rec.recoverAbsentAllocation(KEY)).status, 'preserved');
+  // With explicit provisionerTerminalFailure + cloud_run_direct + creationStarted=false + absent GET, releases cleanly.
+  const released = mkRecovery({ provisionerTerminalFailure: true, provisionerTransport: 'cloud_run_direct' });
   assert.equal((await released.rec.recoverAbsentAllocation(KEY)).status, 'released');
 });

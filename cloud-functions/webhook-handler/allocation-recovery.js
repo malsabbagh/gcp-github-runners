@@ -241,7 +241,9 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         if (state.entry.creationStarted !== false) return result('preserved', 'compute-creation-outcome-unknown');
         if (typeof state.entry.buildId !== 'string' || !state.entry.buildId) return result('preserved', 'submission-ownership-unknown');
         if (state.entry.buildId.startsWith('direct:')) {
-          if (state.entry.provisionerTerminalFailure !== true)
+          if (state.entry.creationStarted !== false ||
+              state.entry.provisionerTerminalFailure !== true ||
+              state.entry.provisionerTransport !== 'cloud_run_direct')
             return result('preserved', 'accepted-or-unknown-build-charged');
         } else {
           let response;

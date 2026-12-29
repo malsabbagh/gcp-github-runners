@@ -195,7 +195,11 @@ function createDirectProvisioner({
         const entries = parsePool(await tx.get(poolRef));
         const current = entries[allocationKey];
         if (!current || current.token !== token || current.creationStarted !== false) return;
-        entries[allocationKey] = { ...current, provisionerTerminalFailure: true };
+        entries[allocationKey] = {
+          ...current,
+          provisionerTerminalFailure: true,
+          provisionerTransport: 'cloud_run_direct',
+        };
         tx.set(poolRef, { entries: JSON.stringify(entries) });
       });
     } catch (_) { /* Conservative fallback keeps entry preserved. */ }

@@ -169,7 +169,7 @@ function createProvisionerDispatcher({
     const bodyText = JSON.stringify(payload);
     if (cloudTasksQueuePath) {
       const attemptTag = crypto.createHash('sha256')
-        .update(`${allocation.key}:${token}:${attempt}`, 'utf8')
+        .update(`${allocation.key}:${token}:${attempt}:${payload.zone}:${payload.runnersPerVm}:${payload.bootstrapExpiresAtMs ?? ''}`, 'utf8')
         .digest('hex')
         .slice(0, 12);
       const taskShortId = `prov-${allocation.key.slice(0, 24)}-${attemptTag}`;
