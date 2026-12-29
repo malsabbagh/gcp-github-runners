@@ -98,7 +98,8 @@ def read_secret_reference(prompt: str, default_value: str | None = None, *, inpu
 
 def reject_deploy_flag(argv: list[str]) -> None:
     for token in argv:
-        if token.lower() in ('--deploy', '-deploy') or token.lower().startswith('--deploy='):
+        low = token.lower()
+        if low in ('--deploy', '-deploy') or low.startswith(('--deploy=', '--deploy:', '-deploy=', '-deploy:')):
             raise ValueError(DEPLOY_REJECT_MESSAGE)
 
 
@@ -108,6 +109,8 @@ def _resolve_root(root: Path | None) -> Path:
 
 def _resolve_cli(name: str) -> str:
     resolved = shutil.which(name)
+    if resolved is None and name == 'python3':
+        resolved = shutil.which('python')
     if resolved is None:
         raise ValueError(f'Missing prerequisite: {name}')
     return resolved
@@ -189,13 +192,19 @@ def run_sync_terraform_config(argv: list[str], *, root: Path | None = None) -> i
     parser.add_argument('--powershell', action='store_true')
     args = parser.parse_args(argv)
     repo_root = _resolve_root(root)
-    result = subprocess.run(
-        [_resolve_cli('terraform'), f'-chdir={repo_root / "terraform"}', 'output', '-json', 'infrastructure_config'],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    cfg = json.loads(result.stdout)
+    try:
+        result = subprocess.run(
+            [_resolve_cli('terraform'), f'-chdir={repo_root / "terraform"}', 'output', '-json', 'infrastructure_config'],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError:
+        raise ValueError('Terraform output command failed.') from None
+    try:
+        cfg = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise ValueError('Terraform infrastructure_config output is not valid JSON.') from None
     env = cfg.get('runtime_environment')
     if not isinstance(env, dict) or not env:
         raise ValueError('Terraform infrastructure_config.runtime_environment is required; use the current Terraform module.')
@@ -294,18 +303,22 @@ def run_prepare_destroy_plan(argv: list[str], *, root: Path | None = None) -> in
         raise ValueError('This command only prepares a destroy plan and accepts no arguments.')
     terraform_bin = _resolve_cli('terraform')
     repo_root = _resolve_root(root)
-    if os.name == 'posix':
-        os.umask(0o077)
-    subprocess.run(
-        [terraform_bin, f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
-        check=True,
-    )
+    previous_umask = os.umask(0o077) if os.name == 'posix' else None
+    try:
+        subprocess.run(
+            [terraform_bin, f'-chdir={repo_root / "terraform"}', 'plan', '-destroy', '-out=destroy.tfplan'],
+            check=True,
+        )
+    finally:
+        if previous_umask is not None:
+            os.umask(previous_umask)
     print('Prepared ignored terraform/destroy.tfplan. Review ownership, active workers and retained data before separately approving/applying it.')
     return 0
 
 
 def run_management(argv: list[str], *, root: Path | None = None) -> int:
     """Delegate management requests to scripts/management.py."""
+    reject_deploy_flag(argv)
     script = _resolve_root(root) / 'scripts' / 'management.py'
     result = subprocess.run([sys.executable, str(script), *argv])
     return result.returncode
