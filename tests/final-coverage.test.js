@@ -349,22 +349,30 @@ test('ZIP writer rejects directory traversal in supplied directory metadata befo
 });
 
 test('controller entry registers HTTP once and lazily reuses the production composition', async () => {
-  const registrations = []; const calls = []; let deployments = 0;
+  const registrations = []; const calls = []; const provCalls = []; let deployments = 0; let provisioners = 0;
   const entry = injectedModule('controller-entry.js', {
     '@google-cloud/functions-framework': { http: (...args) => registrations.push(args) },
     './cloud-functions/webhook-handler/deployment-runtime': { createProductionDeployment() {
       deployments++; return { handle: async (...args) => { calls.push(args); return 'handled'; } };
     } },
+    './cloud-functions/webhook-handler/direct-provisioner': { createProductionProvisioner() {
+      provisioners++; return { handle: async (...args) => { provCalls.push(args); return 'provisioned'; } };
+    } },
     './cloud-functions/webhook-handler/controller-runtime': { createControllerRuntime: options => ({ options }) },
   });
-  assert.deepEqual(registrations, [['controllerHttp', entry.controllerHttp]]);
+  assert.deepEqual(registrations, [['controllerHttp', entry.controllerHttp], ['provisionerHttp', entry.provisionerHttp]]);
   const request = {}, response = {};
   assert.equal(await entry.controllerHttp(request, response), 'handled');
   assert.equal(await entry.controllerHttp(request, response), 'handled');
   assert.equal(deployments, 1); assert.deepEqual(calls, [[request, response], [request, response]]);
+  assert.equal(await entry.provisionerHttp(request, response), 'provisioned');
+  assert.equal(await entry.provisionerHttp(request, response), 'provisioned');
+  assert.equal(provisioners, 1); assert.deepEqual(provCalls, [[request, response], [request, response]]);
   assert.deepEqual(entry.createControllerDeployment({ mode: 'fixture' }), { options: { mode: 'fixture' } });
   assert.equal(entry.createControllerDeployment({}, { runtimeFactory: () => 'injected' }), 'injected');
   assert.throws(() => entry.createControllerDeployment({}, { runtimeFactory: {} }), /CONTROLLER_ENTRY_UNWIRED/);
+  assert.equal(entry.createProvisionerDeployment({}, { provisionerFactory: () => 'injected-prov' }), 'injected-prov');
+  assert.throws(() => entry.createProvisionerDeployment({}, { provisionerFactory: {} }), /PROVISIONER_ENTRY_UNWIRED/);
 });
 
 test('webhook entry passes its shared validated runtime clients to controller profiles', () => {

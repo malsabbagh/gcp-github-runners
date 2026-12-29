@@ -215,7 +215,7 @@ class SetupTests(unittest.TestCase):
 
     def test_sync_accepts_actual_terraform_runtime_key_contract(self):
         source = (ROOT / "terraform/main.tf").read_text()
-        block = source[source.index("runtime_environment = merge({"):source.index('\nresource "google_project_service"')]
+        block = source[source.index("runtime_environment = merge({"):source.index("\n  provisioner_environment = merge({")]
         keys = re.findall(r"^\s+([A-Z][A-Z0-9_]*)\s*=", block, re.M)
         self.assertIn("GITHUB_APP_INSTALLATION_ID", keys)
         self.assertIn("WEBHOOK_ENABLED", keys)

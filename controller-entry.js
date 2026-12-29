@@ -6,10 +6,23 @@ function createControllerDeployment(options, {runtimeFactory} = {}) {
   if (typeof factory!=='function') throw Error('CONTROLLER_ENTRY_UNWIRED');
   return factory(options);
 }
+const loadProvisioner=()=>require('./cloud-functions/webhook-handler/direct-provisioner').createProductionProvisioner;
+function createProvisionerDeployment(options, {provisionerFactory} = {}) {
+  const factory=provisionerFactory || loadProvisioner();
+  if (typeof factory!=='function') throw Error('PROVISIONER_ENTRY_UNWIRED');
+  return factory(options);
+}
 let deployment;
 async function controllerHttp(req,res) {
   if (!deployment) deployment=require('./cloud-functions/webhook-handler/deployment-runtime').createProductionDeployment();
   return deployment.handle(req,res);
 }
-require('@google-cloud/functions-framework').http('controllerHttp',controllerHttp);
-module.exports={createControllerDeployment,controllerHttp};
+let provisioner;
+async function provisionerHttp(req,res) {
+  if (!provisioner) provisioner=loadProvisioner()();
+  return provisioner.handle(req,res);
+}
+const functionsFramework=require('@google-cloud/functions-framework');
+functionsFramework.http('controllerHttp',controllerHttp);
+functionsFramework.http('provisionerHttp',provisionerHttp);
+module.exports={createControllerDeployment,controllerHttp,createProvisionerDeployment,provisionerHttp};

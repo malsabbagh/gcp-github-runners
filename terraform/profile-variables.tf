@@ -222,3 +222,13 @@ variable "pilot_worker_max_runtime_seconds" {
     error_message = "Pilot worker runtime must be a whole number of seconds from 30 to 1800, or null to preserve the normal worker profile."
   }
 }
+
+variable "provisioning_transport" {
+  type        = string
+  default     = "cloud_run_direct"
+  description = "Async VM provisioning transport: cloud_run_direct (private Cloud Run v2 + Cloud Tasks/OIDC) or cloud_build_legacy (Cloud Build fallback)."
+  validation {
+    condition     = contains(["cloud_run_direct", "cloud_build_legacy"], var.provisioning_transport)
+    error_message = "provisioning_transport must be cloud_run_direct or cloud_build_legacy."
+  }
+}

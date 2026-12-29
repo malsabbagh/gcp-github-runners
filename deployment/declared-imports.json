@@ -205,6 +205,26 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/direct-provisioner.js",
+    "specifier": "node:crypto",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/direct-provisioner.js",
+    "specifier": "@google-cloud/firestore",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/direct-provisioner.js",
+    "specifier": "@google-cloud/compute",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/direct-provisioner.js",
+    "specifier": "./deployment-runtime",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
     "specifier": "./allocation-bootstrap-store",
     "kind": "static"
@@ -247,6 +267,26 @@
   {
     "from": "cloud-functions/webhook-handler/management-http.js",
     "specifier": "node:util",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
+    "specifier": "node:crypto",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
+    "specifier": "node:fs",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
+    "specifier": "./provisioning-state",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
+    "specifier": "google-auth-library",
     "kind": "static"
   },
   {
@@ -296,12 +336,12 @@
   },
   {
     "from": "cloud-functions/webhook-handler/webhook-runtime.js",
-    "specifier": "node:fs",
+    "specifier": "./provisioning-state",
     "kind": "static"
   },
   {
     "from": "cloud-functions/webhook-handler/webhook-runtime.js",
-    "specifier": "./provisioning-state",
+    "specifier": "./provisioner-dispatcher",
     "kind": "static"
   },
   {
@@ -347,6 +387,11 @@
   {
     "from": "controller-entry.js",
     "specifier": "./cloud-functions/webhook-handler/controller-runtime",
+    "kind": "static"
+  },
+  {
+    "from": "controller-entry.js",
+    "specifier": "./cloud-functions/webhook-handler/direct-provisioner",
     "kind": "static"
   },
   {

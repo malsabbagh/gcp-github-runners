@@ -229,12 +229,14 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
         brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: false };
       tx.set(pool, { entries: JSON.stringify(entries) });
       tx.set(jobRef(allocation.key), { ...demand, state: "pending" });
-      return "reserved";
+      return { status: "reserved", bootstrapExpiresAtMs: now + bootstrapTTLms, zone, runnersPerVm };
     });
-    if (result !== "reserved") return result;
+    const outcome = typeof result === "string" ? result : result.status;
+    if (outcome !== "reserved") return outcome;
     let operation;
     try {
-      operation = await createBuild(event, allocation, token);
+      operation = await createBuild(event, allocation, token,
+        { bootstrapExpiresAtMs: result.bootstrapExpiresAtMs, zone: result.zone, runnersPerVm: result.runnersPerVm });
     } catch (error) {
       // Only INVALID_ARGUMENT, PERMISSION_DENIED, RESOURCE_EXHAUSTED,
       // FAILED_PRECONDITION and UNAUTHENTICATED are definitive rejections here.

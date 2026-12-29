@@ -112,3 +112,5 @@ resource "google_cloud_run_v2_service_iam_member" "scheduler_invocation" {
 }
 
 output "source_bucket_name" { value = google_storage_bucket.source.name }
+output "source_object_name" { value = google_storage_bucket_object.controller.name }
+output "function_images_repository_id" { value = google_artifact_registry_repository.function_images.id }

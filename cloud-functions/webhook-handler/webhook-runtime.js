@@ -3,8 +3,8 @@ const { SecretManagerServiceClient } = require("@google-cloud/secret-manager");
 const { Firestore } = require("@google-cloud/firestore");
 const { InstancesClient } = require("@google-cloud/compute");
 const crypto = require("node:crypto");
-const fs = require("node:fs");
 const { coordinator, identity, BuildNotSubmitted } = require("./provisioning-state");
+const { createProvisionerDispatcher } = require("./provisioner-dispatcher");
 const { validRoutingLabels } = require("./runner-labels");
 const { createActualJobAssociation } = require("./actual-job-association");
 const { createAllocationRecovery } = require("./allocation-recovery");
@@ -135,57 +135,38 @@ function verifySignature(payload, signature, secret) {
 }
 
 // Management-only asynchronous provisioning; worker bootstrap is allocation-bound.
-async function createVMInstance(owner, repo, branch = null, allocation = null, token = null, event = null) {
-  if (!event || !allocation || !token) throw new Error("Durable reservation required");
-  try {
-    if (!await authorizeDemand(event)) {
-      const error = Error('Private repository admission denied'); error.code = 'REPOSITORY_DENIED'; throw error;
-    }
-  } catch (error) { throw new BuildNotSubmitted(error); }
-  const script = fs.readFileSync(`${__dirname}/provision-runner.py`, "utf8");
-  const MAX_CLOUDBUILD_ARG_CHARS = 7500;
-  const scriptB64 = Buffer.from(script, "utf8").toString("base64");
-  const scriptSha256 = crypto.createHash("sha256").update(script, "utf8").digest("hex");
-  const scriptChunks = [];
-  for (let i = 0; i < scriptB64.length; i += MAX_CLOUDBUILD_ARG_CHARS) {
-    scriptChunks.push(scriptB64.slice(i, i + MAX_CLOUDBUILD_ARG_CHARS));
-  }
-  const build = {
-    serviceAccount: `projects/${PROJECT_ID}/serviceAccounts/${environment.CLOUDBUILD_SERVICE_ACCOUNT}`,
-    tags: [`runner-allocation-${allocation.key}`, `runner-reservation-${token}`],
-    steps: [{
-      name: INFRASTRUCTURE_CONFIG.BUILDER_IMAGE,
-      entrypoint: "python3",
-      env: [
-        `ACTION=queued`, `REPO_OWNER=${owner}`, `REPO_NAME=${repo}`,
-        `ALLOWED_OWNER=${environment.GITHUB_REPO_OWNER}`, `ALLOWED_REPO=${environment.GITHUB_REPO_NAME}`,
-        `RUN_ID=${event.run_id}`, `JOB_ID=${event.job_id}`, `RUN_ATTEMPT=${event.run_attempt || "1"}`,
-        `JOB_LABELS=${JSON.stringify(event.labels)}`, `REQUIRED_LABELS=${JSON.stringify(requiredLabels())}`,
-        `REGISTERED_LABELS=${JSON.stringify(registeredLabels())}`, `RUNNER_ROUTING_LABEL=${environment.RUNNER_ROUTING_LABEL}`,
-        `PROJECT_ID=${PROJECT_ID}`, `ZONE=${DEFAULT_ZONE}`, `INSTANCE_TEMPLATE=${INSTANCE_TEMPLATE_NAME}`,
-        `FIRESTORE_DATABASE_ID=${INFRASTRUCTURE_CONFIG.FIRESTORE_DATABASE_ID}`,
-        `MAX_RUNNER_VMS=${MAX_RUNNER_VMS}`, `RESERVATION_TOKEN=${token}`, "BUILD_ID=$BUILD_ID",
-        ...(RUNNERS_PER_VM > 1 ? [`RUNNERS_PER_VM=${RUNNERS_PER_VM}`] : []),
-        `WORKER_SERVICE_ACCOUNT=${INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT}`,
-        `WORKER_SERVICE_ACCOUNT_UNIQUE_ID=${INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID}`,
-        `ALLOCATION_BROKER_URL=${INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL}`,
-        ...(INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined ? [] :
-          [`PILOT_WORKER_MAX_RUNTIME_SECONDS=${INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS}`]),
-        `BOOTSTRAP_TTL_MS=${INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS}`,
-        `RECONCILIATION_BATCH_SIZE=${INFRASTRUCTURE_CONFIG.RECONCILIATION_BATCH_SIZE}`,
-      ],
-      args: [
-        "-c",
-        "import base64,hashlib,sys; raw=base64.b64decode(''.join(sys.argv[2:])); assert hashlib.sha256(raw).hexdigest()==sys.argv[1]; sys.argv=['provision-runner.py']; exec(compile(raw.decode('utf-8'),'provision-runner.py','exec'),{'__name__':'__main__'})",
-        scriptSha256,
-        ...scriptChunks,
-      ],
-    }],
-    timeout: { seconds: INFRASTRUCTURE_CONFIG.VM_CREATION_TIMEOUT_SECONDS },
-    options: { logging: "CLOUD_LOGGING_ONLY" },
-  };
-  const [operation] = await cloudBuild.createBuild({ projectId: PROJECT_ID, build });
-  return operation;
+const dispatcher = createProvisionerDispatcher({
+  transport: INFRASTRUCTURE_CONFIG.PROVISIONING_TRANSPORT || "cloud_build_legacy",
+  project: PROJECT_ID,
+  zone: DEFAULT_ZONE,
+  instanceTemplate: INSTANCE_TEMPLATE_NAME,
+  firestoreDatabaseId: INFRASTRUCTURE_CONFIG.FIRESTORE_DATABASE_ID,
+  maxRunnerVms: MAX_RUNNER_VMS,
+  runnersPerVm: RUNNERS_PER_VM,
+  builderImage: INFRASTRUCTURE_CONFIG.BUILDER_IMAGE,
+  cloudBuildServiceAccount: environment.CLOUDBUILD_SERVICE_ACCOUNT,
+  workerServiceAccount: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
+  workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
+  brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
+  pilotWorkerMaxRuntimeSeconds: INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS,
+  bootstrapTTLms: INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS,
+  reconciliationBatchSize: INFRASTRUCTURE_CONFIG.RECONCILIATION_BATCH_SIZE,
+  vmCreationTimeoutSeconds: INFRASTRUCTURE_CONFIG.VM_CREATION_TIMEOUT_SECONDS,
+  allowedOwner: environment.GITHUB_REPO_OWNER,
+  allowedRepo: environment.GITHUB_REPO_NAME,
+  registeredLabels: () => registeredLabels(),
+  requiredLabels: () => requiredLabels(),
+  routingLabel: environment.RUNNER_ROUTING_LABEL,
+  provisionerUrl: INFRASTRUCTURE_CONFIG.PROVISIONER_URL,
+  cloudTasksQueuePath: INFRASTRUCTURE_CONFIG.CLOUD_TASKS_QUEUE_PATH,
+  controllerServiceAccount: INFRASTRUCTURE_CONFIG.CONTROLLER_SERVICE_ACCOUNT,
+  cloudBuild,
+  authClient: clients.authClient,
+  fetchImpl: clients.fetchImpl,
+  authorizeDemand,
+});
+async function createVMInstance(owner, repo, branch = null, allocation = null, token = null, event = null, reservation = undefined) {
+  return dispatcher.dispatch(owner, repo, branch, allocation, token, event, reservation);
 }
 
 function registeredLabels() {
@@ -251,7 +232,7 @@ const coreProvisioning = coordinator({ firestore, cloudBuild, compute: computeCl
   brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
   bootstrapTTLms: INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS,
   recoveryBatchSize: INFRASTRUCTURE_CONFIG.RECONCILIATION_BATCH_SIZE,
-  createBuild: (event, allocation, token) => createVMInstance(event.repo_owner, event.repo_name, event.head_branch, allocation, token, event),
+  createBuild: (event, allocation, token, reservation) => createVMInstance(event.repo_owner, event.repo_name, event.head_branch, allocation, token, event, reservation),
 });
 
 const provisioning = Object.freeze({...coreProvisioning,

@@ -36,7 +36,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/allocation-recovery.js",
-      "sha256": "90389169cdffacfe69e93c81e44757702b67114c571f98810c622325b3c7b36a"
+      "sha256": "054b01bb90be7c4bd975486a6e86ab014c2317899f2c70c038f1623d724f6ea5"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap-http.js",
@@ -59,12 +59,16 @@
       "sha256": "21f8dacadfb456ff2489e3ac7a484e5ab4944582039b961415fd268d8aa2c99d"
     },
     {
+      "path": "cloud-functions/webhook-handler/direct-provisioner.js",
+      "sha256": "7fa662f731e2d2809f66df411ff6dba3e0063441f1d4f8aed5893ee2903e5441"
+    },
+    {
       "path": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
       "sha256": "daa9f7a383857c971654758bfb1f115b4385955d652501551cfdb919eb4c8cec"
     },
     {
       "path": "cloud-functions/webhook-handler/infrastructure-config.js",
-      "sha256": "1fb7b5c5d2d22cf3fb9b57daab044f08c958b8d6d7afa78899712cd4add98b0b"
+      "sha256": "9f5096a499741569d6e0cb22cd29c1957854049bd50085dac2d16fd30020711c"
     },
     {
       "path": "cloud-functions/webhook-handler/invocation-auth.js",
@@ -87,8 +91,12 @@
       "sha256": "cfed68aea885d3d52609402f4e3c60449060a1784093ae707c1892cbbff70d4f"
     },
     {
+      "path": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
+      "sha256": "833559fe07394680ec8bcee9c6729a2793da9e5ad23a7e3c3a6934953b94b7ef"
+    },
+    {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",
-      "sha256": "d7706b797c48a6baaea8e9baaf31fafa0672a0841f2273d1b3c253fbf3f2b490"
+      "sha256": "d5d525bc2da55dd877314c70e7af52e1af2d1214ca53a589b60b1628b318074d"
     },
     {
       "path": "cloud-functions/webhook-handler/runner-labels.js",
@@ -104,7 +112,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/webhook-runtime.js",
-      "sha256": "fa2aa835ec209bc277331d862c617ccea06e29d64ba07996829c08d387b97e1c"
+      "sha256": "d1f0e896ca66e359882a63cae5b0653eeac2d2f071909e49190787f0e98eb3e8"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control.js",
@@ -112,7 +120,7 @@
     },
     {
       "path": "controller-entry.js",
-      "sha256": "15fbc790d16a1eb169f3847078a631d691001dddfc4fae828c4fda00a6cdf48e"
+      "sha256": "c680e4de2837625965515cb438feff10db62f48377a6ae2fbb6603914c43cf20"
     },
     {
       "path": "LICENSE",

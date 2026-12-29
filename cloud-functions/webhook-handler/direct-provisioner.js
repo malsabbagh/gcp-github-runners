@@ -1,0 +1,424 @@
+'use strict';
+const crypto = require('node:crypto');
+
+// Fixed UUID namespace for deterministic GCE insert requestIds (RFC 4122 UUIDv5).
+const REQUEST_ID_NAMESPACE = Buffer.from('6ba7b8109dad11d180b400c04fd430c8', 'hex');
+const SUBNETWORK_RE = /^(?:https:\/\/www\.googleapis\.com\/compute\/v1\/)?(projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/regions\/[a-z]+(?:-[a-z]+)+[0-9]+\/subnetworks\/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$/;
+const FORBIDDEN_METADATA_KEYS = new Set([
+  'github-token', 'github-pat', 'github-secret', 'github-token-secret',
+  'github-token-secret-name', 'docker-runner-image',
+]);
+const CREDENTIAL_KEY_RE = /(?:github.*(?:token|pat|secret)|credential)/i;
+const PROJECT_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+const ZONE_RE = /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/;
+const NAME_RE = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const KEY_RE = /^[a-f0-9]{64}$/;
+const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const POSITIVE_INT_RE = /^[1-9][0-9]{0,19}$/;
+
+function deterministicRequestId(allocationKey, token, attempt = '1') {
+  if (!KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') || !POSITIVE_INT_RE.test(String(attempt))) {
+    throw new Error('PROVISIONER_REQUEST_ID_INVALID');
+  }
+  const hash = crypto.createHash('sha1')
+    .update(REQUEST_ID_NAMESPACE)
+    .update(`${allocationKey}:${token}:${attempt}`, 'utf8')
+    .digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50; // version 5
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function createProvisionerAuthenticator({
+  verifyToken,
+  audience,
+  controllerSubject,
+  expectedQueueName,
+  clock = Date.now,
+  maximumLifetimeSeconds = 3600,
+} = {}) {
+  let valid = false;
+  try {
+    const url = new URL(audience);
+    valid = url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+      typeof controllerSubject === 'string' && /^[1-9][0-9]{5,30}$/.test(controllerSubject) &&
+      Number.isSafeInteger(maximumLifetimeSeconds) && maximumLifetimeSeconds >= 1 && maximumLifetimeSeconds <= 3600;
+  } catch (_) { /* stay closed */ }
+  return async function authenticate(req) {
+    if (!valid || typeof verifyToken !== 'function') return null;
+    try {
+      if (expectedQueueName && req.get('x-cloudtasks-queuename') !== expectedQueueName) return null;
+      const authorization = req.get('authorization');
+      if (typeof authorization !== 'string' || authorization.length > 16391 ||
+          !/^Bearer [A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}$/.test(authorization)) {
+        return null;
+      }
+      const claims = await verifyToken(authorization.slice(7), { audience });
+      const nowMs = clock();
+      const now = Math.floor(nowMs / 1000);
+      if (!Number.isSafeInteger(nowMs) || nowMs < 0 || !claims || typeof claims !== 'object' || Array.isArray(claims) ||
+          !['accounts.google.com', 'https://accounts.google.com'].includes(claims.iss) ||
+          claims.aud !== audience || claims.sub !== controllerSubject ||
+          !Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+          claims.iat < 0 || claims.iat > now || claims.exp <= now || claims.exp <= claims.iat ||
+          (Object.hasOwn(claims, 'nbf') && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now)) ||
+          claims.exp - claims.iat > maximumLifetimeSeconds) {
+        return null;
+      }
+      return Object.freeze({ verified: true, subject: claims.sub, audience });
+    } catch (_) {
+      return null;
+    }
+  };
+}
+
+function parsePool(doc) {
+  if (!doc.exists) return {};
+  const entries = JSON.parse(doc.data().entries);
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    throw new Error('PROVISIONER_POOL_INVALID');
+  }
+  return entries;
+}
+
+function validatePilotProfile(resource, limit) {
+  if (limit === undefined || limit === null) return;
+  const scheduling = resource?.scheduling || {};
+  const duration = scheduling.maxRunDuration || {};
+  const disks = resource?.disks || [];
+  if (scheduling.provisioningModel !== 'SPOT' || scheduling.instanceTerminationAction !== 'DELETE' ||
+      typeof duration !== 'object' || String(duration.seconds) !== String(limit) ||
+      Number(duration.nanos || 0) !== 0 || disks.length !== 1 ||
+      disks[0].boot !== true || disks[0].autoDelete !== true) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+}
+
+function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotWorkerMaxRuntimeSeconds }) {
+  const properties = template?.properties;
+  if (!properties || typeof properties !== 'object') throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  validatePilotProfile(properties, pilotWorkerMaxRuntimeSeconds);
+  const accounts = properties.serviceAccounts || [];
+  if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0]?.email !== workerServiceAccount ||
+      (Array.isArray(accounts[0]?.scopes) && accounts[0].scopes.length > 0)) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  const networks = properties.networkInterfaces || [];
+  if (!Array.isArray(networks) || networks.length !== 1 ||
+      (Array.isArray(networks[0]?.accessConfigs) && networks[0].accessConfigs.length > 0) ||
+      (Array.isArray(networks[0]?.ipv6AccessConfigs) && networks[0].ipv6AccessConfigs.length > 0)) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  const subnetwork = networks[0]?.subnetwork;
+  const match = typeof subnetwork === 'string' ? SUBNETWORK_RE.exec(subnetwork) : null;
+  if (!match) throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  const expectedProfile = runnersPerVm === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
+  const items = properties.metadata?.items || [];
+  const inherited = {};
+  for (const item of items) {
+    if (!item || typeof item.key !== 'string' || typeof item.value !== 'string') {
+      throw new Error('PROVISIONER_TEMPLATE_INVALID');
+    }
+    if (FORBIDDEN_METADATA_KEYS.has(item.key) || CREDENTIAL_KEY_RE.test(item.key)) {
+      throw new Error('PROVISIONER_TEMPLATE_INVALID');
+    }
+    inherited[item.key] = item.value;
+  }
+  if (inherited['runner-count'] !== String(runnersPerVm) || inherited['worker-profile'] !== expectedProfile) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  const scheduling = properties.scheduling || {};
+  if (scheduling.provisioningModel !== 'SPOT' || scheduling.instanceTerminationAction !== 'DELETE') {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  const disks = properties.disks || [];
+  if (!Array.isArray(disks) || disks.length < 1 || disks[0].boot !== true || disks[0].autoDelete !== true) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  return {
+    subnetwork,
+    canonicalSubnetwork: match[1],
+    inherited,
+    expectedProfile,
+    selfLink: template.selfLink,
+  };
+}
+
+function validatePayload(body, { project, repoOwner, repoName, clock }) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const {
+    allocationKey, token, name, zone, runId, jobId, runAttempt = '1',
+    runnersPerVm = 1, bootstrapExpiresAtMs, attempt = '1',
+  } = body;
+  if (body.project !== project ||
+      typeof body.repoOwner !== 'string' || body.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
+      typeof body.repoName !== 'string' || body.repoName.toLowerCase() !== repoName.toLowerCase() ||
+      !KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') ||
+      !NAME_RE.test(name || '') || !ZONE_RE.test(zone || '') ||
+      !POSITIVE_INT_RE.test(String(runId || '')) || !POSITIVE_INT_RE.test(String(jobId || '')) ||
+      !POSITIVE_INT_RE.test(String(runAttempt)) || !POSITIVE_INT_RE.test(String(attempt)) ||
+      !Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16 ||
+      !Number.isSafeInteger(bootstrapExpiresAtMs) || bootstrapExpiresAtMs <= clock()) {
+    return null;
+  }
+  return {
+    allocationKey, token, name, zone,
+    repoOwner: body.repoOwner, repoName: body.repoName,
+    runId: String(runId), jobId: String(jobId), runAttempt: String(runAttempt),
+    runnersPerVm, bootstrapExpiresAtMs, attempt: String(attempt),
+  };
+}
+
+function createDirectProvisioner({
+  firestore,
+  compute,
+  instanceTemplates,
+  project,
+  instanceTemplateName,
+  workerServiceAccount,
+  workerServiceAccountUniqueId,
+  brokerUrl,
+  repositoryOwner,
+  repositoryName,
+  pilotWorkerMaxRuntimeSeconds,
+  authenticate,
+  clock = Date.now,
+} = {}) {
+  const poolRef = firestore.collection('provisioning_pools').doc('global');
+  const jobRef = key => firestore.collection('job_provisioning').doc(key);
+
+  async function markTerminalFailure(allocationKey, token) {
+    try {
+      await firestore.runTransaction(async tx => {
+        const entries = parsePool(await tx.get(poolRef));
+        const current = entries[allocationKey];
+        if (!current || current.token !== token || current.creationStarted !== false) return;
+        entries[allocationKey] = {
+          ...current,
+          provisionerTerminalFailure: true,
+          provisionerTransport: 'cloud_run_direct',
+        };
+        tx.set(poolRef, { entries: JSON.stringify(entries) });
+      });
+    } catch (_) { /* Conservative fallback keeps entry preserved. */ }
+  }
+
+  async function handle(req, res) {
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    if (req.method !== 'POST') {
+      return res.status(405).json({ ok: false, code: 'PROVISIONER_METHOD_NOT_ALLOWED' });
+    }
+    const auth = typeof authenticate === 'function' ? await authenticate(req) : null;
+    if (!auth || auth.verified !== true) {
+      return res.status(401).json({ ok: false, code: 'PROVISIONER_UNAUTHORIZED' });
+    }
+    let body = req.body;
+    if (Buffer.isBuffer(req.rawBody)) {
+      if (req.rawBody.length > 65536) return res.status(413).json({ ok: false, code: 'PROVISIONER_PAYLOAD_TOO_LARGE' });
+      try { body = JSON.parse(req.rawBody.toString('utf8')); }
+      catch (_) { return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_JSON' }); }
+    }
+    const input = validatePayload(body, { project, repoOwner: repositoryOwner, repoName: repositoryName, clock });
+    if (!input) {
+      return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_REQUEST' });
+    }
+    const requestId = deterministicRequestId(input.allocationKey, input.token, input.attempt);
+
+    let tpl;
+    try {
+      const [template] = await instanceTemplates.get({ project, instanceTemplate: instanceTemplateName });
+      tpl = validateTemplate(template, {
+        workerServiceAccount,
+        runnersPerVm: input.runnersPerVm,
+        pilotWorkerMaxRuntimeSeconds,
+      });
+    } catch (_) {
+      await markTerminalFailure(input.allocationKey, input.token);
+      return res.status(412).json({ ok: false, code: 'PROVISIONER_TEMPLATE_INVALID' });
+    }
+
+    const gate = await firestore.runTransaction(async tx => {
+      const [poolDoc, jobDoc] = await Promise.all([tx.get(poolRef), tx.get(jobRef(input.allocationKey))]);
+      const entries = parsePool(poolDoc);
+      const current = entries[input.allocationKey];
+      const job = jobDoc.exists ? jobDoc.data() : {};
+      if (!current || current.token !== input.token || current.name !== input.name ||
+          current.zone !== input.zone || job.done === true || job.executedBy ||
+          current.bootstrapExpiresAtMs !== input.bootstrapExpiresAtMs ||
+          input.bootstrapExpiresAtMs <= clock()) {
+        return 'rejected';
+      }
+      if (!['submitting', 'pending'].includes(current.state)) return 'rejected';
+      if (current.creationStarted === true) {
+        return current.provisionerRequestId === requestId ? 'idempotent' : 'rejected';
+      }
+      if (current.creationStarted !== false) return 'rejected';
+      entries[input.allocationKey] = {
+        ...current,
+        creationStarted: true,
+        provisionerRequestId: requestId,
+        provisionerTransport: 'cloud_run_direct',
+      };
+      tx.set(poolRef, { entries: JSON.stringify(entries) });
+      return 'proceed';
+    });
+    if (gate === 'rejected') {
+      return res.status(409).json({ ok: false, code: 'PROVISIONER_OWNERSHIP_REJECTED' });
+    }
+
+    const metadata = {
+      ...tpl.inherited,
+      'repo-owner': input.repoOwner,
+      'repo-name': input.repoName,
+      'vm-id': input.name,
+      'run-id': input.runId,
+      'job-id': input.jobId,
+      'run-attempt': input.runAttempt,
+      'allocation-key': input.allocationKey,
+      'reservation-token': input.token,
+      'allocation-broker-url': brokerUrl,
+      'bootstrap-expires-at-ms': String(input.bootstrapExpiresAtMs),
+      'worker-profile': tpl.expectedProfile,
+      'runner-count': String(input.runnersPerVm),
+    };
+    const instanceResource = {
+      name: input.name,
+      labels: { purpose: 'github-runner', allocation: input.allocationKey.slice(0, 40) },
+      metadata: { items: Object.entries(metadata).map(([key, value]) => ({ key, value })) },
+      networkInterfaces: [{ subnetwork: tpl.subnetwork }],
+      serviceAccounts: [{ email: workerServiceAccount, scopes: [] }],
+      scheduling: {
+        provisioningModel: 'SPOT',
+        instanceTerminationAction: 'DELETE',
+        automaticRestart: false,
+        ...(pilotWorkerMaxRuntimeSeconds === undefined ? {} : {
+          maxRunDuration: { seconds: String(pilotWorkerMaxRuntimeSeconds), nanos: 0 },
+        }),
+      },
+    };
+
+    let operationName = null;
+    let alreadyExists = false;
+    try {
+      const [response] = await compute.insert({
+        project,
+        zone: input.zone,
+        sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${instanceTemplateName}`,
+        requestId,
+        instanceResource,
+      });
+      operationName = response?.name || response?.latestResponse?.name || null;
+    } catch (error) {
+      if (error && (error.code === 6 || error.code === 409)) {
+        operationName = null;
+        alreadyExists = true;
+      } else {
+        // Conservative: never release reservation on ambiguous Compute insert failure.
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
+      }
+    }
+
+    let state = 'pending';
+    try {
+      const [instance] = await compute.get({ project, zone: input.zone, instance: input.name });
+      const actualSub = instance?.networkInterfaces?.[0]?.subnetwork;
+      const actualSubMatch = typeof actualSub === 'string' ? SUBNETWORK_RE.exec(actualSub) : null;
+      const actualAccounts = instance?.serviceAccounts || [];
+      const rawItems = Array.isArray(instance?.metadata?.items) ? instance.metadata.items : [];
+      const metaEntries = rawItems.every(it => it && typeof it.key === 'string' && typeof it.value === 'string') &&
+        new Set(rawItems.map(it => it.key)).size === rawItems.length
+        ? Object.fromEntries(rawItems.map(it => [it.key, it.value]))
+        : null;
+      const metadataMatches = metaEntries &&
+        metaEntries['allocation-key'] === input.allocationKey &&
+        metaEntries['reservation-token'] === input.token;
+      if (alreadyExists && !metadataMatches) {
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_EXISTING_INSTANCE_MISMATCH', requestId });
+      }
+      if (instance?.status === 'RUNNING' && instance?.name === input.name &&
+          /^[1-9][0-9]*$/.test(String(instance.id || '')) &&
+          typeof instance.creationTimestamp === 'string' && instance.creationTimestamp &&
+          actualSubMatch && actualSubMatch[1] === tpl.canonicalSubnetwork &&
+          actualAccounts.length === 1 && actualAccounts[0]?.email === workerServiceAccount &&
+          (!Array.isArray(actualAccounts[0]?.scopes) || actualAccounts[0].scopes.length === 0) &&
+          metadataMatches) {
+        await firestore.runTransaction(async tx => {
+          const entries = parsePool(await tx.get(poolRef));
+          const current = entries[input.allocationKey];
+          if (!current || current.token !== input.token || !['pending', 'active'].includes(current.state)) return;
+          entries[input.allocationKey] = {
+            ...current,
+            state: 'active',
+            instanceId: String(instance.id),
+            instanceCreationTimestamp: instance.creationTimestamp,
+            workerServiceAccountUniqueId,
+            ...(operationName ? { operationName } : {}),
+          };
+          tx.set(poolRef, { entries: JSON.stringify(entries) });
+        });
+        state = 'active';
+      } else if (operationName) {
+        await firestore.runTransaction(async tx => {
+          const entries = parsePool(await tx.get(poolRef));
+          const current = entries[input.allocationKey];
+          if (!current || current.token !== input.token) return;
+          entries[input.allocationKey] = { ...current, operationName };
+          tx.set(poolRef, { entries: JSON.stringify(entries) });
+        });
+      }
+    } catch (_) {
+      if (alreadyExists) {
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_EXISTING_INSTANCE_UNAVAILABLE', requestId });
+      }
+      /* Non-fatal; scheduled recovery hydrates once instance is ready. */
+    }
+
+    return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId, operationName, state });
+  }
+
+  return Object.freeze({ handle, deterministicRequestId });
+}
+
+function createProductionProvisioner({ environment = process.env, clients = {}, verifyToken } = {}) {
+  const { Firestore } = require('@google-cloud/firestore');
+  const { InstancesClient, InstanceTemplatesClient } = require('@google-cloud/compute');
+  const { createGoogleInvocationVerifier } = require('./deployment-runtime');
+  const project = environment.GOOGLE_CLOUD_PROJECT;
+  const firestore = clients.firestore || new Firestore({ databaseId: environment.FIRESTORE_DATABASE_ID });
+  const compute = clients.compute || new InstancesClient();
+  const instanceTemplates = clients.instanceTemplates || new InstanceTemplatesClient();
+  const queuePath = environment.CLOUD_TASKS_QUEUE_PATH || '';
+  const expectedQueueName = queuePath ? queuePath.split('/').pop() : undefined;
+  const authenticate = createProvisionerAuthenticator({
+    verifyToken: verifyToken || createGoogleInvocationVerifier(),
+    audience: environment.PROVISIONER_URL,
+    controllerSubject: environment.CONTROLLER_SERVICE_ACCOUNT_UNIQUE_ID,
+    expectedQueueName,
+  });
+  return createDirectProvisioner({
+    firestore,
+    compute,
+    instanceTemplates,
+    project,
+    instanceTemplateName: environment.INSTANCE_TEMPLATE_NAME,
+    workerServiceAccount: environment.WORKER_SERVICE_ACCOUNT,
+    workerServiceAccountUniqueId: environment.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
+    brokerUrl: environment.ALLOCATION_BROKER_URL,
+    repositoryOwner: environment.GITHUB_REPO_OWNER,
+    repositoryName: environment.GITHUB_REPO_NAME,
+    pilotWorkerMaxRuntimeSeconds: environment.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined
+      ? undefined : Number(environment.PILOT_WORKER_MAX_RUNTIME_SECONDS),
+    authenticate,
+  });
+}
+
+module.exports = {
+  createDirectProvisioner,
+  createProvisionerAuthenticator,
+  createProductionProvisioner,
+  deterministicRequestId,
+  validateTemplate,
+};
