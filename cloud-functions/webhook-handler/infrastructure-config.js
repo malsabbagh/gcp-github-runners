@@ -84,5 +84,5 @@ function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readIn
   if (!INFRASTRUCTURE_CONFIG.WEBHOOK_SECRET_VERSION.startsWith(`projects/${INFRASTRUCTURE_CONFIG.PROJECT_ID}/`)) throw new Error("Secret project mismatch");
   if (!INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT.endsWith(`@${INFRASTRUCTURE_CONFIG.PROJECT_ID}.iam.gserviceaccount.com`)) throw new Error("Worker project mismatch");
 }
-module.exports = { readInfrastructureConfiguration, validateConfiguration };
+module.exports = { parseRunnerZones, readInfrastructureConfiguration, validateConfiguration };
 Object.defineProperty(module.exports, "INFRASTRUCTURE_CONFIG", {get: () => readInfrastructureConfiguration()});

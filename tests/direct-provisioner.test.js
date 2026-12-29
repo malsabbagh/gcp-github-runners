@@ -564,6 +564,7 @@ test('direct provisioner falls back across runnerZones on Spot stockout and pers
     [`job_provisioning/${KEY}`]: { done: false, state: 'pending' },
   });
   const attempted = [];
+  const requestIds = [];
   const logs = [];
   const origLog = console.log;
   console.log = msg => logs.push(msg);
@@ -573,6 +574,7 @@ test('direct provisioner falls back across runnerZones on Spot stockout and pers
       compute: {
         insert: async req => {
           attempted.push(req.zone);
+          requestIds.push(req.requestId);
           if (req.zone === 'us-central1-a') throw new Error('ZONE_RESOURCE_POOL_EXHAUSTED');
           return [{ name: 'op-zone-b' }];
         },
@@ -604,6 +606,8 @@ test('direct provisioner falls back across runnerZones on Spot stockout and pers
     assert.equal(res.body.state, 'active');
     assert.equal(res.body.zone, 'us-central1-b');
     assert.deepEqual(attempted, ['us-central1-a', 'us-central1-b']);
+    assert.notEqual(requestIds[0], requestIds[1]);
+    assert.equal(res.body.requestId, requestIds[1]);
     assert.equal(JSON.parse(fs.docs.get('provisioning_pools/global').entries)[KEY].zone, 'us-central1-b');
     assert.ok(logs.some(l => l.includes('zone_stockout_fallback') && l.includes('us-central1-b')));
   } finally {

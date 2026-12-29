@@ -110,12 +110,15 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
             body.state!==(old.operation.phase==='drain'?'drained':'stopped')) throw Error('CONTROL_CHANGED');
         const ack={...old.operation,authenticated:true,incarnationFenced:true,state:body.state};
         if (old.acknowledgement && !equal(old.acknowledgement,ack)) throw Error('CONTROL_CHANGED');
+        const isFirstAck = !old.acknowledgement;
         write({...old,acknowledgement:ack});
-        telemetry={event:'worker_control_ack',allocationId:worker.allocationKey,
-          runnersPerVm:Number.isSafeInteger(state.entry.runnersPerVm)?state.entry.runnersPerVm:1,
-          slotIndex:Number.isSafeInteger(state.entry.slotIndex)?state.entry.slotIndex:0,
-          zone:bound.zone,phase:old.operation.phase,
-          shutdownReason:body.shutdownReason || 'normal_completion'};
+        if (isFirstAck) {
+          telemetry={event:'worker_control_ack',allocationId:worker.allocationKey,
+            runnersPerVm:Number.isSafeInteger(state.entry.runnersPerVm)?state.entry.runnersPerVm:1,
+            slotIndex:Number.isSafeInteger(state.entry.slotIndex)?state.entry.slotIndex:0,
+            zone:bound.zone,phase:old.operation.phase,
+            shutdownReason:body.shutdownReason || 'normal_completion'};
+        }
         return {ok:true};
       });
       if (telemetry && typeof logger==='function') logger(telemetry);

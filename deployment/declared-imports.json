@@ -225,6 +225,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/direct-provisioner.js",
+    "specifier": "./infrastructure-config",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
     "specifier": "./allocation-bootstrap-store",
     "kind": "static"

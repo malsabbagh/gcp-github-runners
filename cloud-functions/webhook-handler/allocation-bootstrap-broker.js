@@ -78,13 +78,16 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           material, mintedAt);
         if (typeof logger === 'function') {
           const issuedAtMs = saneNow(clock);
+          const originMs = Number.isSafeInteger(claimed.createdAtMs)
+            ? claimed.createdAtMs
+            : (Number.isSafeInteger(claimed.claimedAtMs) ? claimed.claimedAtMs : null);
           logger({
             event: 'bootstrap_issued',
             allocationId: request.allocationKey,
             zone: claimed.zone,
             runnersPerVm: claimed.runnersPerVm || 1,
             slotIndex: claimed.slotIndex || 0,
-            queueToBootstrapMs: Math.max(0, issuedAtMs - (claimed.createdAtMs || claimed.claimedAtMs)),
+            ...(originMs === null ? {} : { queueToBootstrapMs: Math.max(0, issuedAtMs - originMs) }),
           });
         }
         return { ok: true, allocationKey: receipt.allocationKey, instanceId: receipt.instanceId,

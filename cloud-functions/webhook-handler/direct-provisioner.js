@@ -16,13 +16,15 @@ const KEY_RE = /^[a-f0-9]{64}$/;
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const POSITIVE_INT_RE = /^[1-9][0-9]{0,19}$/;
 
-function deterministicRequestId(allocationKey, token, attempt = '1') {
-  if (!KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') || !POSITIVE_INT_RE.test(String(attempt))) {
+function deterministicRequestId(allocationKey, token, attempt = '1', zoneSuffix = '') {
+  if (!KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') || !POSITIVE_INT_RE.test(String(attempt)) ||
+      (zoneSuffix !== '' && !ZONE_RE.test(zoneSuffix))) {
     throw new Error('PROVISIONER_REQUEST_ID_INVALID');
   }
+  const seed = zoneSuffix ? `${allocationKey}:${token}:${attempt}:${zoneSuffix}` : `${allocationKey}:${token}:${attempt}`;
   const hash = crypto.createHash('sha1')
     .update(REQUEST_ID_NAMESPACE)
-    .update(`${allocationKey}:${token}:${attempt}`, 'utf8')
+    .update(seed, 'utf8')
     .digest();
   const bytes = Buffer.from(hash.subarray(0, 16));
   bytes[6] = (bytes[6] & 0x0f) | 0x50; // version 5
@@ -315,21 +317,26 @@ function createDirectProvisioner({
       }
     }
     let selectedZone = input.zone;
+    let effectiveRequestId = requestId;
     let operationName = null;
     let alreadyExists = false;
     let inserted = false;
     for (let i = 0; i < candidateZones.length; i++) {
       const candidateZone = candidateZones[i];
+      const zoneRequestId = i === 0
+        ? requestId
+        : deterministicRequestId(input.allocationKey, input.token, input.attempt, candidateZone);
       try {
         const [response] = await compute.insert({
           project,
           zone: candidateZone,
           sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${instanceTemplateName}`,
-          requestId,
+          requestId: zoneRequestId,
           instanceResource,
         });
         operationName = response?.name || response?.latestResponse?.name || null;
         selectedZone = candidateZone;
+        effectiveRequestId = zoneRequestId;
         inserted = true;
         break;
       } catch (error) {
@@ -337,6 +344,7 @@ function createDirectProvisioner({
           operationName = null;
           alreadyExists = true;
           selectedZone = candidateZone;
+          effectiveRequestId = zoneRequestId;
           inserted = true;
           break;
         }
@@ -351,11 +359,11 @@ function createDirectProvisioner({
           continue;
         }
         // Conservative: never release reservation on ambiguous Compute insert failure.
-        return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId: zoneRequestId });
       }
     }
     if (!inserted) {
-      return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
+      return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId: effectiveRequestId });
     }
 
     let state = 'pending';
@@ -418,7 +426,7 @@ function createDirectProvisioner({
       /* Non-fatal; scheduled recovery hydrates once instance is ready. */
     }
 
-    return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId, operationName, state, zone: selectedZone });
+    return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId: effectiveRequestId, operationName, state, zone: selectedZone });
   }
 
   return Object.freeze({ handle, deterministicRequestId });
@@ -453,7 +461,9 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     repositoryName: environment.GITHUB_REPO_NAME,
     pilotWorkerMaxRuntimeSeconds: environment.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined
       ? undefined : Number(environment.PILOT_WORKER_MAX_RUNTIME_SECONDS),
-    runnerZones: environment.RUNNER_ZONES_JSON ? JSON.parse(environment.RUNNER_ZONES_JSON) : undefined,
+    runnerZones: environment.RUNNER_ZONES_JSON
+      ? require('./infrastructure-config').parseRunnerZones(environment, environment.DEFAULT_ZONE)
+      : undefined,
     authenticate,
   });
 }
