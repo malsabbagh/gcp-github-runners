@@ -143,19 +143,43 @@ test('multi-runner non-final slot retires after drain acknowledgement without pr
   assert.equal(f.calls[3][1].phase,'drain');
   assert.equal(f.calls.some(x=>x[0]==='prepareStop'),false);
 });
-test('multi-runner final slot advances to stop when post-drain retirement stays preserved',async()=>{
+test('multi-runner final slot advances to stop when post-drain retirement reports provider stop pending',async()=>{
   const f=fixture();f.setEntries({[f.keys[0]]:{...f.entry,runnersPerVm:4,slotIndex:0}});
   let retires=0;
   f.retirement.retireAllocation=async request=>{
     f.calls.push(['retire',request]);
     retires++;
-    if(retires<3)return{status:'preserved'};
+    if(retires===1)return{status:'preserved'};
+    if(retires===2)return{status:'preserved',reason:'provider_stop_pending_or_unqualified'};
     f.setEntries({});
     return{status:'retired'};
   };
   assert.deepEqual(await f.scheduler.runScheduled({}),{status:'completed',processed:1,failures:0});
   assert.deepEqual(f.calls.map(x=>x[0]),['hydrate','retire','requestDrain','dispatch','retire','prepareStop','dispatch','retire']);
   assert.deepEqual(f.calls.filter(x=>x[0]==='dispatch').map(x=>x[1].phase),['drain','stop']);
+});
+test('multi-runner preserved post-drain for non-stop reason never advances to prepareStop or stop dispatch',async()=>{
+  const f=fixture();f.setEntries({[f.keys[0]]:{...f.entry,runnersPerVm:4,slotIndex:0}});
+  f.retirement.retireAllocation=async request=>{
+    f.calls.push(['retire',request]);
+    return f.calls.filter(x=>x[0]==='retire').length===1
+      ?{status:'preserved'}
+      :{status:'preserved',reason:'registration_ambiguous_or_busy'};
+  };
+  assert.deepEqual(await f.scheduler.runScheduled({}),{status:'completed',processed:1,failures:0});
+  assert.deepEqual(f.calls.map(x=>x[0]),['hydrate','retire','requestDrain','dispatch','retire']);
+  assert.equal(f.calls.some(x=>x[0]==='prepareStop'),false);
+});
+test('entry change after drain acknowledgement blocks post-drain retirement and stop dispatch',async()=>{
+  const f=fixture();f.setEntries({[f.keys[0]]:{...f.entry,runnersPerVm:4,slotIndex:0}});
+  f.dispatcher.dispatchIntent=async request=>{
+    f.calls.push(['dispatch',request]);
+    f.setEntries({[f.keys[0]]:{...f.entry,runnersPerVm:4,slotIndex:1}});
+    return{status:'acknowledged'};
+  };
+  assert.deepEqual(await f.scheduler.runScheduled({}),{status:'completed',processed:1,failures:0});
+  assert.deepEqual(f.calls.map(x=>x[0]),['hydrate','retire','requestDrain','dispatch']);
+  assert.equal(f.calls.some(x=>x[0]==='prepareStop'),false);
 });
 test('unknown status from post-drain or final retirement increments failures',async()=>{
   {

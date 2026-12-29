@@ -53,14 +53,16 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
       claimId: entry.bootstrap?.claimId};
     return validRequest(request) ? request : null;
   }
-  async function unchangedState(request) {
+  async function unchangedState(request, expectedEntry = null) {
     const latestEntry = await currentEntry(request.key);
     const latest = ownershipRequest(request.key, latestEntry);
-    return latest && Object.keys(request).every(key => latest[key] === request[key])
-      ? {request: latest, entry: latestEntry} : null;
+    if (!latest || !Object.keys(request).every(key => latest[key] === request[key])) return null;
+    if (expectedEntry && (latestEntry.runnersPerVm !== expectedEntry.runnersPerVm ||
+        latestEntry.slotIndex !== expectedEntry.slotIndex)) return null;
+    return {request: latest, entry: latestEntry};
   }
-  async function unchangedRequest(request) {
-    return (await unchangedState(request))?.request || null;
+  async function unchangedRequest(request, expectedEntry = null) {
+    return (await unchangedState(request, expectedEntry))?.request || null;
   }
   return {
     async runScheduled(invocation) {
@@ -109,18 +111,21 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             if ((await retirement.requestDrain(request))?.status !== 'intent_recorded') continue;
             request = await unchangedRequest(request); if (!request) continue;
             if ((await dispatcher.dispatchIntent({...request, phase: 'drain'}))?.status !== 'acknowledged') continue;
-            const postDrainState = await unchangedState(request); if (!postDrainState) continue;
+            const postDrainState = await unchangedState(request, entry); if (!postDrainState) continue;
             request = postDrainState.request;
             if (Number.isSafeInteger(postDrainState.entry?.runnersPerVm) && postDrainState.entry.runnersPerVm > 1) {
               const postDrainRetirement = await retirement.retireAllocation(request);
               if (['retired', 'slot_retired'].includes(postDrainRetirement?.status)) continue;
               if (postDrainRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
-              request = await unchangedRequest(request); if (!request) continue;
+              // Only advance to VM stop when retirement explicitly reports the final slot needs provider stop.
+              if (postDrainRetirement.reason !== 'provider_stop_pending_or_unqualified') continue;
+              request = await unchangedRequest(request, postDrainState.entry); if (!request) continue;
             }
             if ((await retirement.prepareStop(request))?.status !== 'intent_recorded') continue;
             request = await unchangedRequest(request); if (!request) continue;
             if ((await dispatcher.dispatchIntent({...request, phase: 'stop'}))?.status !== 'acknowledged') continue;
             request = await unchangedRequest(request); if (!request) continue;
+            // 'preserved' is expected while async provider stop/delete finishes; the entry remains queued for the next tick.
             const finalRetirement = await retirement.retireAllocation(request);
             if (!['retired', 'slot_retired', 'preserved'].includes(finalRetirement?.status))
               throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
