@@ -245,7 +245,10 @@ test('direct provisioner inserts with deterministic requestId, preserves subnetw
     firestore: fs2,
     compute: {
       insert: async () => { const e = new Error('exists'); e.code = 6; throw e; },
-      get: async () => [{ status: 'PROVISIONING' }],
+      get: async () => [{
+        status: 'PROVISIONING',
+        metadata: { items: [{ key: 'allocation-key', value: KEY }, { key: 'reservation-token', value: TOKEN }] },
+      }],
     },
     instanceTemplates: { get: async () => [makeTemplate()] },
     project: PROJECT,

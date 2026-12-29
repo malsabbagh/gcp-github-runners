@@ -297,6 +297,7 @@ function createDirectProvisioner({
     };
 
     let operationName = null;
+    let alreadyExists = false;
     try {
       const [response] = await compute.insert({
         project,
@@ -309,6 +310,7 @@ function createDirectProvisioner({
     } catch (error) {
       if (error && (error.code === 6 || error.code === 409)) {
         operationName = null;
+        alreadyExists = true;
       } else {
         // Conservative: never release reservation on ambiguous Compute insert failure.
         return res.status(502).json({ ok: false, code: 'PROVISIONER_COMPUTE_FAILED', requestId });
@@ -329,6 +331,9 @@ function createDirectProvisioner({
       const metadataMatches = metaEntries &&
         metaEntries['allocation-key'] === input.allocationKey &&
         metaEntries['reservation-token'] === input.token;
+      if (alreadyExists && !metadataMatches) {
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_EXISTING_INSTANCE_MISMATCH', requestId });
+      }
       if (instance?.status === 'RUNNING' && instance?.name === input.name &&
           /^[1-9][0-9]*$/.test(String(instance.id || '')) &&
           typeof instance.creationTimestamp === 'string' && instance.creationTimestamp &&
@@ -360,7 +365,12 @@ function createDirectProvisioner({
           tx.set(poolRef, { entries: JSON.stringify(entries) });
         });
       }
-    } catch (_) { /* Non-fatal; scheduled recovery hydrates once instance is ready. */ }
+    } catch (_) {
+      if (alreadyExists) {
+        return res.status(502).json({ ok: false, code: 'PROVISIONER_EXISTING_INSTANCE_UNAVAILABLE', requestId });
+      }
+      /* Non-fatal; scheduled recovery hydrates once instance is ready. */
+    }
 
     return res.status(200).json({ ok: true, code: 'PROVISIONER_ACCEPTED', requestId, operationName, state });
   }

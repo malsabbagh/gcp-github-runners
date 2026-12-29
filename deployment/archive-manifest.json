@@ -60,7 +60,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/direct-provisioner.js",
-      "sha256": "48deba78a169dc7a4d8962448830d77f0c7dd8fa1007b912cf2f977be42b29b9"
+      "sha256": "e2ee879dac5e36756e1a4af764a8949e89a3a8f0ab57baef19cd3af7ed87e2dd"
     },
     {
       "path": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
