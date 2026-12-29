@@ -40,6 +40,8 @@ jobs:
         run: npm run check:archive
       - name: All Node, Jest and Python suites with coverage above 80 percent per production file
         run: npm run test:coverage-check
+      - name: Offline 10-scenario lifecycle acceptance matrix
+        run: npm run test:acceptance-matrix
       - name: Source-compatible removal behavior without external writes
         if: ${{ hashFiles('.github/scripts/remove-review-sensei.py') != '' }}
         run: python .github/scripts/test-review-removal.py
