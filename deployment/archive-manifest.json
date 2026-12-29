@@ -60,7 +60,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/direct-provisioner.js",
-      "sha256": "b1e09388bcc229ae854d01679eac90ff608ce0569bb9e500fb6d350bab859575"
+      "sha256": "48deba78a169dc7a4d8962448830d77f0c7dd8fa1007b912cf2f977be42b29b9"
     },
     {
       "path": "cloud-functions/webhook-handler/github-app-runner-adapter.js",
@@ -92,7 +92,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provisioner-dispatcher.js",
-      "sha256": "1e70ca6b7fa9c7adc51ccc37f0155f959c841c5018c03973e6084c518cc76340"
+      "sha256": "1e5d1a6430bee9898c88c700fca86c94068454070a06d611cb547fe43b4a537a"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning-state.js",

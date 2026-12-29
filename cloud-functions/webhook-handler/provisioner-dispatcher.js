@@ -62,7 +62,8 @@ function createProvisionerDispatcher({
     }
   }
 
-  let cachedAuth;
+  let cachedAccessAuth;
+  let cachedIdAuth;
   function getGoogleAuth(options) {
     const { GoogleAuth } = require('google-auth-library');
     return new GoogleAuth(options);
@@ -72,20 +73,25 @@ function createProvisionerDispatcher({
       const token = await authClient.getAccessToken();
       return typeof token === 'string' ? token : token?.token;
     }
-    if (!cachedAuth) {
-      cachedAuth = getGoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+    if (!cachedAccessAuth) {
+      cachedAccessAuth = getGoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
     }
-    return cachedAuth.getAccessToken();
+    const token = await cachedAccessAuth.getAccessToken();
+    const value = typeof token === 'string' ? token : token?.token;
+    if (typeof value !== 'string' || !value) {
+      throw new Error('Unable to acquire Cloud Tasks access token');
+    }
+    return value;
   }
 
   async function getIdToken(audience) {
     if (authClient && typeof authClient.getIdToken === 'function') {
       return authClient.getIdToken(audience);
     }
-    if (!cachedAuth) {
-      cachedAuth = getGoogleAuth();
+    if (!cachedIdAuth) {
+      cachedIdAuth = getGoogleAuth();
     }
-    const client = await cachedAuth.getIdTokenClient(audience);
+    const client = await cachedIdAuth.getIdTokenClient(audience);
     const headers = await client.getRequestHeaders(audience);
     const authHeader = headers?.Authorization || headers?.authorization;
     if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
@@ -162,7 +168,11 @@ function createProvisionerDispatcher({
     };
     const bodyText = JSON.stringify(payload);
     if (cloudTasksQueuePath) {
-      const taskShortId = `prov-${allocation.key.slice(0, 32)}-${token.replace(/-/g, '').slice(0, 12)}`;
+      const attemptTag = crypto.createHash('sha256')
+        .update(`${allocation.key}:${token}:${attempt}`, 'utf8')
+        .digest('hex')
+        .slice(0, 12);
+      const taskShortId = `prov-${allocation.key.slice(0, 24)}-${attemptTag}`;
       const taskName = `${cloudTasksQueuePath}/tasks/${taskShortId}`;
       const accessToken = await getAccessToken();
       const response = await fetchImpl(`https://cloudtasks.googleapis.com/v2/${cloudTasksQueuePath}/tasks`, {
@@ -204,7 +214,10 @@ function createProvisionerDispatcher({
     });
     if (!response.ok) throw mapHttpRejection(response.status);
     const body = await response.json();
-    const id = (body && typeof body === 'object' && (body.operationName || body.requestId)) || token;
+    const id = body && typeof body === 'object' ? (body.operationName || body.requestId) : null;
+    if (typeof id !== 'string' || !id) {
+      throw new Error('Provisioner returned unexpected response shape');
+    }
     return {
       metadata: { build: { id: `direct:${id}` } },
       transport: 'cloud_run_direct',

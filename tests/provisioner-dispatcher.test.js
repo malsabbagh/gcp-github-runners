@@ -101,8 +101,10 @@ test('dispatcher sends direct OIDC HTTP request and maps definitive vs ambiguous
   assert.equal(calls[0].init.headers.Authorization, `Bearer oidc-for-${BASE.provisionerUrl}`);
 
   response = { ok: true, status: 200, json: async () => ({}) };
-  const fallback = await dispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT, { bootstrapExpiresAtMs: 9999999999999 });
-  assert.equal(fallback.metadata.build.id, `direct:${TOKEN}`);
+  await assert.rejects(
+    () => dispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT, { bootstrapExpiresAtMs: 9999999999999 }),
+    /unexpected response shape/,
+  );
 
   for (const [status, expectedCode] of [[400, 3], [401, 16], [403, 7], [412, 9], [429, 8]]) {
     response = { ok: false, status, json: async () => ({}) };

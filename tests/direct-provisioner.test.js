@@ -173,10 +173,12 @@ test('direct provisioner inserts with deterministic requestId, preserves subnetw
     insert: async req => { insertCalls++; lastInsert = req; return [{ name: 'op-zone-1' }]; },
     get: async () => [{
       id: '987654321',
+      name: NAME,
       creationTimestamp: '2026-12-29T12:00:00.000Z',
       status: instanceStatus,
       networkInterfaces: [{ subnetwork: SUBNET }],
       serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+      metadata: { items: [{ key: 'allocation-key', value: KEY }, { key: 'reservation-token', value: TOKEN }] },
     }],
   };
   const provisioner = createDirectProvisioner({

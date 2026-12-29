@@ -321,11 +321,21 @@ function createDirectProvisioner({
       const actualSub = instance?.networkInterfaces?.[0]?.subnetwork;
       const actualSubMatch = typeof actualSub === 'string' ? SUBNETWORK_RE.exec(actualSub) : null;
       const actualAccounts = instance?.serviceAccounts || [];
-      if (instance?.status === 'RUNNING' && /^[1-9][0-9]*$/.test(String(instance.id || '')) &&
+      const rawItems = Array.isArray(instance?.metadata?.items) ? instance.metadata.items : [];
+      const metaEntries = rawItems.every(it => it && typeof it.key === 'string' && typeof it.value === 'string') &&
+        new Set(rawItems.map(it => it.key)).size === rawItems.length
+        ? Object.fromEntries(rawItems.map(it => [it.key, it.value]))
+        : null;
+      const metadataMatches = metaEntries &&
+        metaEntries['allocation-key'] === input.allocationKey &&
+        metaEntries['reservation-token'] === input.token;
+      if (instance?.status === 'RUNNING' && instance?.name === input.name &&
+          /^[1-9][0-9]*$/.test(String(instance.id || '')) &&
           typeof instance.creationTimestamp === 'string' && instance.creationTimestamp &&
           actualSubMatch && actualSubMatch[1] === tpl.canonicalSubnetwork &&
           actualAccounts.length === 1 && actualAccounts[0]?.email === workerServiceAccount &&
-          (!Array.isArray(actualAccounts[0]?.scopes) || actualAccounts[0].scopes.length === 0)) {
+          (!Array.isArray(actualAccounts[0]?.scopes) || actualAccounts[0].scopes.length === 0) &&
+          metadataMatches) {
         await firestore.runTransaction(async tx => {
           const entries = parsePool(await tx.get(poolRef));
           const current = entries[input.allocationKey];
