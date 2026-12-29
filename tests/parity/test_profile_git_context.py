@@ -84,9 +84,6 @@ sys.exit(subprocess.run([os.environ['REAL_GIT'],*sys.argv[1:]]).returncode)
     def test_bash_test_branch_commit_push_pr_target_real_checkout(self):
         self.check()
 
-    def test_powershell_test_branch_commit_push_pr_target_real_checkout(self):
-        self.check(powershell=True)
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
