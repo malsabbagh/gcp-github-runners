@@ -51,7 +51,7 @@ resource "google_cloudfunctions2_function" "controller" {
     available_memory                 = "512M"
     timeout_seconds                  = 300
     max_instance_count               = 5
-    min_instance_count               = 0
+    min_instance_count               = var.min_instance_count
     max_instance_request_concurrency = 1
     ingress_settings                 = "ALLOW_ALL"
     environment_variables            = var.environment
@@ -70,6 +70,7 @@ resource "google_cloud_run_service_iam_member" "github_transport" {
 }
 output "uri" { value = google_cloudfunctions2_function.controller.service_config[0].uri }
 output "service_name" { value = google_cloudfunctions2_function.controller.name }
+output "min_instance_count" { value = google_cloudfunctions2_function.controller.service_config[0].min_instance_count }
 
 # The compilation identity is separate from all four runtime identities.
 # Source: official Cloud Run functions build-service-account requirements.

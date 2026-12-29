@@ -184,6 +184,15 @@ variable "scheduler_paused" {
   type    = bool
   default = true
 }
+variable "webhook_min_instance_count" {
+  type        = number
+  default     = 0
+  description = "Minimum warm Cloud Function instances for the webhook controller (0 for zero idle cost, 1-5 to avoid cold-start webhook timeouts)."
+  validation {
+    condition     = floor(var.webhook_min_instance_count) == var.webhook_min_instance_count && var.webhook_min_instance_count >= 0 && var.webhook_min_instance_count <= 5
+    error_message = "webhook_min_instance_count must be an integer between 0 and 5."
+  }
+}
 variable "deletion_protection" {
   type    = bool
   default = true

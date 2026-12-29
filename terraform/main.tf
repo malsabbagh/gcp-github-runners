@@ -173,6 +173,7 @@ module "controller" {
   webhook_secret_version    = var.webhook_secret_version
   archive_path              = var.controller_archive_path
   build_service_account     = var.function_build_service_account
+  min_instance_count        = var.webhook_min_instance_count
   environment               = local.runtime_environment
   depends_on                = [module.iam, google_project_service.required]
 }

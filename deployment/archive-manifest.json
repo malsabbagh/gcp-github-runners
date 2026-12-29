@@ -96,7 +96,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/scheduled-recovery.js",
-      "sha256": "f3b7a55d9a9fe489af9635f418a322d37c6e7c515513d29fb8137c9a62fcd9d1"
+      "sha256": "a5d24b2deb2d8d6f3a3b57734076567fe22065ef2fba4546de3fcc1a6f8d3b65"
     },
     {
       "path": "cloud-functions/webhook-handler/waiting-recovery.js",
