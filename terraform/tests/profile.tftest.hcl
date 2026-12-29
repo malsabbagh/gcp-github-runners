@@ -206,3 +206,28 @@ run "reject_fractional_webhook_min_instance_count" {
   variables { webhook_min_instance_count = 1.5 }
   expect_failures = [var.webhook_min_instance_count]
 }
+run "default_recovery_schedule" {
+  command = plan
+  assert {
+    condition     = google_cloud_scheduler_job.recovery.schedule == "*/5 * * * *"
+    error_message = "Recovery schedule must default to every 5 minutes."
+  }
+}
+run "custom_recovery_schedule" {
+  command = plan
+  variables { recovery_schedule = "* * * * *" }
+  assert {
+    condition     = google_cloud_scheduler_job.recovery.schedule == "* * * * *"
+    error_message = "Custom recovery_schedule must wire through to google_cloud_scheduler_job.recovery."
+  }
+}
+run "reject_invalid_recovery_schedule_word" {
+  command = plan
+  variables { recovery_schedule = "invalid" }
+  expect_failures = [var.recovery_schedule]
+}
+run "reject_invalid_recovery_schedule_four_fields" {
+  command = plan
+  variables { recovery_schedule = "* * * *" }
+  expect_failures = [var.recovery_schedule]
+}

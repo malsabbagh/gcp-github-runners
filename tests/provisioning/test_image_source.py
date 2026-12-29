@@ -202,6 +202,26 @@ class ImageSourceTests(unittest.TestCase):
                                      'IMAGE_SOURCE': str(self.stage)})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_worker_toolchain_profile_defaults_to_minimal_and_gates_ci_docker_packages(self):
+        self.cli()
+        pkr = (self.stage / 'cloudbuild/worker.pkr.hcl').read_text()
+        self.assertIn('variable "worker_toolchain_profile"', pkr)
+        self.assertIn('contains(["minimal", "ci-docker"], var.worker_toolchain_profile)', pkr)
+        self.assertIn("WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}'", pkr)
+
+        cb = (self.stage / 'cloudbuild/cloudbuild-worker-image.yaml').read_text()
+        self.assertIn('_WORKER_TOOLCHAIN_PROFILE: minimal', cb)
+        self.assertIn('PKR_VAR_worker_toolchain_profile=${_WORKER_TOOLCHAIN_PROFILE}', cb)
+
+        bake = (self.stage / 'cloudbuild/bake-worker.sh').read_text()
+        self.assertIn('WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"', bake)
+        self.assertIn('minimal|ci-docker) ;;', bake)
+        self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
+        self.assertIn('rm -rf /var/lib/docker/*', bake)
+        self.assertNotIn('download.docker.com', bake)
+        self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
+        self.assertIn('toolchain-profile.txt', bake)
+
 
 if __name__ == '__main__':
     unittest.main()

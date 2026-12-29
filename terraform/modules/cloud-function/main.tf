@@ -61,10 +61,10 @@ resource "google_cloudfunctions2_function" "controller" {
 }
 # GitHub cannot mint Google OIDC tokens. Public transport is limited by the
 # runtime's HMAC verification and separate fail-closed management/bootstrap auth.
-resource "google_cloud_run_service_iam_member" "github_transport" {
+resource "google_cloud_run_v2_service_iam_member" "github_transport" {
   project  = var.project_id
   location = var.region
-  service  = google_cloudfunctions2_function.controller.name
+  name     = google_cloudfunctions2_function.controller.name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }
@@ -103,10 +103,10 @@ resource "google_project_iam_member" "builder_generated_source" {
     expression = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('projects/_/buckets/gcf-v2-sources-${data.google_project.selected.number}-${var.region}/')"
   }
 }
-resource "google_cloud_run_service_iam_member" "scheduler_invocation" {
+resource "google_cloud_run_v2_service_iam_member" "scheduler_invocation" {
   project  = var.project_id
   location = var.region
-  service  = google_cloudfunctions2_function.controller.name
+  name     = google_cloudfunctions2_function.controller.name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${var.cleanup_function_sa_email}"
 }

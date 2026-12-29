@@ -76,8 +76,23 @@ function findReusableVmSlot(entries, live, runnersPerVm, now) {
 }
 function coordinator({ firestore, cloudBuild, compute, project, zone, limit, runnersPerVm = 1, createBuild,
   recovery, workerServiceAccountEmail, workerServiceAccountUniqueId,
-  brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20 }) {
+  brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20,
+  maxTransactionRetries = 4, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
+  if (!Number.isSafeInteger(maxTransactionRetries) || maxTransactionRetries < 0 || maxTransactionRetries > 10)
+    throw new Error("Invalid transaction retry limit");
+  if (typeof sleep !== "function") throw new Error("Invalid sleep function");
+  const isAborted = err => Boolean(err && (err.code === 10 || err.code === "ABORTED"));
+  async function runTransactionWithRetry(fn) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await firestore.runTransaction(fn);
+      } catch (err) {
+        if (!isAborted(err) || attempt >= maxTransactionRetries) throw err;
+        await sleep(25 * (attempt + 1) + crypto.randomInt(0, 26));
+      }
+    }
+  }
   const pool = firestore.collection("provisioning_pools").doc("global");
   const jobRef = key => firestore.collection("job_provisioning").doc(key);
   const cursor = firestore.collection('provisioning_cursors').doc('incarnation');
@@ -140,7 +155,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
   }
   async function complete(event) {
     const {key} = identity(event);
-    await firestore.runTransaction(async tx => {
+    await runTransactionWithRetry(async tx => {
       const entries = readPool(await tx.get(pool));
       const doc = await tx.get(jobRef(key));
       const job = { ...(doc.exists ? doc.data() : {}), done: true, state: "completed" };
@@ -164,7 +179,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
     await reconcile();
     const live = await inventory();
     const token = crypto.randomUUID();
-    const result = await firestore.runTransaction(async tx => {
+    const result = await runTransactionWithRetry(async tx => {
       const entries = readPool(await tx.get(pool));
       const doc = await tx.get(jobRef(allocation.key));
       const job = doc.exists ? doc.data() : {};
@@ -232,7 +247,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
     // Retain the reservation even if the same numeric RPC code is returned.
     const buildId = operation.metadata?.build?.id;
     if (!buildId) throw new Error("Build accepted without durable build identity");
-    await firestore.runTransaction(async tx => {
+    await runTransactionWithRetry(async tx => {
       const entries = readPool(await tx.get(pool));
       if (entries[allocation.key]?.token !== token) throw new Error("Reservation ownership lost");
       const state = entries[allocation.key].state === "submitting" ? "pending" : entries[allocation.key].state;

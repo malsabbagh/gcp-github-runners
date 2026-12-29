@@ -18,8 +18,10 @@ steps:
       - 'PKR_VAR_image_name=${_IMAGE_NAME}'
       - 'PKR_VAR_apt_snapshot=${_APT_SNAPSHOT}'
       - 'PKR_VAR_image_builder_profile=${_IMAGE_BUILDER_PROFILE}'
+      - 'PKR_VAR_worker_toolchain_profile=${_WORKER_TOOLCHAIN_PROFILE}'
 substitutions:
   _IMAGE_BUILDER_PROFILE: repository-default
+  _WORKER_TOOLCHAIN_PROFILE: minimal
 serviceAccount: '${_BUILD_SERVICE_ACCOUNT}'
 options:
   logging: CLOUD_LOGGING_ONLY
