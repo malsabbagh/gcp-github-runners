@@ -26,17 +26,17 @@
   },
   "schema_version": 2,
   "selected_source": {
-    "commit": "f1886ea4b514c595d6fccfaa93759a7569a5ddf3",
-    "tree": "1d0214910aae5d07f37d54d2dd4b2a089c175081",
+    "commit": "2a0c8ce39242383a4eea3271166eda155ae52f79",
+    "tree": "37bd3e8b8af756fdae99ab8544ff7b7e20126f0b",
     "sha256": {
-      "deployment/archive-manifest.json": "096d5f0510c00cbb8c738922d10cd29faa0a348b40699b42691521058305dd78",
-      "deployment/archive-source-map.json": "0d1fc67eaf2ca727c57dae38fa20c632b555debd1abc55d2824bebdb627375df",
+      "deployment/archive-manifest.json": "2cf0a958e00fd76dffba5c7efbeb99fb6f29ea058cea730a80ccce703762a79a",
+      "deployment/archive-source-map.json": "fb43caf1f2b5eba694d0567723d9bbda402768f63ee1c8c35cc0075e893e0b71",
       "deployment/dependency-inventory.json": "69e236724b99abd8315e2be224769cff634a88f7bf86ccc276fec8a8caf99ab0",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",
-      "cloud-functions/webhook-handler/deployment-runtime.js": "21f8dacadfb456ff2489e3ac7a484e5ab4944582039b961415fd268d8aa2c99d"
+      "cloud-functions/webhook-handler/runtime/deployment-runtime.js": "9a8e2411a8466311a77159a9cce77d343f8e5082775590999dcf7d844a133ef5"
     },
-    "selection_context": "Multi-zone Spot stockout fallback integrated with direct Cloud Run v2 provisioner, preemption telemetry, and opt-in Cloud Monitoring metrics. Current source qualification is pending. Do not borrow live or prior-build evidence."
+    "selection_context": "Modularized webhook-handler into bounded domain subdirectories (including provisioning/direct-provisioner and provisioner-dispatcher) and extracted shared allocation-domain helpers. Current source qualification is pending. Do not borrow live or prior-build evidence."
   },
   "flag_requirements": {
     "WEBHOOK_ENABLED": [
