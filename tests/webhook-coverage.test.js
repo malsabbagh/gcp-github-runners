@@ -2,8 +2,8 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
-const {createWebhookRuntime}=require('../cloud-functions/webhook-handler/webhook-runtime');
-const {coordinator,identity,readPool}=require('../cloud-functions/webhook-handler/provisioning-state');
+const {createWebhookRuntime}=require('../cloud-functions/webhook-handler/admission/webhook-runtime');
+const {coordinator,identity,readPool}=require('../cloud-functions/webhook-handler/provisioning/provisioning-state');
 
 function store(initial={}) {
   const data=structuredClone(initial),options={};

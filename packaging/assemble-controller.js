@@ -18,12 +18,22 @@ const sha=text=>createHash('sha256').update(text).digest('hex');
 // tests, node_modules, state or credentials; reject symlinks at every leaf.
 function inputs() {
   const mappings={'LICENSE':'LICENSE','NOTICE.md':'NOTICE.md','package.json':'deployment/deployment-package.json','package-lock.json':'deployment/deployment-package-lock.json','controller-entry.js':'controller-entry.js'};
-  for (const dir of ['cloud-functions/webhook-handler','cloud-functions/cleanup-function']) {
-    guardPath(path.join(root,dir),'ARCHIVE_FILE_INVALID');
-    for (const name of fs.readdirSync(path.join(root,dir)).sort())
-      if (name.endsWith('.js') && !name.endsWith('.test.js') && name!=='index.js') mappings[`${dir}/${name}`]=`${dir}/${name}`;
+  function walkJs(relDir) {
+    const absDir = path.join(root, relDir);
+    guardPath(absDir, 'ARCHIVE_FILE_INVALID');
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (['node_modules', 'coverage', '__tests__'].includes(entry.name)) continue;
+      const rel = `${relDir}/${entry.name}`;
+      if (entry.isDirectory()) walkJs(rel);
+      else if (entry.name.endsWith('.js') && !entry.name.endsWith('.test.js') && rel !== 'cloud-functions/webhook-handler/index.js' && rel !== 'cloud-functions/cleanup-function/index.js') {
+        mappings[rel] = rel;
+      }
+    }
   }
-  for (const p of ['cloud-functions/webhook-handler/provision-runner.py','cloud-functions/cleanup-function/runner-cleanup.sh']) mappings[p]=p;
+  for (const dir of ['cloud-functions/webhook-handler', 'cloud-functions/cleanup-function', 'cloud-functions/shared-domain']) {
+    walkJs(dir);
+  }
+  for (const p of ['cloud-functions/webhook-handler/provisioning/provision-runner.py', 'cloud-functions/cleanup-function/runner-cleanup.sh']) mappings[p] = p;
   return Object.entries(mappings).sort(([a],[b])=>a.localeCompare(b)).map(([target,source])=> {
     const full=path.join(root,source);guardPath(full,'ARCHIVE_FILE_INVALID');const st=fs.lstatSync(full);
     if (!st.isFile() || st.isSymbolicLink()) throw Error('ARCHIVE_FILE_INVALID');

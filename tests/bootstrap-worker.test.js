@@ -2,11 +2,11 @@
 // Hermetic injected fixtures; results do not qualify actual SDK/Firestore behavior.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/allocation-bootstrap-store');
-const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/allocation-bootstrap-broker');
-const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/managed-instance-verifier');
-const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap-http');
-const { createGitHubAppRunnerAdapter } = require('../cloud-functions/webhook-handler/github-app-runner-adapter');
+const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store');
+const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/bootstrap/managed-instance-verifier');
+const { createBootstrapHttpHandler } = require('../cloud-functions/webhook-handler/bootstrap/bootstrap-http');
+const { createGitHubAppRunnerAdapter } = require('../cloud-functions/webhook-handler/admission/github-app-runner-adapter');
 
 function fixture() {
   let now = 100000;

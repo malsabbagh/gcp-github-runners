@@ -7,7 +7,7 @@ class EmbeddingTests(unittest.TestCase):
         result=subprocess.run(['node','-e',command],cwd=ROOT,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         build=json.loads(result.stdout)['build'];step=build['steps'][0]
-        script_bytes=(ROOT/'cloud-functions/webhook-handler/provision-runner.py').read_bytes()
+        script_bytes=(ROOT/'cloud-functions/webhook-handler/provisioning/provision-runner.py').read_bytes()
         expected_sha=hashlib.sha256(script_bytes).hexdigest()
         self.assertEqual(step['entrypoint'],'python3')
         self.assertEqual(step['args'][0],'-c')

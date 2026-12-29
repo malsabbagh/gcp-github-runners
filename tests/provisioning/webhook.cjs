@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {load} = require('./harness.cjs');
-const {identity} = require('../../cloud-functions/webhook-handler/provisioning-state');
+const {identity} = require('../../cloud-functions/webhook-handler/provisioning/provisioning-state');
 
 test('fresh deployment requires default Secret Manager HMAC and exact raw body', async () => {
   const t = load();

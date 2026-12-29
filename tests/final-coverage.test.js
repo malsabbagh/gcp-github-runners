@@ -9,7 +9,7 @@ const { inputs, assemble, writeZip } = require('../packaging/assemble-controller
 const root = path.resolve(__dirname, '..');
 const { fixture: lifecycleFixture } = require('./fixtures/lifecycle-fixture');
 const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
-const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('../cloud-functions/webhook-handler/github-app-runner-adapter');
+const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('../cloud-functions/webhook-handler/admission/github-app-runner-adapter');
 function retirement(f, options = {}) {
   return createRetirementController({ firestore: f.firestore, compute: f.compute,
     runnerAdapter: f.runnerAdapter, projectId: f.entry.project,
@@ -352,13 +352,13 @@ test('controller entry registers HTTP once and lazily reuses the production comp
   const registrations = []; const calls = []; const provCalls = []; let deployments = 0; let provisioners = 0;
   const entry = injectedModule('controller-entry.js', {
     '@google-cloud/functions-framework': { http: (...args) => registrations.push(args) },
-    './cloud-functions/webhook-handler/deployment-runtime': { createProductionDeployment() {
+    './cloud-functions/webhook-handler/runtime/deployment-runtime': { createProductionDeployment() {
       deployments++; return { handle: async (...args) => { calls.push(args); return 'handled'; } };
     } },
-    './cloud-functions/webhook-handler/direct-provisioner': { createProductionProvisioner() {
+    './cloud-functions/webhook-handler/provisioning/direct-provisioner': { createProductionProvisioner() {
       provisioners++; return { handle: async (...args) => { provCalls.push(args); return 'provisioned'; } };
     } },
-    './cloud-functions/webhook-handler/controller-runtime': { createControllerRuntime: options => ({ options }) },
+    './cloud-functions/webhook-handler/runtime/controller-runtime': { createControllerRuntime: options => ({ options }) },
   });
   assert.deepEqual(registrations, [['controllerHttp', entry.controllerHttp], ['provisionerHttp', entry.provisionerHttp]]);
   const request = {}, response = {};
@@ -381,9 +381,9 @@ test('webhook entry passes its shared validated runtime clients to controller pr
     webhookHandler() {} };
   const registrations = [];
   const entry = injectedModule('cloud-functions/webhook-handler/index.js', {
-    './webhook-runtime': { createWebhookRuntime: () => runtime },
+    './admission/webhook-runtime': { createWebhookRuntime: () => runtime },
     '@google-cloud/functions-framework': { http: (...args) => registrations.push(args) },
-    './controller-profile': { createControllerProfile: options => options },
+    './runtime/controller-profile': { createControllerProfile: options => options },
   });
   assert.deepEqual(registrations, [['webhookHandler', runtime.webhookHandler]]);
   const defaults = entry.prepareControllerProfile();
@@ -399,7 +399,7 @@ test('webhook entry passes its shared validated runtime clients to controller pr
 });
 
 test('bootstrap readiness validates allocation identity without consuming issuance or minting', async () => {
-  const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/allocation-bootstrap-broker');
+  const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
   const request = { allocationKey: 'a'.repeat(64), reservationToken: '00000000-0000-4000-8000-000000000001',
     repositoryOwner: 'example', repositoryName: 'fixture', runId: '1', jobId: '2', attempt: '1', instanceId: '3' };
   let reads = 0, verified = 0, mutations = 0;

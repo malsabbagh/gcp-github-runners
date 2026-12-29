@@ -1,12 +1,12 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readInfrastructureConfiguration } = require('../cloud-functions/webhook-handler/infrastructure-config');
-const { createWorkerControl } = require('../cloud-functions/webhook-handler/worker-control');
-const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/allocation-bootstrap-store');
-const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/allocation-bootstrap-broker');
-const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/allocation-recovery');
-const { createScheduledRecovery } = require('../cloud-functions/webhook-handler/scheduled-recovery');
+const { readInfrastructureConfiguration } = require('../cloud-functions/webhook-handler/runtime/infrastructure-config');
+const { createWorkerControl } = require('../cloud-functions/webhook-handler/worker-control/worker-control');
+const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store');
+const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
+const { createScheduledRecovery } = require('../cloud-functions/webhook-handler/recovery/scheduled-recovery');
 const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
 const { fixture } = require('./fixtures/lifecycle-fixture');
 

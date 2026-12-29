@@ -35,7 +35,13 @@
     "testEnvironment": "node",
     "collectCoverageFrom": [
       "index.js",
-      "provisioning-state.js",
+      "deployment-runtime.js",
+      "admission/**/*.js",
+      "bootstrap/**/*.js",
+      "provisioning/**/*.js",
+      "recovery/**/*.js",
+      "runtime/**/*.js",
+      "worker-control/**/*.js",
       "!node_modules/**",
       "!coverage/**",
       "!test-*.js"

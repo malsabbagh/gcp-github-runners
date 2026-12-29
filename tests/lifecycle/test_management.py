@@ -110,7 +110,7 @@ class ManagementOutcomeTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_cli_status_vocabulary_matches_existing_controller_response_contract(self):
-        source = (ROOT / 'cloud-functions/webhook-handler/management-http.js').read_text()
+        source = (ROOT / 'cloud-functions/webhook-handler/runtime/management-http.js').read_text()
         statuses = re.search(r'const safeStatuses = new Set\(\[(.*?)\]\);', source, re.S)
         self.assertIsNotNone(statuses)
         expected = set(re.findall(r"'([^']+)'", statuses.group(1)))

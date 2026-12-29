@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
-const { identity, slotRunnerName } = require("./job-identity");
+const { identity, slotRunnerName } = require("../admission/job-identity");
+const { isAbortedError } = require("../../shared-domain/allocation-domain");
 
 // Only a local caller that has not invoked the build API may construct this.
 // Service/RPC errors after submission retain their existing ambiguity rules.
@@ -82,7 +83,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
   if (!Number.isSafeInteger(maxTransactionRetries) || maxTransactionRetries < 0 || maxTransactionRetries > 10)
     throw new Error("Invalid transaction retry limit");
   if (typeof sleep !== "function") throw new Error("Invalid sleep function");
-  const isAborted = err => Boolean(err && (err.code === 10 || err.code === "ABORTED"));
+  const isAborted = isAbortedError;
   async function runTransactionWithRetry(fn) {
     for (let attempt = 0; ; attempt++) {
       try {

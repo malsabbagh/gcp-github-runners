@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createInvocationAuthenticator} = require('../cloud-functions/webhook-handler/invocation-auth');
+const {createInvocationAuthenticator} = require('../cloud-functions/webhook-handler/runtime/invocation-auth');
 const audience = 'https://controller.example.invalid/management';
 const adminSubject = '111111', schedulerSubject = '222222';
 const token = 'a'.repeat(64) + '.' + 'b'.repeat(64) + '.' + 'c'.repeat(64);

@@ -2,6 +2,7 @@
 const safe = reason => new Error(reason);
 const {isDeepStrictEqual} = require('node:util');
 const {knownReceipt, terminalProof, binding} = require('./allocation-lifecycle');
+const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
 // Imported by the controller identity's authenticated retirement endpoint.
 // Cleanup/worker identities cannot supply their own provider or state objects.
 // All durable writes use the existing allocation pool and job record.
@@ -38,9 +39,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return {key, entry: entries[key], job: job.data(), entries};
     });
   }
-  function isMultiRunner(entry) {
-    return Number.isSafeInteger(entry?.runnersPerVm) && entry.runnersPerVm > 1;
-  }
+  const isMultiRunner = isMultiRunnerEntry;
   function sameVm(a, b) {
     return a && b && a.zone === b.zone && a.name === b.name &&
       a.project === b.project && a.instanceId === b.instanceId &&

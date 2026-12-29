@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/allocation-recovery');
+const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
 
 function identity(event) {
   const fields = [event.repo_owner, event.repo_name, event.run_id, event.job_id,

@@ -66,7 +66,7 @@ function load(options = {}, loader = null) {
     },
   };
   const factories = {
-    './github-app-runner-adapter': {createSecretManagerPrivateKeyProvider:()=>async()=> 'synthetic',createGitHubAppRunnerAdapter:async()=>({verifyPrivateRepository})},
+    './admission/github-app-runner-adapter': {createSecretManagerPrivateKeyProvider:()=>async()=> 'synthetic',createGitHubAppRunnerAdapter:async()=>({verifyPrivateRepository})},
     '@google-cloud/cloudbuild': {CloudBuildClient: function() {return cloudBuild;}},
     '@google-cloud/compute': {InstancesClient: function() {return compute;}},
     '@google-cloud/firestore': {Firestore: function() {return firestore;}},
@@ -76,7 +76,7 @@ function load(options = {}, loader = null) {
   };
   let handler;
   if (loader) handler = loader({env, factories});
-  else handler=require(path.join(sourceDir,'webhook-runtime')).createWebhookRuntime({environment:env,clients:{firestore,cloudBuild,compute,verifyPrivateRepository,secretManager:new factories['@google-cloud/secret-manager'].SecretManagerServiceClient()}});
+  else handler=require(path.join(sourceDir,'admission','webhook-runtime')).createWebhookRuntime({environment:env,clients:{firestore,cloudBuild,compute,verifyPrivateRepository,secretManager:new factories['@google-cloud/secret-manager'].SecretManagerServiceClient()}});
 
   async function request({job = 10, delivery = 'delivery', action = 'queued', labels = ['self-hosted','trusted-private-one-job'], owner = 'example', repo = 'repo', repositoryPrivate = true, repositoryId = 123456, signature, raw = true, bodyOverride} = {}) {
     const body = {action, workflow_job: {id: job, run_id: 20, run_attempt: 1, labels, head_branch: 'main'}, repository: {id:repositoryId,private:repositoryPrivate,owner: {login: owner}, name: repo}};

@@ -4,7 +4,7 @@ jest.mock('@google-cloud/cloudbuild', () => ({CloudBuildClient: jest.fn(() => mo
 jest.mock('@google-cloud/functions-framework', () => ({http: jest.fn(), cloudEvent: jest.fn()}));
 const {createRetirementController, cleanupOldRunners} = require('./index');
 function fixture({status = 'TERMINATED', terminal = true, busy = false, approvedQuiescence = true} = {}) {
-  const {key,name}=require('../webhook-handler/job-identity').identity({repo_owner:'example-owner',repo_name:'example-repository',job_id:9,run_id:12,run_attempt:1}); const claimId='22222222-2222-4222-8222-222222222222';
+  const {key,name}=require('../webhook-handler/admission/job-identity').identity({repo_owner:'example-owner',repo_name:'example-repository',job_id:9,run_id:12,run_attempt:1}); const claimId='22222222-2222-4222-8222-222222222222';
   const entry = {name, token: '11111111-1111-4111-8111-111111111111', zone: 'zone-a', project: 'example-project',
     instanceId: '12345', instanceCreationTimestamp: '2000-01-01T00:00:00Z', demandDone: terminal, state: 'active',
     runnerIdentity: {id: 7, name, labels: ['self-hosted', 'private-one-job']},

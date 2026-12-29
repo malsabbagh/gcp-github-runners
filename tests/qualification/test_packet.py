@@ -101,7 +101,7 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(report['preparation_complete'])
             self.assertFalse(report['execution_authorized'])
 
-            missing = 'cloud-functions/webhook-handler/deployment-runtime.js'
+            missing = 'cloud-functions/webhook-handler/runtime/deployment-runtime.js'
             (source / missing).unlink()
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
@@ -163,7 +163,7 @@ class PacketTests(unittest.TestCase):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes((ROOT / name).read_bytes())
-            adapter = root / 'cloud-functions/webhook-handler/deployment-runtime.js'
+            adapter = root / 'cloud-functions/webhook-handler/runtime/deployment-runtime.js'
             adapter.unlink()
             canary = root / 'unrelated.txt'
             canary.write_text('UNRELATED_FIXTURE')

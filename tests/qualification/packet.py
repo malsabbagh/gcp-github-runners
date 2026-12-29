@@ -12,7 +12,7 @@ import re
 SOURCE_FILES = (
     'deployment/archive-manifest.json', 'deployment/archive-source-map.json',
     'deployment/dependency-inventory.json', 'packaging/worker-image-source.json',
-    'docker/runner-release.json', 'cloud-functions/webhook-handler/deployment-runtime.js',
+    'docker/runner-release.json', 'cloud-functions/webhook-handler/runtime/deployment-runtime.js',
 )
 PREREQUISITES = {
     'source-contracts': 'source', 'dependency-disposition': 'decision',

@@ -8,7 +8,7 @@ import urllib.error
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "cloud-functions/webhook-handler/provision-runner.py"
+SOURCE = ROOT / "cloud-functions/webhook-handler/provisioning/provision-runner.py"
 spec = importlib.util.spec_from_file_location("provision", SOURCE)
 provision = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provision)
@@ -449,7 +449,7 @@ class ProvisionTests(unittest.TestCase):
         key, name = provision.allocation(*fields)
         script = "const {identity}=require(process.argv[1]); console.log(JSON.stringify(identity(JSON.parse(process.argv[2]))));"
         event = dict(zip(["repo_owner", "repo_name", "run_id", "job_id", "run_attempt"], fields))
-        node = json.loads(subprocess.check_output(["node", "-e", script, str(ROOT / "cloud-functions/webhook-handler/provisioning-state.js"), json.dumps(event)], text=True))
+        node = json.loads(subprocess.check_output(["node", "-e", script, str(ROOT / "cloud-functions/webhook-handler/provisioning/provisioning-state.js"), json.dumps(event)], text=True))
         self.assertEqual({"key": key, "name": name}, node)
         self.assertLessEqual(len(name), 63)
 

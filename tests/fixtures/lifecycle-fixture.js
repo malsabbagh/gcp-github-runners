@@ -1,5 +1,5 @@
 'use strict';
-const {identity}=require('../../cloud-functions/webhook-handler/job-identity');
+const {identity}=require('../../cloud-functions/webhook-handler/admission/job-identity');
 const {knownReceipt,binding}=require('../../cloud-functions/cleanup-function/allocation-lifecycle');
 function fixture({status='RUNNING',runnerAbsent=false}={}) {
   const event={repo_owner:'example-owner',repo_name:'example-repository',run_id:'10',job_id:'20',run_attempt:'1',labels:['self-hosted','private-one-job']};

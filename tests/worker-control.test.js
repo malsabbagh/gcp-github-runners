@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {fixture}=require('./fixtures/lifecycle-fixture');
-const {createWorkerControl}=require('../cloud-functions/webhook-handler/worker-control');
+const {createWorkerControl}=require('../cloud-functions/webhook-handler/worker-control/worker-control');
 const cfg={PROJECT_ID:'example-project',DEFAULT_ZONE:'us-central1-a',WORKER_SERVICE_ACCOUNT:'worker@example-project.iam.gserviceaccount.com',WORKER_SERVICE_ACCOUNT_UNIQUE_ID:'123456789012345678901'};
 const response=()=>({statusCode:0,body:null,set(){return this;},status(n){this.statusCode=n;return this;},json(body){this.body=body;return this;}});
 function controlFixture(options={}) {

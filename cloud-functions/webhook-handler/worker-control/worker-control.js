@@ -1,6 +1,6 @@
 'use strict';
 const {isDeepStrictEqual: equal} = require('node:util');
-const {knownReceipt, terminalProof, binding} = require('../cleanup-function/allocation-lifecycle');
+const {knownReceipt, terminalProof, binding} = require('../../cleanup-function/allocation-lifecycle');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value,k));
 const envelope = record => ({version:1,dispatchId:record.dispatchId,phase:record.phase,binding:record.binding,evidenceSha256:record.evidenceSha256});

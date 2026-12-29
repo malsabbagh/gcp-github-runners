@@ -44,7 +44,8 @@ for (const workspace of ['webhook-handler', 'cleanup-function']) {
   const directory = path.join(output, `jest-${workspace}`);
   run(process.execPath, [require.resolve('jest/bin/jest'), '--runInBand', '--coverage',
     '--coverageProvider=v8', '--coverageReporters=json', `--coverageDirectory=${directory}`,
-    '--collectCoverageFrom=*.js', '--collectCoverageFrom=!*.test.js',
+    '--collectCoverageFrom=**/*.js', '--collectCoverageFrom=!**/*.test.js',
+    '--collectCoverageFrom=!**/node_modules/**', '--collectCoverageFrom=!**/coverage/**',
     '--collectCoverageFrom=!test-*.js'], path.join(root, 'cloud-functions', workspace));
   maps.push(path.join(directory, 'coverage-final.json'));
 }

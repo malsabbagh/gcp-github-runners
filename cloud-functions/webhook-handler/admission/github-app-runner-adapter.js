@@ -1,5 +1,5 @@
 'use strict';
-const { BootstrapDenied, BootstrapMintFailure, saneNow } = require('./allocation-bootstrap-store');
+const { BootstrapDenied, BootstrapMintFailure, saneNow } = require('../bootstrap/allocation-bootstrap-store');
 const { validRegisteredLabels: validLabels } = require('./runner-labels');
 function unavailable() { throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE'); }
 function createSecretManagerPrivateKeyProvider({ secretVersion, secretManagerClient }) {

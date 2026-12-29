@@ -1,5 +1,5 @@
 'use strict';
-const {authorityConfiguration, principalRole, validRequest} = require('./management-http');
+const {authorityConfiguration, principalRole, validRequest} = require('../runtime/management-http');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function createScheduledRecovery({firestore, recovery, retirement, dispatcher, waitingRecovery, enabled = false, batchSize = 20,
                                   authenticateInvocation = async () => null,

@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test');const assert=require('node:assert/strict');
-const {createProductionDeployment,createGoogleInvocationVerifier,readReadiness}=require('../cloud-functions/webhook-handler/deployment-runtime');
+const {createProductionDeployment,createGoogleInvocationVerifier,readReadiness}=require('../cloud-functions/webhook-handler/runtime/deployment-runtime');
 const response=()=>({code:0,body:null,set(){return this;},status(n){this.code=n;return this;},json(body){this.body=body;return this;}});
 const request=path=>({path,originalUrl:path,method:'POST',get:()=>null,is:()=>true,rawBody:Buffer.from('{}'),body:{}});
 test('registered Node24 function target uses Functions Framework without provider initialization',()=> {
@@ -54,7 +54,7 @@ test('enabled production routes compose exactly once with shared provider client
   assert.deepEqual(calls,['webhook','bootstrap','management','worker','worker']);assert.equal(constructions,1);assert.equal(options.firestore,clients.firestore);assert.equal(options.compute,clients.compute);assert.equal(options.environment.GITHUB_REPO_NAME,'repo');assert.equal(options.transportGuard({get:()=> 'Bearer '+'a'.repeat(80)}),true);assert.equal(options.transportGuard({get:()=> 'Bearer malformed'}),false);
 });
 test('portable configuration rejects ambient/private fallbacks and unsafe bounds and identity combinations',()=> {
-  const {readInfrastructureConfiguration,validateConfiguration}=require('../cloud-functions/webhook-handler/infrastructure-config');
+  const {readInfrastructureConfiguration,validateConfiguration}=require('../cloud-functions/webhook-handler/runtime/infrastructure-config');
   const valid={GOOGLE_CLOUD_PROJECT:'example-project',DEFAULT_ZONE:'europe-west10-a',INSTANCE_TEMPLATE_NAME:'one-job-template',MAX_RUNNER_VMS:'2',FIRESTORE_DATABASE_ID:'runner-state',VM_CREATION_TIMEOUT_SECONDS:'600',GITHUB_WEBHOOK_SECRET_VERSION:'projects/example-project/secrets/webhook/versions/1',BUILDER_IMAGE:'gcr.io/example-project/builder@sha256:'+'a'.repeat(64),WORKER_SERVICE_ACCOUNT:'worker@example-project.iam.gserviceaccount.com',WORKER_SERVICE_ACCOUNT_UNIQUE_ID:'123456789012345678901',ALLOCATION_BROKER_URL:'https://controller.example/bootstrap',GITHUB_REPO_OWNER:'example',GITHUB_REPO_NAME:'repo',CLOUDBUILD_SERVICE_ACCOUNT:'provisioner@example-project.iam.gserviceaccount.com'};
   assert.equal(readInfrastructureConfiguration(valid).DEFAULT_ZONE,'europe-west10-a');
   assert.equal(readInfrastructureConfiguration(valid).RUNNERS_PER_VM,1);

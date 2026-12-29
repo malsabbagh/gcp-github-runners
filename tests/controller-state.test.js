@@ -1,8 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { coordinator, identity } = require('../cloud-functions/webhook-handler/provisioning-state');
-const { createBootstrapRuntime } = require('../cloud-functions/webhook-handler/bootstrap-runtime');
+const { coordinator, identity } = require('../cloud-functions/webhook-handler/provisioning/provisioning-state');
+const { createBootstrapRuntime } = require('../cloud-functions/webhook-handler/bootstrap/bootstrap-runtime');
 
 function fixture({ records = {}, recovery, failTransaction = 0, createBuild,
   batchSize = 2, limit = 1 } = {}) {

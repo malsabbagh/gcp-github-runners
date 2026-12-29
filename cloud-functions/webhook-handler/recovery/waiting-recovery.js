@@ -1,5 +1,5 @@
 'use strict';
-const {identity} = require('./job-identity');
+const {identity} = require('../admission/job-identity');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Durable waiting demand lives outside the active VM pool. Rotate a bounded
 // query cursor even when capacity remains full; replay through the canonical

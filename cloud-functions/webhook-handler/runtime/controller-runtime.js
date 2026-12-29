@@ -2,7 +2,7 @@
 const {createControllerProfile} = require('./controller-profile');
 const {createManagementHttpHandler, authorityConfiguration, principalRole} = require('./management-http');
 const {createInvocationAuthenticator} = require('./invocation-auth');
-const {createBootstrapRuntime} = require('./bootstrap-runtime');
+const {createBootstrapRuntime} = require('../bootstrap/bootstrap-runtime');
 
 // Pure deployment composition. Configuration/options are owner-supplied, never
 // copied from HTTP input. No clients, credentials, servers or SDKs are created.

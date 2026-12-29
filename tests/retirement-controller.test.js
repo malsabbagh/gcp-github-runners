@@ -2,7 +2,7 @@
 // Built-in runner only. Root composes the four pure modules before execution.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {identity} = require('../cloud-functions/webhook-handler/job-identity');
+const {identity} = require('../cloud-functions/webhook-handler/admission/job-identity');
 const {createRetirementController} = require('../cloud-functions/cleanup-function/retirement-controller');
 const {terminalProof} = require('../cloud-functions/cleanup-function/allocation-lifecycle');
 function fixture({vmStatus = 'TERMINATED', absent = false, approvedQuiescence = false,

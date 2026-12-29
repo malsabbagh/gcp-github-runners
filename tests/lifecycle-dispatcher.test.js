@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createLifecycleDispatcher} = require('../cloud-functions/cleanup-function/lifecycle-dispatcher');
 const {knownReceipt, binding} = require('../cloud-functions/cleanup-function/allocation-lifecycle');
-const {identity} = require('../cloud-functions/webhook-handler/job-identity');
+const {identity} = require('../cloud-functions/webhook-handler/admission/job-identity');
 function fixture(options = {}) {
   const event = {repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '10', job_id: '20', run_attempt: '1'};
   const {key, name} = identity(event), labels = ['self-hosted', 'private-one-job'];

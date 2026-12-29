@@ -7,8 +7,8 @@ const {
   createProductionProvisioner,
   deterministicRequestId,
   validateTemplate,
-} = require('../cloud-functions/webhook-handler/direct-provisioner');
-const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/allocation-recovery');
+} = require('../cloud-functions/webhook-handler/provisioning/direct-provisioner');
+const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
 const { createProvisionerDeployment } = require('../controller-entry');
 
 const KEY = 'a'.repeat(64);
