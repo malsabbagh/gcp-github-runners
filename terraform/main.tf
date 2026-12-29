@@ -1,6 +1,10 @@
 locals {
-  function_name  = "${var.name_prefix}-controller"
-  controller_url = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
+  function_name    = "${var.name_prefix}-controller"
+  provisioner_name = "${var.name_prefix}-provisioner"
+  controller_url   = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
+  provisioner_url  = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
+  queue_name       = "${var.name_prefix}-provisioning"
+  queue_path       = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
   secret_refs = {
     webhook = var.webhook_secret_version
     app_key = var.github_app_private_key_secret_version
@@ -46,13 +50,33 @@ locals {
     DISPATCH_ENABLED                    = tostring(var.runtime_readiness.dispatch_enabled)
     WORKER_DRAIN_QUALIFIED              = tostring(var.runtime_readiness.worker_drain_qualified)
     WORKER_STOP_QUALIFIED               = tostring(var.runtime_readiness.worker_stop_qualified)
+    PROVISIONING_TRANSPORT              = var.provisioning_transport
+    PROVISIONER_URL                     = local.provisioner_url
+    CLOUD_TASKS_QUEUE_PATH              = local.queue_path
+    CONTROLLER_SERVICE_ACCOUNT          = google_service_account.runtime["controller"].email
 
+    }, var.pilot_worker_max_runtime_seconds == null ? {} : {
+    PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
+  })
+  provisioner_environment = merge({
+    GOOGLE_CLOUD_PROJECT                 = var.project_id
+    DEFAULT_ZONE                         = var.zone
+    INSTANCE_TEMPLATE_NAME               = google_compute_instance_template.worker.name
+    FIRESTORE_DATABASE_ID                = google_firestore_database.state.name
+    WORKER_SERVICE_ACCOUNT               = google_service_account.runtime["worker"].email
+    WORKER_SERVICE_ACCOUNT_UNIQUE_ID     = google_service_account.runtime["worker"].unique_id
+    ALLOCATION_BROKER_URL                = "${local.controller_url}/bootstrap"
+    GITHUB_REPO_OWNER                    = var.repository_owner
+    GITHUB_REPO_NAME                     = var.repository_name
+    PROVISIONER_URL                      = local.provisioner_url
+    CLOUD_TASKS_QUEUE_PATH               = local.queue_path
+    CONTROLLER_SERVICE_ACCOUNT_UNIQUE_ID = google_service_account.runtime["controller"].unique_id
     }, var.pilot_worker_max_runtime_seconds == null ? {} : {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
   })
 }
 resource "google_project_service" "required" {
-  for_each           = toset(["compute.googleapis.com", "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
+  for_each           = toset(["compute.googleapis.com", "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "cloudtasks.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
   service            = each.value
   disable_on_destroy = false
 }
@@ -225,4 +249,72 @@ resource "google_compute_image_iam_member" "provisioner_boot_image" {
   image   = split("/", var.worker_image)[4]
   role    = "roles/compute.imageUser"
   member  = "serviceAccount:${google_service_account.runtime["provisioner"].email}"
+}
+
+resource "google_cloud_tasks_queue" "provisioning" {
+  name     = local.queue_name
+  location = var.region
+  rate_limits {
+    max_dispatches_per_second = 5
+    max_concurrent_dispatches = 5
+  }
+  retry_config {
+    max_attempts = 3
+    min_backoff  = "5s"
+    max_backoff  = "30s"
+  }
+  depends_on = [google_project_service.required]
+}
+
+resource "google_cloudfunctions2_function" "provisioner" {
+  name        = local.provisioner_name
+  location    = var.region
+  description = "Private direct Compute provisioner running solely as the provisioner service account"
+  build_config {
+    runtime           = "nodejs24"
+    entry_point       = "provisionerHttp"
+    docker_repository = module.controller.function_images_repository_id
+    service_account   = "projects/${var.project_id}/serviceAccounts/${var.function_build_service_account}"
+    source {
+      storage_source {
+        bucket = module.controller.source_bucket_name
+        object = module.controller.source_object_name
+      }
+    }
+  }
+  service_config {
+    service_account_email            = google_service_account.runtime["provisioner"].email
+    available_memory                 = "512M"
+    timeout_seconds                  = 120
+    max_instance_count               = 5
+    max_instance_request_concurrency = 1
+    ingress_settings                 = "ALLOW_INTERNAL_ONLY"
+    environment_variables            = local.provisioner_environment
+  }
+  depends_on = [module.iam, module.controller, google_project_service.required]
+}
+
+# Only the controller identity may enqueue tasks and invoke the private provisioner.
+resource "google_cloud_run_v2_service_iam_member" "controller_invoke_provisioner" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloudfunctions2_function.provisioner.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.runtime["controller"].email}"
+}
+
+resource "google_cloud_tasks_queue_iam_member" "controller_enqueue_provisioning" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_tasks_queue.provisioning.name
+  role     = "roles/cloudtasks.enqueuer"
+  member   = "serviceAccount:${google_service_account.runtime["controller"].email}"
+}
+
+# Allows Cloud Tasks to mint OIDC tokens as the controller SA when dispatching
+# to the private provisioner. Controller still has zero actAs on the worker SA.
+resource "google_service_account_iam_member" "controller_self_oidc" {
+  service_account_id = google_service_account.runtime["controller"].name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.runtime["controller"].email}"
 }

@@ -30,6 +30,8 @@ output "infrastructure_config" {
     worker_service_account_unique_id      = google_service_account.runtime["worker"].unique_id
     webhook_url                           = "${local.controller_url}/webhook"
     controller_url                        = local.controller_url
+    provisioner_url                       = local.provisioner_url
+    provisioning_transport                = var.provisioning_transport
     runtime_environment                   = local.runtime_environment
     scheduler_paused                      = var.scheduler_paused
 

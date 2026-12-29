@@ -64,7 +64,10 @@ test('portable configuration rejects ambient/private fallbacks and unsafe bounds
     assert.equal(cfg.RUNNERS_PER_VM,Number(count));
     validateConfiguration(env,cfg);
   }
-  for(const patch of [{BOOTSTRAP_TTL_MS:'0'},{BOOTSTRAP_TTL_MS:'900001'},{RECONCILIATION_BATCH_SIZE:'101'},{RECONCILIATION_BATCH_SIZE:'1.5'},{MAX_RUNNER_VMS:'0'},{DEFAULT_ZONE:'us-central1-a;anything'},{BUILDER_IMAGE:'latest'},{RUNNERS_PER_VM:'0'},{RUNNERS_PER_VM:'17'},{RUNNERS_PER_VM:'1.5'},{RUNNERS_PER_VM:'02'},{CLOUDBUILD_SERVICE_ACCOUNT:valid.WORKER_SERVICE_ACCOUNT},{GITHUB_WEBHOOK_SECRET_VERSION:'projects/other-project/secrets/webhook/versions/1'},{WORKER_SERVICE_ACCOUNT:'worker@other-project.iam.gserviceaccount.com'}]) {
+  for(const patch of [{BOOTSTRAP_TTL_MS:'0'},{BOOTSTRAP_TTL_MS:'900001'},{RECONCILIATION_BATCH_SIZE:'101'},{RECONCILIATION_BATCH_SIZE:'1.5'},{MAX_RUNNER_VMS:'0'},{DEFAULT_ZONE:'us-central1-a;anything'},{BUILDER_IMAGE:'latest'},{RUNNERS_PER_VM:'0'},{RUNNERS_PER_VM:'17'},{RUNNERS_PER_VM:'1.5'},{RUNNERS_PER_VM:'02'},{PROVISIONING_TRANSPORT:'invalid'},{PROVISIONING_TRANSPORT:'cloud_run_direct'},{PROVISIONING_TRANSPORT:'cloud_run_direct',PROVISIONER_URL:'https://provisioner.example/run',CLOUD_TASKS_QUEUE_PATH:'projects/example-project/locations/us-central1/queues/q'},{CONTROLLER_SERVICE_ACCOUNT:valid.WORKER_SERVICE_ACCOUNT},{CLOUDBUILD_SERVICE_ACCOUNT:valid.WORKER_SERVICE_ACCOUNT},{GITHUB_WEBHOOK_SECRET_VERSION:'projects/other-project/secrets/webhook/versions/1'},{WORKER_SERVICE_ACCOUNT:'worker@other-project.iam.gserviceaccount.com'}]) {
     const env={...valid,...patch};assert.throws(()=>validateConfiguration(env,readInfrastructureConfiguration(env)));
   }
+  const directEnv={...valid,PROVISIONING_TRANSPORT:'cloud_run_direct',PROVISIONER_URL:'https://provisioner.example/run',CLOUD_TASKS_QUEUE_PATH:'projects/example-project/locations/us-central1/queues/runner-provisioning',CONTROLLER_SERVICE_ACCOUNT:'controller@example-project.iam.gserviceaccount.com'};
+  assert.equal(readInfrastructureConfiguration(directEnv).PROVISIONING_TRANSPORT,'cloud_run_direct');
+  validateConfiguration(directEnv,readInfrastructureConfiguration(directEnv));
 });

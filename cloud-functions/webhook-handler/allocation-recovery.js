@@ -240,12 +240,17 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         // Missing legacy flags and true flags never imply definitive absence.
         if (state.entry.creationStarted !== false) return result('preserved', 'compute-creation-outcome-unknown');
         if (typeof state.entry.buildId !== 'string' || !state.entry.buildId) return result('preserved', 'submission-ownership-unknown');
-        let response;
-        try { response = await cloudBuild.getBuild({ projectId: project, id: state.entry.buildId }); }
-        catch (_) { return result('preserved', 'build-inspection-unknown'); }
-        const build = Array.isArray(response) && response[0];
-        if (!build || build.id !== state.entry.buildId || build.projectId !== project || !FAILED_BUILDS.has(build.status))
-          return result('preserved', 'accepted-or-unknown-build-charged');
+        if (state.entry.buildId.startsWith('direct:')) {
+          if (state.entry.provisionerTerminalFailure !== true)
+            return result('preserved', 'accepted-or-unknown-build-charged');
+        } else {
+          let response;
+          try { response = await cloudBuild.getBuild({ projectId: project, id: state.entry.buildId }); }
+          catch (_) { return result('preserved', 'build-inspection-unknown'); }
+          const build = Array.isArray(response) && response[0];
+          if (!build || build.id !== state.entry.buildId || build.projectId !== project || !FAILED_BUILDS.has(build.status))
+            return result('preserved', 'accepted-or-unknown-build-charged');
+        }
         // No provider side effect follows. A second exact GET narrows the read
         // race; it cannot make Compute and Firestore an atomic transaction.
         if ((await live(state.entry)).kind !== 'absent') return result('preserved', 'absence-no-longer-confirmed');
