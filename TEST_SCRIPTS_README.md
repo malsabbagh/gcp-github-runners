@@ -17,7 +17,7 @@ terraform -chdir=terraform validate -no-color
 terraform -chdir=terraform test -no-color
 ```
 
-`npm test` runs the complete built-in Node suite, full webhook and cleanup Jest suites, and `scripts/test-python.py`, which discovers every Python regression directory and fails if any test is skipped. The [CI workflow](.github/workflows/ci.yml) uses the same complete regression scope. It also checks JavaScript/Python/Bash and PowerShell syntax, uses read-only repository permissions and performs no cloud deployment, Pages publication or provider inference.
+`npm test` runs the complete built-in Node suite, full webhook and cleanup Jest suites, and `scripts/test-python.py`, which discovers every Python regression directory and fails if any test is skipped. The [CI workflow](.github/workflows/ci.yml) uses the same complete regression scope; see [CI and offline qualification](docs/CI_AND_QUALIFICATION.md) for automation guarantees and what green CI does not qualify. It also checks JavaScript/Python/Bash and PowerShell syntax, uses read-only repository permissions and performs no cloud deployment, Pages publication or provider inference.
 
 The built-in Node suites cover controller composition, durable allocation/recovery, bootstrap identity, actual-job association, invocation authentication, retirement, worker control and archive closure. Workspace Jest suites cover webhook and cleanup source. Python covers embedded provisioner, setup tooling, lifecycle helpers and worker behavior with controlled synthetic clients.
 
