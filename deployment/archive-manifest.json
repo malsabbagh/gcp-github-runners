@@ -16,7 +16,7 @@
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "9d5c87b13236be841f51d50596654d5424d69af6ae3b0abd7496720c3cc57a23"
+      "sha256": "8e0c85bd817bc0e5cf66647a67adab2b1e1d98f362b1b5f077ff267ca3847d40"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -84,11 +84,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
-      "sha256": "6bf99f3630da63f6e41efc109b17207a0d1e508decaff86c984b59d9dcb6ebc3"
+      "sha256": "6a26f0dcea8491315fb07571644d549bb34798633a0b165ac7e9c78a1f06883c"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/scheduled-recovery.js",
-      "sha256": "3a17c76efb5ea54a93de6489e49a83c6dc37e79d13d6ed7689f0c07177a752a5"
+      "sha256": "3ec2d811d377b9ed327514a9f7a5fc22e808c125fda8a3a456e3e1e4f5ed3423"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/waiting-recovery.js",

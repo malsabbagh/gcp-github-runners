@@ -197,3 +197,26 @@ test('unknown status from post-drain or final retirement increments failures',as
     assert.deepEqual(f.calls.map(x=>x[0]),['hydrate','retire','requestDrain','dispatch','prepareStop','dispatch','retire']);
   }
 });
+test('scheduler invokes retireUnbootstrapped when ownershipRequest is null and logs retired outcome',async()=>{
+  const logs=[];
+  const f=fixture();
+  const unbootstrapped={state:'pending',token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project};
+  const scheduler=createScheduledRecovery({...authority,firestore:{collection:name=>({doc:id=>({key:name+'/'+id})}),
+    runTransaction:async body=>{
+      const writes=[];
+      const result=await body({get:async ref=>{const data=f.docs.get(ref.key);return{exists:data!==undefined,data:()=>structuredClone(data)};},
+        set:(ref,data)=>{writes.push([ref.key,structuredClone(data)]);}});
+      for(const [k,d] of writes)f.docs.set(k,d);return result;
+    }},recovery:f.recovery,retirement:{...f.retirement,retireUnbootstrapped:async req=>{f.calls.push(['unbootstrapped',req]);return{status:'retired',mode:'unbootstrapped'};}},
+    dispatcher:f.dispatcher,enabled:true,batchSize:2,authenticateInvocation:async()=>principal,logger:entry=>logs.push(entry)});
+  f.setEntries({[f.keys[0]]:unbootstrapped});
+  assert.deepEqual(await scheduler.runScheduled({}),{status:'completed',processed:1,failures:0});
+  assert.deepEqual(f.calls,[['hydrate',f.keys[0]],['unbootstrapped',{key:f.keys[0],token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project}]]);
+  assert.deepEqual(logs,[{event:'stuck_allocation_recovery',allocationId:f.keys[0],outcome:'unbootstrapped_retired'}]);
+});
+test('scheduler increments failures when retireUnbootstrapped returns unexpected status',async()=>{
+  const f=fixture();
+  f.setEntries({[f.keys[0]]:{state:'pending',token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project}});
+  f.retirement.retireUnbootstrapped=async()=>({status:'bogus'});
+  assert.deepEqual(await f.scheduler.runScheduled({}),{status:'completed',processed:1,failures:1});
+});

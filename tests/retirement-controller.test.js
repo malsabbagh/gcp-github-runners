@@ -231,3 +231,140 @@ test('actual proof changing during final orphan provider observations prevents d
     assert.ok(f.poolEntry()); assert.ok(!f.calls.includes('runner.delete')); assert.ok(!f.calls.includes('compute.delete'));
   }
 });
+
+function unbootstrappedFixture({vmStatus = 'RUNNING', absent = false, approvedQuiescence = true,
+                                state = 'pending', demandDone = false, jobDone = false,
+                                executedBy = undefined, expiresAtMs = 1000, now = 2000,
+                                runners = [], metadataToken, extraEntries = {},
+                                entryPatch = {}, jobPatch = {}, deleteRemovesVm = true} = {}) {
+  const ownerEvent = {repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '30', job_id: '40', run_attempt: '1'};
+  const {key, name} = identity(ownerEvent);
+  const token = '11111111-1111-4111-8111-111111111111';
+  const entry = {name, token, zone: 'zone-a', project: 'example-project', state,
+    demandDone, bootstrapExpiresAtMs: expiresAtMs, creationStarted: true, ...entryPatch};
+  const job = {done: jobDone, state: jobDone ? 'completed' : 'pending', event: JSON.stringify(ownerEvent),
+    ...(executedBy ? {executedBy} : {}), ...jobPatch};
+  const pool = {entries: JSON.stringify({[key]: entry, ...extraEntries})};
+  const calls = [];
+  const firestore = {doc: docName => ({name: docName}), runTransaction: async body => body({
+    get: async ref => ({exists: true, data: () => structuredClone(ref.name.startsWith('provisioning_pools/') ? pool : job)}),
+    set: (ref, data, options) => {
+      const target = ref.name.startsWith('provisioning_pools/') ? pool : job;
+      if (!options?.merge) Object.keys(target).forEach(k => delete target[k]);
+      Object.assign(target, structuredClone(data));
+    }})};
+  let vm = absent ? undefined : {id: '55555', name, status: vmStatus,
+    creationTimestamp: '2026-12-30T10:00:00Z', zone: 'projects/example-project/zones/zone-a',
+    labels: {purpose: 'github-runner'},
+    metadata: {items: [{key: 'allocation-key', value: key}, {key: 'reservation-token', value: metadataToken || token}]}};
+  const compute = {
+    get: async () => {calls.push('compute.get'); if (!vm) throw {code: 5}; return [structuredClone(vm)];},
+    delete: async () => {calls.push('compute.delete'); if (deleteRemovesVm) vm = undefined;},
+    stop: async () => {throw Error('stop must never execute');}
+  };
+  let currentRunners = runners;
+  const runnerAdapter = {
+    listRunnerPage: async ({page, perPage}) => {
+      calls.push('runner.list');
+      return {total_count: currentRunners.length, runners: structuredClone(currentRunners.slice((page - 1) * perPage, page * perPage))};
+    },
+    inspectOwnedRunner: async () => ({status: 'absent'}),
+    deregisterOwnedRunner: async () => {throw Error('deregister must never execute');}
+  };
+  const controller = createRetirementController({firestore, compute, runnerAdapter,
+    projectId: entry.project, repositoryOwner: ownerEvent.repo_owner, repositoryName: ownerEvent.repo_name,
+    approvedQuiescence, clock: () => now});
+  const request = {key, name, token, zone: entry.zone, project: entry.project};
+  return {key, name, token, entry, job, pool, controller, request, calls,
+    poolEntry: () => JSON.parse(pool.entries)[key],
+    setAbsent: () => {vm = undefined;}};
+}
+
+test('retireUnbootstrapped deletes expired owned VM and releases slot with archived prior history', async () => {
+  const f = unbootstrappedFixture({
+    expiresAtMs: 1000, now: 2000,
+    jobPatch: {
+      bootstrapHistory: JSON.stringify([{reservationToken: '99999999-9999-4999-8999-999999999999', instanceId: '1', bootstrap: {state: 'issued'}}]),
+      cleanup: JSON.stringify({state: 'retired', allocation: {token: '99999999-9999-4999-8999-999999999999'}}),
+    }
+  });
+  const res = await f.controller.retireUnbootstrapped(f.request);
+  assert.deepEqual(res, {status: 'retired', mode: 'unbootstrapped'});
+  assert.equal(f.poolEntry(), undefined);
+  assert.equal(f.job.state, 'waiting');
+  assert.equal(JSON.parse(f.job.cleanup).mode, 'unbootstrapped');
+  assert.equal(JSON.parse(f.job.cleanup).reason, 'unbootstrapped_bootstrap_expired');
+  assert.ok(f.calls.includes('compute.delete'));
+});
+
+test('retireUnbootstrapped handles async VM deletion across two ticks via durable delete mark', async () => {
+  const f = unbootstrappedFixture({expiresAtMs: 1000, now: 2000, deleteRemovesVm: false});
+  const first = await f.controller.retireUnbootstrapped(f.request);
+  assert.deepEqual(first, {status: 'preserved', reason: 'unbootstrapped_delete_in_progress'});
+  assert.equal(f.poolEntry().state, 'retiring');
+  assert.equal(f.poolEntry().unbootstrappedDeleteRequestedAtMs, 2000);
+  f.setAbsent();
+  const second = await f.controller.retireUnbootstrapped(f.request);
+  assert.deepEqual(second, {status: 'retired', mode: 'unbootstrapped'});
+  assert.equal(f.poolEntry(), undefined);
+});
+
+test('retireUnbootstrapped retires unexpired VM when demand is closed', async () => {
+  for (const opts of [
+    {demandDone: true, expectedState: 'waiting'},
+    {jobDone: true, expectedState: 'completed'},
+    {executedBy: 'other-runner', expectedState: 'associated'},
+  ]) {
+    const f = unbootstrappedFixture({expiresAtMs: 9000, now: 1000, ...opts});
+    const res = await f.controller.retireUnbootstrapped(f.request);
+    assert.deepEqual(res, {status: 'retired', mode: 'unbootstrapped'});
+    assert.equal(f.poolEntry(), undefined);
+    assert.equal(f.job.state, opts.expectedState);
+    assert.equal(JSON.parse(f.job.cleanup).reason, 'unbootstrapped_demand_done');
+  }
+});
+
+test('retireUnbootstrapped fails closed on all guard conditions', async () => {
+  // Invalid request / unapproved quiescence
+  assert.equal((await unbootstrappedFixture().controller.retireUnbootstrapped({bad: true})).reason, 'invalid_unbootstrapped_request');
+  assert.equal((await unbootstrappedFixture({approvedQuiescence: false}).controller.retireUnbootstrapped(
+    unbootstrappedFixture().request)).reason, 'unbootstrapped_quiescence_unapproved');
+  // Unexpired & open demand
+  let f = unbootstrappedFixture({expiresAtMs: 9000, now: 1000, demandDone: false});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_still_eligible');
+  // Submitting & demandDone before expiry stays protected until expiry
+  f = unbootstrappedFixture({state: 'submitting', demandDone: true, expiresAtMs: 9000, now: 1000});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_still_eligible');
+  // Absent before expiry without delete mark guards GCE creation propagation race
+  f = unbootstrappedFixture({absent: true, demandDone: true, expiresAtMs: 9000, now: 1000});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_creation_in_flight');
+  assert.ok(!f.calls.includes('compute.delete'));
+  // Matching GitHub runner present
+  f = unbootstrappedFixture();
+  f = unbootstrappedFixture({runners: [{id: 91, name: f.name, busy: false, labels: []}]});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_runner_unexpectedly_present');
+  assert.ok(!f.calls.includes('compute.delete'));
+  // Mismatched VM metadata reservation token
+  f = unbootstrappedFixture({metadataToken: '99999999-9999-4999-8999-999999999999'});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_instance_mismatch');
+  assert.ok(!f.calls.includes('compute.delete'));
+  // Shared multi-runner VM or reusedVm
+  f = unbootstrappedFixture({entryPatch: {reusedVm: true}});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_shared_vm_preserved');
+  const sibRef = unbootstrappedFixture();
+  f = unbootstrappedFixture({extraEntries: {['b'.repeat(64)]: {name: sibRef.name, zone: 'zone-a', project: 'example-project'}}});
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_shared_vm_preserved');
+  // Current bootstrap proof or matching/malformed archive
+  for (const patch of [
+    {entryPatch: {bootstrap: {state: 'claimed'}}},
+    {jobPatch: {bootstrap: '{}'}},
+    {jobPatch: {bootstrapHistory: '{bad'}},
+    {jobPatch: {bootstrapHistory: JSON.stringify([{reservationToken: '11111111-1111-4111-8111-111111111111'}])}},
+    {jobPatch: {cleanup: JSON.stringify({state: 'retired', allocation: {token: '11111111-1111-4111-8111-111111111111'}})}},
+    {jobPatch: {cleanup: JSON.stringify({state: 'retiring'})}},
+  ]) {
+    f = unbootstrappedFixture(patch);
+    assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_proof_present');
+    assert.ok(!f.calls.includes('compute.delete'));
+  }
+});

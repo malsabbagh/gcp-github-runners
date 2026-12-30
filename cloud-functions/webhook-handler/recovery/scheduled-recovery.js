@@ -90,8 +90,21 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             const entry = await currentEntry(key);
             if (!entry) continue;
             let request = ownershipRequest(key, entry);
-            // Unknown incarnation/claim is not invented or passed to an adapter.
-            if (!request || !retirement) continue;
+            // Unknown incarnation/claim is not invented or passed to normal lifecycle
+            // drain/stop. Only an expired or demand-closed unbootstrapped VM can retire.
+            if (!request) {
+              if (retirement && typeof retirement.retireUnbootstrapped === 'function') {
+                const unbootstrapped = await retirement.retireUnbootstrapped({
+                  key, token: entry.token, name: entry.name, zone: entry.zone, project: entry.project});
+                if (!object(unbootstrapped) || !['retired', 'preserved'].includes(unbootstrapped.status))
+                  throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+                if (unbootstrapped.status === 'retired' && typeof logger === 'function') {
+                  logger({event: 'stuck_allocation_recovery', allocationId: key, outcome: 'unbootstrapped_retired'});
+                }
+              }
+              continue;
+            }
+            if (!retirement) continue;
             if (entry.state === 'orphaned' || entry.recovery?.state === 'orphaned') {
               if (typeof retirement.reconcileOrphan === 'function') await retirement.reconcileOrphan(request);
               continue;
