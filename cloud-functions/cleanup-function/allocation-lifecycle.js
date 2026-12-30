@@ -3,6 +3,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {createHash} = require('node:crypto');
 const {validatedActualCompletion} = require('../webhook-handler/worker-control/actual-job-association');
 const {identity} = require('../webhook-handler/admission/job-identity');
+const {createRepositoryScope} = require('../shared-domain/allocation-domain');
 const parse = value => typeof value === 'string' ? JSON.parse(value) : null;
 const id = value => /^[1-9][0-9]*$/.test(String(value)) && Number.isSafeInteger(Number(value));
 const instanceId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
@@ -31,35 +32,40 @@ function readKnownReceipt({entry, job}, {allowClaimed = false} = {}) {
   return {claimId: receipt.claimId, runnerId: Number(identity.id), runnerName: identity.name,
     labels: [...identity.labels], receiptSha256: createHash('sha256').update(JSON.stringify(receipt)).digest('hex')};
 }
-function legacyReservedCompletion({entry, job}, repositoryOwner, repositoryName) {
+function legacyReservedCompletion({entry, job}, repositoryOwner, repositoryName, allowedRepositories) {
   const receipt = knownReceipt({entry, job});
   if (!receipt || entry.actualJob || job.actualJob || job.actualCompletion ||
       entry.demandDone !== true || job.done !== true) return false;
   const completion = parse(job.completion), event = parse(job.event);
+  const repoScope = createRepositoryScope(allowedRepositories || [{owner: repositoryOwner, repo: repositoryName}]);
   const sameId = (a, b) => id(a) && id(b) && String(a) === String(b);
   return typeof event?.repo_owner === 'string' && typeof event?.repo_name === 'string' &&
-    event.repo_owner.toLowerCase() === repositoryOwner.toLowerCase() &&
-    event.repo_name.toLowerCase() === repositoryName.toLowerCase() &&
+    repoScope.includes(event.repo_owner, event.repo_name) &&
     completion?.verifiedWebhook === true && sameId(completion.runnerId, receipt.runnerId) &&
     completion.runnerName === receipt.runnerName && completion.repositoryOwner === event.repo_owner &&
     completion.repositoryName === event.repo_name && sameId(completion.jobId, event.job_id) &&
     sameId(completion.runId, event.run_id) && sameId(completion.runAttempt, event.run_attempt || 1);
 }
-function readTerminalProof(state, repositoryOwner, repositoryName) {
+function readTerminalProof(state, repositoryOwner, repositoryName, allowedRepositories) {
   if (!['active', 'retiring', 'orphaned'].includes(state.entry?.state) ||
       !knownReceipt(state)) return false;
-  const owner = identity(parse(state.job.event));
+  const ownerEvent = parse(state.job.event);
+  const owner = identity(ownerEvent);
   const isReusedSlot = state.entry.reusedVm === true &&
     Number.isSafeInteger(state.entry.runnersPerVm) && state.entry.runnersPerVm > 1 &&
     typeof state.entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(state.entry.hostAllocationKey);
   if (owner.key !== state.key || (!isReusedSlot && owner.name !== state.entry.name)) return false;
+  const repoScope = createRepositoryScope(allowedRepositories || [{owner: repositoryOwner, repo: repositoryName}]);
   const actual = state.entry.actualJob;
   if (actual || state.job.actualJob || state.job.actualCompletion) {
     return typeof actual?.repositoryOwner === 'string' && typeof actual?.repositoryName === 'string' &&
-      actual.repositoryOwner.toLowerCase() === repositoryOwner.toLowerCase() &&
-      actual.repositoryName.toLowerCase() === repositoryName.toLowerCase() && validatedActualCompletion(state);
+      repoScope.includes(actual.repositoryOwner, actual.repositoryName) &&
+      typeof ownerEvent?.repo_owner === 'string' && typeof ownerEvent?.repo_name === 'string' &&
+      actual.repositoryOwner.toLowerCase() === ownerEvent.repo_owner.toLowerCase() &&
+      actual.repositoryName.toLowerCase() === ownerEvent.repo_name.toLowerCase() &&
+      validatedActualCompletion(state);
   }
-  return legacyReservedCompletion(state, repositoryOwner, repositoryName);
+  return legacyReservedCompletion(state, repositoryOwner, repositoryName, allowedRepositories);
 }
 function knownReceipt(...args) {try {return readKnownReceipt(...args);} catch (_) {return null;}}
 function terminalProof(...args) {try {return readTerminalProof(...args);} catch (_) {return false;}}

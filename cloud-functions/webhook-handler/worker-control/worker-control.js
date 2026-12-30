@@ -9,7 +9,7 @@ const SHUTDOWN_REASONS = new Set(['spot_preempted','normal_completion','controll
 // Worker identities have no Firestore authority. This controller-owned mailbox
 // only carries already consumed, terminal-proof-bound operations. A receipt is
 // authenticated by the managed-instance verifier, never request body flags.
-function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,repositoryOwner,repositoryName,enabled=false,clock=Date.now,logger=entry=>console.log(JSON.stringify(entry))}) {
+function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,repositoryOwner,repositoryName,allowedRepositories,enabled=false,clock=Date.now,logger=entry=>console.log(JSON.stringify(entry))}) {
   const allowedZones = new Set(Array.isArray(cfg.RUNNER_ZONES) && cfg.RUNNER_ZONES.length ? cfg.RUNNER_ZONES : [cfg.DEFAULT_ZONE]);
   async function transaction(key,fn) {
     if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) throw Error('CONTROL_INVALID');
@@ -25,7 +25,7 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
   }
   function context(state) {
     const receipt=knownReceipt(state),e=state.entry;
-    if (!receipt || !terminalProof(state,repositoryOwner,repositoryName) || e.project!==cfg.PROJECT_ID || !allowedZones.has(e.zone) ||
+    if (!receipt || !terminalProof(state,repositoryOwner,repositoryName,allowedRepositories) || e.project!==cfg.PROJECT_ID || !allowedZones.has(e.zone) ||
         e.workerServiceAccountEmail!==cfg.WORKER_SERVICE_ACCOUNT || e.workerServiceAccountUniqueId!==cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID) throw Error('CONTROL_UNKNOWN');
     const bound=binding(state.key,e,receipt);
     const lifecycle=e.lifecycle,mirror=typeof state.job.lifecycle==='string'?JSON.parse(state.job.lifecycle):null;

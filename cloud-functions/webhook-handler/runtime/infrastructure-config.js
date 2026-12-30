@@ -17,6 +17,7 @@ const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct", "cloud_build_legacy"]);
+const { parseAllowedRepositories } = require("../../shared-domain/allocation-domain");
 
 function parseRunnerZones(env, defaultZone) {
   if (env.RUNNER_ZONES_JSON === undefined) return Object.freeze([defaultZone]);
@@ -72,12 +73,20 @@ function readInfrastructureConfiguration(env = process.env) {
     PROVISIONER_URL: provisionerUrl,
     CLOUD_TASKS_QUEUE_PATH: cloudTasksQueuePath,
     CONTROLLER_SERVICE_ACCOUNT: controllerServiceAccount,
+    ...(env.ALLOWED_REPOS_JSON !== undefined
+      ? { ALLOWED_REPOSITORIES: parseAllowedRepositories(env, { requireAppConfig: false }) }
+      : (typeof env.GITHUB_REPO_OWNER === "string" && typeof env.GITHUB_REPO_NAME === "string"
+        ? { ALLOWED_REPOSITORIES: Object.freeze([Object.freeze({ owner: env.GITHUB_REPO_OWNER, repo: env.GITHUB_REPO_NAME })]) }
+        : {})),
   });
 }
 function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readInfrastructureConfiguration(env)) {
   if (env.RUNNERS_PER_VM !== undefined) bounded(env, "RUNNERS_PER_VM", 1, 16, 1);
   required(env, "GITHUB_REPO_OWNER", /^[A-Za-z0-9-]{1,39}$/);
   required(env, "GITHUB_REPO_NAME", /^[A-Za-z0-9_.-]{1,100}$/);
+  if (env.ALLOWED_REPOS_JSON !== undefined) {
+    parseAllowedRepositories(env, { requireAppConfig: Boolean(env.GITHUB_APP_ID) });
+  }
   required(env, "CLOUDBUILD_SERVICE_ACCOUNT", SA_EMAIL_RE);
   if (env.CLOUDBUILD_SERVICE_ACCOUNT === INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT) throw new Error("Build and worker identities must differ");
   if (INFRASTRUCTURE_CONFIG.CONTROLLER_SERVICE_ACCOUNT === INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT) throw new Error("Controller and worker identities must differ");

@@ -39,6 +39,7 @@ function createProvisionerDispatcher({
   vmCreationTimeoutSeconds = 600,
   allowedOwner,
   allowedRepo,
+  allowedRepositories,
   registeredLabels,
   requiredLabels,
   routingLabel,
@@ -120,6 +121,9 @@ function createProvisionerDispatcher({
         env: [
           'ACTION=queued', `REPO_OWNER=${owner}`, `REPO_NAME=${repo}`,
           `ALLOWED_OWNER=${allowedOwner}`, `ALLOWED_REPO=${allowedRepo}`,
+          ...(Array.isArray(allowedRepositories) && allowedRepositories.length > 1
+            ? [`ALLOWED_REPOS_JSON=${JSON.stringify(allowedRepositories.map(({ owner, repo }) => ({ owner, repo })))}`]
+            : []),
           `RUN_ID=${event.run_id}`, `JOB_ID=${event.job_id}`, `RUN_ATTEMPT=${event.run_attempt || '1'}`,
           `JOB_LABELS=${JSON.stringify(event.labels)}`, `REQUIRED_LABELS=${JSON.stringify(resolvedRequired)}`,
           `REGISTERED_LABELS=${JSON.stringify(resolvedRegistered)}`, `RUNNER_ROUTING_LABEL=${routingLabel}`,

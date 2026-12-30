@@ -55,7 +55,9 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         // below this point restores unused issuance or frees charged capacity.
         let material;
         try {
-          material = await github.mintJit({ runnerName: claimed.runnerName || claimed.name,
+          material = await github.mintJit({
+            repositoryOwner: claimed.repositoryOwner, repositoryName: claimed.repositoryName,
+            runnerName: claimed.runnerName || claimed.name,
             labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs });
         } catch (error) {
           if (error instanceof BootstrapMintFailure)

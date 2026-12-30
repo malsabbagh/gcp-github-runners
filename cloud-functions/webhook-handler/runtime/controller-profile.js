@@ -6,12 +6,14 @@ const { createActualJobAssociation } = require('../worker-control/actual-job-ass
 const { createAllocationRecovery } = require('../recovery/allocation-recovery');
 const { createLifecycleDispatcher } = require('../../cleanup-function/lifecycle-dispatcher');
 const { createScheduledRecovery } = require('../recovery/scheduled-recovery');
+const { createRepositoryScope, parseAllowedRepositories } = require('../../shared-domain/allocation-domain');
 
 // Source-only composition for the management identity. The caller supplies the
 // controller's existing clients and canonical labels; no parallel state store.
 // Real deployment, SDK and worker protocol qualification remain separate.
 function createControllerProfile({ infrastructureConfig, firestore, compute, cloudBuild,
-  environment, registeredLabels, transportGuard = () => false,
+  environment, registeredLabels, allowedRepositories: suppliedAllowedRepositories,
+  transportGuard = () => false,
   jitProviderLifetimeQualified = false, approvedQuiescence = false,
   runnerAdapter: injectedRunnerAdapter, workerControl,
   dispatchEnabled = false, workerDrainQualified = false, workerStopQualified = false,
@@ -24,35 +26,47 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
       !appConfig.privateKeyVersion.startsWith(`projects/${infrastructureConfig.PROJECT_ID}/`)) {
     throw new Error('CONTROLLER_PROFILE_INVALID');
   }
+  const repoScope = createRepositoryScope(
+    suppliedAllowedRepositories ||
+      (environment.ALLOWED_REPOS_JSON !== undefined
+        ? parseAllowedRepositories(environment, { requireAppConfig: true })
+        : [{ owner: repositoryOwner, repo: repositoryName, ...appConfig }])
+  );
   const bootstrap = createBootstrapRuntime({ infrastructureConfig, firestore,
-    repositoryOwner, repositoryName, registeredLabels,
+    repositoryOwner, repositoryName, allowedRepositories: repoScope.entries, registeredLabels,
     routingLabel: environment.RUNNER_ROUTING_LABEL, appConfig,
     transportGuard, jitProviderLifetimeQualified });
-  let adapter;
-  const getAdapter = () => {
-    if (!adapter) adapter = (async () => {
+  const adapters = new Map();
+  const getAdapter = (owner, repo) => {
+    const target = repoScope.find(owner || repositoryOwner, repo || repositoryName);
+    if (!target) throw new Error('CONTROLLER_PROFILE_INVALID');
+    const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
+    if (!adapters.has(adapterKey)) adapters.set(adapterKey, (async () => {
       const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
+      const resolved = { ...appConfig, ...target };
       const privateKeyProvider = createSecretManagerPrivateKeyProvider({
-        secretVersion: appConfig.privateKeyVersion,
+        secretVersion: resolved.privateKeyVersion,
         secretManagerClient: new SecretManagerServiceClient() });
-      return createGitHubAppRunnerAdapter({ ...appConfig, repositoryOwner,
-        repositoryName, privateKeyProvider });
-    })();
-    return adapter;
+      return createGitHubAppRunnerAdapter({ ...resolved, repositoryOwner: target.owner,
+        repositoryName: target.repo, privateKeyProvider });
+    })());
+    return adapters.get(adapterKey);
   };
   const runnerAdapter = injectedRunnerAdapter || {
-    async inspectOwnedRunner(input) { return (await getAdapter()).inspectOwnedRunner(input); },
-    async listRunnerPage(input) { return (await getAdapter()).listRunnerPage(input); },
-    async deregisterOwnedRunner(input) { return (await getAdapter()).deregisterOwnedRunner(input); }
+    async inspectOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).inspectOwnedRunner(input); },
+    async listRunnerPage(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).listRunnerPage(input); },
+    async deregisterOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).deregisterOwnedRunner(input); }
   };
   const retirement = createRetirementController({ firestore, compute, runnerAdapter,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
+    allowedRepositories: repoScope.entries,
     approvedQuiescence,workerStopQualified });
-  const association = createActualJobAssociation({ firestore, repositoryOwner, repositoryName });
+  const association = createActualJobAssociation({ firestore, repositoryOwner, repositoryName,
+    allowedRepositories: repoScope.entries });
   const recovery = createAllocationRecovery({ firestore, compute, cloudBuild,
     project: infrastructureConfig.PROJECT_ID, zone: infrastructureConfig.DEFAULT_ZONE,
     zones: infrastructureConfig.RUNNER_ZONES,
-    repositoryOwner, repositoryName,
+    repositoryOwner, repositoryName, allowedRepositories: repoScope.entries,
     workerServiceAccountEmail: infrastructureConfig.WORKER_SERVICE_ACCOUNT,
     workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
     brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
@@ -60,6 +74,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     registeredLabels, routingLabel: environment.RUNNER_ROUTING_LABEL });
   const dispatcher = createLifecycleDispatcher({firestore, compute, runnerAdapter, workerControl,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
+    allowedRepositories: repoScope.entries,
     dispatchEnabled, workerDrainQualified, workerStopQualified, approvedQuiescence});
   const waitingRecovery = require('../recovery/waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
   const scheduler = createScheduledRecovery({firestore, recovery, retirement, dispatcher,waitingRecovery,

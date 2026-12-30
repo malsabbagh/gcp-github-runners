@@ -7,7 +7,7 @@ const preserved = reason => ({status: 'preserved', reason, capacityReleased: fal
 // Qualification flags attest an external, authenticated, incarnation-fenced protocol.
 // They are not evidence supplied by an endpoint caller. No provider is constructed here.
 function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerControl,
-  repositoryOwner, repositoryName, projectId, dispatchEnabled = false,
+  repositoryOwner, repositoryName, allowedRepositories, projectId, dispatchEnabled = false,
   workerDrainQualified = false, workerStopQualified = false, approvedQuiescence = false,
   clock = Date.now, newDispatchId = randomUUID}) {
   const phases = ['drain', 'stop'];
@@ -44,7 +44,7 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
   }
   function validate(state, request, entries = null) {
     const receipt = knownReceipt(state), e = state.entry;
-    if (!receipt || !terminalProof(state, repositoryOwner, repositoryName) || e.project !== projectId) return null;
+    if (!receipt || !terminalProof(state, repositoryOwner, repositoryName, allowedRepositories) || e.project !== projectId) return null;
     const bound = binding(state.key, e, receipt);
     if (['key', 'token', 'name', 'zone', 'project', 'instanceId', 'instanceCreationTimestamp', 'claimId']
       .some(k => bound[k] !== request[k])) return null;
@@ -78,7 +78,14 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
         }
       }
     }
-    return {bound, lifecycle, intent, evidence, allowedSiblingNames,
+    let eventRepo = {repositoryOwner, repositoryName};
+    try {
+      const parsedEvent = typeof state.job?.event === 'string' ? JSON.parse(state.job.event) : null;
+      if (typeof parsedEvent?.repo_owner === 'string' && typeof parsedEvent?.repo_name === 'string') {
+        eventRepo = {repositoryOwner: parsedEvent.repo_owner, repositoryName: parsedEvent.repo_name};
+      }
+    } catch (_) {}
+    return {bound, lifecycle, intent, evidence, allowedSiblingNames, repo: eventRepo,
       hostAllocationKey: e.reusedVm === true && isMulti ? e.hostAllocationKey : null,
       runnersPerVm: isMulti ? e.runnersPerVm : 1};
   }
@@ -122,7 +129,7 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
       vm.labels?.purpose !== 'github-runner' || !ownershipOk) return false;
     let total; const rows = [];
     for (let page = 1; page <= 100; page++) {
-      const body = await runnerAdapter.listRunnerPage({page, perPage: 100});
+      const body = await runnerAdapter.listRunnerPage({page, perPage: 100, ...(allowedRepositories ? context.repo : {})});
       if (!Number.isSafeInteger(body?.total_count) || body.total_count < 0 || !Array.isArray(body.runners) ||
         body.runners.length > 100 || (total !== undefined && total !== body.total_count)) return false;
       total = body.total_count; rows.push(...body.runners);
@@ -139,7 +146,7 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
     if (exact && (exact.name !== e.runnerName || exact.busy !== false || !Array.isArray(labels) ||
       labels.some(x => typeof x !== 'string' || !x) || new Set(labels).size !== labels.length ||
       labels.length !== e.labels.length || e.labels.some(x => !labels.includes(x)))) return false;
-    const inspect = await runnerAdapter.inspectOwnedRunner({runnerId:e.runnerId,expectedName:e.runnerName,expectedLabels:e.labels});
+    const inspect = await runnerAdapter.inspectOwnedRunner({runnerId:e.runnerId,expectedName:e.runnerName,expectedLabels:e.labels,...(allowedRepositories ? context.repo : {})});
     // An ephemeral runner may have automatically deregistered after the signed
     // completion. validate() already bound that terminal job to this receipt;
     // both complete inventory and exact permission-qualified lookup must agree.

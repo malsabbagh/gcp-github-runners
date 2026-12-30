@@ -6,15 +6,53 @@ locals {
   queue_name             = "${var.name_prefix}-provisioning"
   queue_path             = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
   effective_runner_zones = length(var.runner_zones) > 0 ? var.runner_zones : [var.zone]
+  primary_repository = {
+    owner                = var.repository_owner
+    repo                 = var.repository_name
+    repositoryId         = var.github_repository_id
+    appId                = var.github_app_id
+    installationId       = var.github_app_installation_id
+    runnerGroupId        = var.runner_group_id
+    privateKeyVersion    = var.github_app_private_key_secret_version
+    webhookSecretVersion = var.webhook_secret_version
+  }
+  effective_allowed_repositories = concat(
+    [local.primary_repository],
+    [for r in var.allowed_repositories : {
+      owner                = r.owner
+      repo                 = r.repo
+      repositoryId         = r.repository_id
+      appId                = coalesce(r.app_id, var.github_app_id)
+      installationId       = coalesce(r.installation_id, var.github_app_installation_id)
+      runnerGroupId        = coalesce(r.runner_group_id, var.runner_group_id)
+      privateKeyVersion    = coalesce(r.private_key_version, var.github_app_private_key_secret_version)
+      webhookSecretVersion = coalesce(r.webhook_secret_version, var.webhook_secret_version)
+    }]
+  )
+  primary_secret_ids = toset([
+    "${split("/", var.webhook_secret_version)[1]}/${split("/", var.webhook_secret_version)[3]}",
+    "${split("/", var.github_app_private_key_secret_version)[1]}/${split("/", var.github_app_private_key_secret_version)[3]}",
+  ])
+  extra_secret_refs = distinct([
+    for ref in flatten([
+      for r in var.allowed_repositories : compact([r.private_key_version, r.webhook_secret_version])
+    ]) : ref
+    if !contains(local.primary_secret_ids, "${split("/", ref)[1]}/${split("/", ref)[3]}")
+  ])
   secret_refs = {
     webhook = var.webhook_secret_version
     app_key = var.github_app_private_key_secret_version
-
   }
-  secret_resources = { for key, ref in local.secret_refs : key => {
-    project   = split("/", ref)[1]
-    secret_id = split("/", ref)[3]
-  } }
+  secret_resources = merge(
+    { for key, ref in local.secret_refs : key => {
+      project   = split("/", ref)[1]
+      secret_id = split("/", ref)[3]
+    } },
+    { for ref in local.extra_secret_refs : "${split("/", ref)[1]}/${split("/", ref)[3]}" => {
+      project   = split("/", ref)[1]
+      secret_id = split("/", ref)[3]
+    } }
+  )
   runtime_environment = merge({
     GOOGLE_CLOUD_PROJECT                = var.project_id
     DEFAULT_ZONE                        = var.zone
@@ -59,6 +97,8 @@ locals {
 
     }, var.pilot_worker_max_runtime_seconds == null ? {} : {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
+    }, length(var.allowed_repositories) == 0 ? {} : {
+    ALLOWED_REPOS_JSON = jsonencode(local.effective_allowed_repositories)
   })
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id
@@ -76,6 +116,8 @@ locals {
     CONTROLLER_SERVICE_ACCOUNT_UNIQUE_ID = google_service_account.runtime["controller"].unique_id
     }, var.pilot_worker_max_runtime_seconds == null ? {} : {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
+    }, length(var.allowed_repositories) == 0 ? {} : {
+    ALLOWED_REPOS_JSON = jsonencode([for r in local.effective_allowed_repositories : { owner = r.owner, repo = r.repo }])
   })
 }
 resource "google_project_service" "required" {

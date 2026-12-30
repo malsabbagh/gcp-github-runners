@@ -34,7 +34,7 @@ function archiveBootstrap(job, entry) {
   job.bootstrapHistory = JSON.stringify(history);
   delete job.bootstrap;
 }
-function findReusableVmSlot(entries, live, runnersPerVm, now) {
+function findReusableVmSlot(entries, live, runnersPerVm, now, repoOwner, repoName) {
   const groups = new Map();
   for (const [entryKey, entry] of Object.entries(entries)) {
     const vmKey = `${entry.zone}/${entry.name}`;
@@ -56,6 +56,19 @@ function findReusableVmSlot(entries, live, runnersPerVm, now) {
       typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
     if (!anchorRow) continue;
     const [anchorKey, anchor] = anchorRow;
+    // Never share a warm multi-runner VM across distinct repositories.
+    if (typeof repoOwner === "string" && typeof repoName === "string") {
+      if (typeof anchor.repoOwner === "string" && typeof anchor.repoName === "string" &&
+          (anchor.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
+           anchor.repoName.toLowerCase() !== repoName.toLowerCase())) {
+        continue;
+      }
+      if (rows.some(([, e]) => typeof e.repoOwner === "string" && typeof e.repoName === "string" &&
+          (e.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
+           e.repoName.toLowerCase() !== repoName.toLowerCase()))) {
+        continue;
+      }
+    }
     if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
         !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
         (liveInfo.status !== null && liveInfo.status !== "RUNNING")) continue;
@@ -197,12 +210,14 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           !workerServiceAccountUniqueId || !brokerUrl) throw new Error('Invalid reservation profile');
       const demand = { ...job, done: false, event: JSON.stringify(event) };
       if (runnersPerVm > 1) {
-        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now);
+        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now, event.repo_owner, event.repo_name);
         if (reusable) {
           const { anchorKey, anchor, slotIndex, consumedSlotIndices } = reusable;
           const runnerName = slotRunnerName(anchor.name, slotIndex, runnersPerVm);
           entries[allocation.key] = { name: anchor.name, vmName: anchor.name,
             hostAllocationKey: anchor.hostAllocationKey || anchorKey,
+            ...(typeof event.repo_owner === "string" && typeof event.repo_name === "string"
+              ? { repoOwner: event.repo_owner, repoName: event.repo_name } : {}),
             slotIndex, runnersPerVm, runnerName, reusedVm: true,
             ...(consumedSlotIndices.length ? { consumedSlotIndices } : {}),
             token, state: "active", zone: anchor.zone, project,
@@ -225,7 +240,10 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
       }
       const slotFields = runnersPerVm > 1 ? { vmName: allocation.name, hostAllocationKey: allocation.key,
         slotIndex: 0, runnersPerVm, runnerName: slotRunnerName(allocation.name, 0, runnersPerVm) } : {};
-      entries[allocation.key] = { name: allocation.name, ...slotFields, token, state: "submitting", zone,
+      entries[allocation.key] = { name: allocation.name, ...slotFields,
+        ...(typeof event.repo_owner === "string" && typeof event.repo_name === "string"
+          ? { repoOwner: event.repo_owner, repoName: event.repo_name } : {}),
+        token, state: "submitting", zone,
         project, workerServiceAccountEmail, workerServiceAccountUniqueId,
         brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: false };
       tx.set(pool, { entries: JSON.stringify(entries) });
