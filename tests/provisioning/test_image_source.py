@@ -248,14 +248,18 @@ class ImageSourceTests(unittest.TestCase):
             'one-job-worker.service.d/ci-docker.conf',
             'ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock',
             'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
+            'DOCKER_CLI_VERSION="28.5.2"',
+            'ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d',
+            '/usr/local/bin/docker',
         ):
             self.assertIn(token, ci_block)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
-        self.assertNotIn('download.docker.com', bake)
+        self.assertNotIn('download.docker.com/linux/debian', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
         self.assertIn('toolchain-profile.txt', bake)
         self.assertIn('python-toolcache.txt', bake)
         self.assertIn('rustup-toolchain.txt', bake)
+        self.assertIn('docker-cli.txt', bake)
         self.assertIn('CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/cargo --version', bake)
         self.assertIn('CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustc --version', bake)
         base_unit = (self.stage / 'startup/one-job-worker.service').read_text()

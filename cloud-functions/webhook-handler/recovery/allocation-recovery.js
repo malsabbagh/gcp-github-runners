@@ -52,6 +52,30 @@ function proofPresence(entry, job) {
     ['bootstrap', 'completion', 'association', 'cleanup', 'pendingCleanup', 'bootstrapHistory',
       'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(job, k));
 }
+function hydrationProofPresence(entry, job) {
+  if (['bootstrap', 'runnerIdentity', 'cleanup', 'completion', 'association', 'recovery',
+    'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(entry, k)) ||
+    ['bootstrap', 'completion', 'association', 'pendingCleanup',
+      'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(job, k))) {
+    return true;
+  }
+  if (Object.hasOwn(job, 'bootstrapHistory')) {
+    let history;
+    try { history = JSON.parse(job.bootstrapHistory); } catch (_) { return true; }
+    if (!Array.isArray(history)) return true;
+    for (const item of history) {
+      if (!object(item) || item.reservationToken === entry.token ||
+          (entry.instanceId !== undefined && item.instanceId === entry.instanceId)) return true;
+    }
+  }
+  if (Object.hasOwn(job, 'cleanup')) {
+    let cleanup;
+    try { cleanup = JSON.parse(job.cleanup); } catch (_) { return true; }
+    if (!object(cleanup) || !['retired', 'slot_retired', 'reconciled'].includes(cleanup.state) ||
+        cleanup.allocation?.token === entry.token || cleanup.binding?.token === entry.token) return true;
+  }
+  return false;
+}
 function mirroredBootstrap(entry, job) {
   if (!Object.hasOwn(entry, 'bootstrap') && !Object.hasOwn(job, 'bootstrap')) return null;
   if (!object(entry.bootstrap) || !Object.hasOwn(job, 'bootstrap')) problem();
@@ -214,8 +238,9 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         if (observed.kind === 'absent') return result('absent', 'authoritative-get-not-found');
         if (observed.kind !== 'live') return result('preserved', 'compute-inspection-unknown');
         // Receipt or association state belongs to lifecycle, never a hydration
-        // path that might re-enable an old allocation's issuance.
-        if (proofPresence(state.entry, state.job)) return result('preserved', 'receipt-or-association-present');
+        // path that might re-enable an old allocation's issuance. Archived
+        // prior-incarnation retirement records do not block a fresh re-reservation.
+        if (hydrationProofPresence(state.entry, state.job)) return result('preserved', 'receipt-or-association-present');
         const fields = bindingFromInstance(state, observed.instance);
         const observedAt = now();
         if (observedAt < startedAt) return result('preserved', 'clock-unverified');
@@ -223,7 +248,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         return await firestore.runTransaction(async tx => {
           const current = await read(tx, key);
           if (!current || current.fingerprint !== state.fingerprint) return result('preserved', 'ownership-changed');
-          if (proofPresence(current.entry, current.job)) return result('preserved', 'receipt-or-association-present');
+          if (hydrationProofPresence(current.entry, current.job)) return result('preserved', 'receipt-or-association-present');
           if (now() < observedAt) return result('preserved', 'clock-unverified');
           if (fields.bootstrapExpiresAtMs <= now()) return result('preserved', 'bootstrap-expired-no-extension');
           const next = { ...current.entry, ...fields, state: 'active' };
