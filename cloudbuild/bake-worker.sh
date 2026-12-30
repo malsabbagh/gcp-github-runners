@@ -29,7 +29,7 @@ getent passwd runner >/dev/null && exit 1
 useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/sbin/nologin runner
 if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
-  apt-get install -y --no-install-recommends docker.io jq build-essential pkg-config libssl-dev clang lld unzip xz-utils zstd gnupg
+  apt-get install -y --no-install-recommends docker.io jq build-essential pkg-config libssl-dev clang lld unzip xz-utils zstd gnupg python3-yaml protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev skopeo
   usermod -aG docker runner
   systemctl enable docker.service
   systemctl stop docker.service docker.socket 2>/dev/null || true
