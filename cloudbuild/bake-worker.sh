@@ -27,6 +27,7 @@ apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1
 getent passwd runner >/dev/null && exit 1
 useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/sbin/nologin runner
+install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
 if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
   apt-get install -y --no-install-recommends docker.io jq build-essential pkg-config libssl-dev clang lld unzip xz-utils zstd gnupg python3-yaml protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev skopeo
@@ -34,23 +35,23 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   systemctl enable docker.service
   systemctl stop docker.service docker.socket 2>/dev/null || true
   rm -rf /var/lib/docker/*
-  # Pre-populate Python 3.12 in the GitHub Actions toolcache because
-  # actions/python-versions does not publish Debian 12 tarballs.
+  # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
+  # because actions/python-versions does not publish Debian 12 tarballs.
   PYTHON_TOOLCACHE_VERSION="3.12.16"
   PYTHON_TOOLCACHE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
   PYTHON_TOOLCACHE_SHA256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/python-3.12.tar.gz "$PYTHON_TOOLCACHE_URL"
   printf '%s  %s\n' "$PYTHON_TOOLCACHE_SHA256" /tmp/python-3.12.tar.gz | sha256sum -c -
-  install -d -m 0755 "/opt/hostedtoolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
-  tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/opt/hostedtoolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
-  : > "/opt/hostedtoolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64.complete"
-  "/opt/hostedtoolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python" --version
-  "/opt/hostedtoolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python3" --version
-  chown -R runner:runner /opt/hostedtoolcache
-  chmod -R go-w /opt/hostedtoolcache
+  install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner/toolcache
+  install -d -m 0755 "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
+  tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
+  : > "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64.complete"
+  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python" --version
+  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python3" --version
+  chown -R runner:runner /var/lib/ephemeral-runner/toolcache
+  chmod -R go-w /var/lib/ephemeral-runner/toolcache
   rm -f /tmp/python-3.12.tar.gz
 fi
-install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
 install -d -m 0755 /opt/runner-bootstrap
 runner_url=$(python3 -c 'import json; print(json.load(open("/tmp/worker-build/docker/runner-release.json"))["url"])')
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/runner.tar.gz "$runner_url"
@@ -67,7 +68,7 @@ cp /tmp/worker-build/docker/runner-release.json /usr/share/one-job-worker/
 dpkg-query -W -f='${Package}\t${Version}\n' > /usr/share/one-job-worker/packages.tsv
 printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
 printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
-if [ -f /opt/hostedtoolcache/Python/3.12.16/x64.complete ]; then
+if [ -f /var/lib/ephemeral-runner/toolcache/Python/3.12.16/x64.complete ]; then
   printf '3.12.16  sha256:482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad\n' > /usr/share/one-job-worker/python-toolcache.txt
 fi
 test -z "$(find /var/lib/ephemeral-runner -maxdepth 1 -type f -print -quit)"
