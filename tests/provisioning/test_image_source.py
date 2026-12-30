@@ -217,6 +217,7 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"', bake)
         self.assertIn('minimal|ci-docker) ;;', bake)
         self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
+        ci_block = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)[1].split('\nfi\n', 1)[0]
         for pkg in (
             'python3-yaml',
             'protobuf-compiler',
@@ -226,11 +227,21 @@ class ImageSourceTests(unittest.TestCase):
             'libusb-1.0-0-dev',
             'skopeo',
         ):
-            self.assertIn(pkg, bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)[1].split('\nfi\n', 1)[0])
+            self.assertIn(pkg, ci_block)
+        for token in (
+            'PYTHON_TOOLCACHE_VERSION="3.12.16"',
+            '482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad',
+            'sha256sum -c -',
+            '/opt/hostedtoolcache/Python/',
+            'x64.complete',
+            'chown -R runner:runner /opt/hostedtoolcache',
+        ):
+            self.assertIn(token, ci_block)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
         self.assertNotIn('download.docker.com', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
         self.assertIn('toolchain-profile.txt', bake)
+        self.assertIn('python-toolcache.txt', bake)
 
 
 if __name__ == '__main__':
