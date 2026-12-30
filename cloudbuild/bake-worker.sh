@@ -30,11 +30,31 @@ useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/
 install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
 if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
-  apt-get install -y --no-install-recommends docker.io jq build-essential pkg-config libssl-dev clang lld unzip xz-utils zstd gnupg python3-yaml protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev skopeo
+  apt-get install -y --no-install-recommends \
+    docker.io jq build-essential pkg-config libssl-dev clang lld llvm \
+    unzip zip xz-utils zstd bzip2 gnupg \
+    python3-yaml python3-venv python3-pip python-is-python3 \
+    protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev \
+    librocksdb-dev libclang-dev libsqlite3-dev sqlite3 libudev-dev libcurl4-openssl-dev zlib1g-dev \
+    skopeo gh cmake rsync patch file lsb-release openssh-client procps iproute2 dnsutils netcat-openbsd shellcheck wget
   usermod -aG docker runner
-  systemctl enable docker.service
+  systemctl enable docker.socket docker.service
   systemctl stop docker.service docker.socket 2>/dev/null || true
   rm -rf /var/lib/docker/*
+  # Enable Docker socket access for trusted ci-docker workloads via a drop-in
+  # without weakening the minimal profile's one-job-worker.service unit.
+  install -d -m 0755 /etc/systemd/system/one-job-worker.service.d
+  cat > /etc/systemd/system/one-job-worker.service.d/ci-docker.conf <<'DROPIN'
+[Unit]
+After=docker.socket docker.service
+Wants=docker.socket docker.service
+
+[Service]
+SupplementaryGroups=docker
+InaccessiblePaths=
+ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock
+DROPIN
+  chmod 0644 /etc/systemd/system/one-job-worker.service.d/ci-docker.conf
   # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
   # because actions/python-versions does not publish Debian 12 tarballs.
   PYTHON_TOOLCACHE_VERSION="3.12.16"
@@ -51,6 +71,21 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   chown -R runner:runner /var/lib/ephemeral-runner/toolcache
   chmod -R go-w /var/lib/ephemeral-runner/toolcache
   rm -f /tmp/python-3.12.tar.gz
+  # Pre-install pinned SHA-256-verified rustup + stable Rust toolchain inside ReadWritePaths.
+  RUSTUP_INIT_VERSION="1.29.4"
+  RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init"
+  RUSTUP_INIT_SHA256="dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/rustup-init "$RUSTUP_INIT_URL"
+  printf '%s  %s\n' "$RUSTUP_INIT_SHA256" /tmp/rustup-init | sha256sum -c -
+  chmod 0755 /tmp/rustup-init
+  CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup \
+    /tmp/rustup-init -y --no-modify-path --default-toolchain stable --profile minimal --component rustfmt,clippy
+  /var/lib/ephemeral-runner/.cargo/bin/cargo --version
+  /var/lib/ephemeral-runner/.cargo/bin/rustc --version
+  /var/lib/ephemeral-runner/.cargo/bin/rustup --version
+  chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup
+  chmod -R go-w /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup
+  rm -f /tmp/rustup-init
 fi
 install -d -m 0755 /opt/runner-bootstrap
 runner_url=$(python3 -c 'import json; print(json.load(open("/tmp/worker-build/docker/runner-release.json"))["url"])')
@@ -70,6 +105,14 @@ printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
 printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
 if [ -f /var/lib/ephemeral-runner/toolcache/Python/3.12.16/x64.complete ]; then
   printf '3.12.16  sha256:482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad\n' > /usr/share/one-job-worker/python-toolcache.txt
+fi
+if [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
+  {
+    printf 'rustup-init 1.29.4  sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13\n'
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustup --version
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustc --version
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/cargo --version
+  } > /usr/share/one-job-worker/rustup-toolchain.txt
 fi
 test -z "$(find /var/lib/ephemeral-runner -maxdepth 1 -type f -print -quit)"
 rm -rf /tmp/runner.tar.gz /tmp/worker-build
