@@ -28,6 +28,15 @@ STATE = Path('/var/lib/ephemeral-runner')
 # per-VM directory; upstream runner config/diagnostics also need writes here.
 RUNNER = STATE / 'runner/run.sh'
 TOOL_CACHE = Path('/var/lib/ephemeral-runner/toolcache')
+CARGO_HOME = STATE / '.cargo'
+RUSTUP_HOME = STATE / '.rustup'
+
+
+def _safe_owned_dir(path):
+    if path.is_symlink() or not path.is_dir():
+        return False
+    info = path.stat()
+    return info.st_uid == os.getuid() and not (info.st_mode & 0o022)
 METADATA = 'http://169.254.169.254/computeMetadata/v1/'
 MAX_RESPONSE = 131072
 MAX_RUNNERS_PER_VM = 16
@@ -286,11 +295,15 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     request = None
     # The upstream interface requires argv. Never print argv/material/environment.
     # JIT is one ephemeral runner; shared labels do not prove assigned job identity.
-    child_env = {'PATH': '/usr/bin:/bin', 'HOME': str(slot_state), 'LANG': 'C.UTF-8'}
-    if not TOOL_CACHE.is_symlink() and TOOL_CACHE.is_dir():
-        tc_stat = TOOL_CACHE.stat()
-        if tc_stat.st_uid == os.getuid() and not (tc_stat.st_mode & 0o022):
-            child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
+    path_entries = ['/usr/local/bin', '/usr/bin', '/bin']
+    child_env = {'HOME': str(slot_state), 'LANG': 'C.UTF-8'}
+    if _safe_owned_dir(CARGO_HOME) and _safe_owned_dir(RUSTUP_HOME) and _safe_owned_dir(CARGO_HOME / 'bin'):
+        path_entries.insert(0, str(CARGO_HOME / 'bin'))
+        child_env['CARGO_HOME'] = str(CARGO_HOME)
+        child_env['RUSTUP_HOME'] = str(RUSTUP_HOME)
+    child_env['PATH'] = ':'.join(path_entries)
+    if _safe_owned_dir(TOOL_CACHE):
+        child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
     child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
         env=child_env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

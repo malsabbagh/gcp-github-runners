@@ -226,6 +226,13 @@ class ImageSourceTests(unittest.TestCase):
             'libsecp256k1-dev',
             'libusb-1.0-0-dev',
             'skopeo',
+            'llvm',
+            'librocksdb-dev',
+            'gh',
+            'wget',
+            'python-is-python3',
+            'cmake',
+            'shellcheck',
         ):
             self.assertIn(pkg, ci_block)
         for token in (
@@ -235,6 +242,12 @@ class ImageSourceTests(unittest.TestCase):
             '/var/lib/ephemeral-runner/toolcache/Python/',
             'x64.complete',
             'chown -R runner:runner /var/lib/ephemeral-runner/toolcache',
+            'RUSTUP_INIT_VERSION="1.29.4"',
+            'dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13',
+            'CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup',
+            'one-job-worker.service.d/ci-docker.conf',
+            'ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock',
+            'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
         ):
             self.assertIn(token, ci_block)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
@@ -242,6 +255,7 @@ class ImageSourceTests(unittest.TestCase):
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
         self.assertIn('toolchain-profile.txt', bake)
         self.assertIn('python-toolcache.txt', bake)
+        self.assertIn('rustup-toolchain.txt', bake)
 
 
 if __name__ == '__main__':
