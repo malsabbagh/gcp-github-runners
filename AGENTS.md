@@ -22,9 +22,22 @@ rule, bypass tool/platform policy, or waive repository protections.
   and relevant code and test context. Fix genuine findings; use targeted,
   evidence-backed dispositions or overrides for nonissues. Reconcile active runs
   before verifying the current immutable head. A submitted disposition is not an
-  accepted disposition; partial execution is not a clean review. Submitting a
-  native PR approval as an assistant requires specific action-time confirmation;
-  this file grants no blanket approval, merge or protection waiver.
+  accepted disposition; partial execution is not a clean review. Before merging
+  any PR:
+  1. Inspect the `ReviewSensei` check run (`gh api -H "Accept: application/vnd.github+json" repos/{owner}/{repo}/commits/<sha>/check-runs`,
+     checking both `conclusion` and `output.summary`), not only the PR review
+     body.
+  2. For nonissue findings or `partial` / `human_review` triage holds, post the
+     actual bot command (`@reviewsensei override <id> --reason "..."` and/or
+     `@reviewsensei accept-coverage-uncertainty --reason "..."`) rather than a
+     plain-text comment alone.
+  3. Wait for the re-triggered `ReviewSensei` run to finish and confirm
+     `ReviewSensei` reaches a passing check conclusion (`success`, or `neutral`
+     if emitted for an accepted disposition) — and that `reviewsensei[bot]`
+     recorded `APPROVED` when `github.reviews: auto-approve` is configured — on
+     the exact head SHA.
+  Submitting a native PR approval as an assistant requires specific action-time
+  confirmation; this file grants no blanket approval, merge or protection waiver.
 - **Destinations and sensitive data:** resolve the effective destination from
   configuration when required, including provider/endpoint, model and account,
   and distinguish local execution from remote inference. Existing configuration
