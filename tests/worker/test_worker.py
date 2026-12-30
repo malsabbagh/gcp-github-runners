@@ -190,6 +190,7 @@ class BootstrapTests(unittest.TestCase):
             control_module = types.SimpleNamespace(supervise=supervise)
             spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
             with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'TOOL_CACHE', Path(tmp) / 'no-toolcache'), \
                     patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
                     patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']), \
                     patch.object(worker_module.subprocess, 'Popen', popen), patch.object(worker_module.signal, 'signal'), \
@@ -206,6 +207,53 @@ class BootstrapTests(unittest.TestCase):
             self.assertNotIn('synthetic_jit_fixture', markers)
             self.assertNotIn('synthetic_assertion', markers)
             self.assertFalse(json.loads((state / 'local-exit.json').read_text())['completion_proof'])
+
+    def test_tool_cache_env_export_requires_safe_owned_directory(self):
+        class Done(Exception):
+            pass
+        def run_with_tool_cache(tmp, tool_cache):
+            state, runner, metadata, result = self.fixture(tmp)
+            children = []
+            def bounded(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+            child = types.SimpleNamespace(wait=lambda: 0, poll=lambda: 0, pid=999999)
+            def popen(argv, **kwargs):
+                children.append((argv, kwargs))
+                return child
+            def supervise(*args):
+                raise Done()
+            control_module = types.SimpleNamespace(supervise=supervise)
+            spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'TOOL_CACHE', tool_cache), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']), \
+                    patch.object(worker_module.subprocess, 'Popen', popen), patch.object(worker_module.signal, 'signal'), \
+                    patch.object(worker_module.importlib.util, 'spec_from_file_location', lambda *args: spec), \
+                    patch.object(worker_module.importlib.util, 'module_from_spec', lambda *args: control_module):
+                with self.assertRaises(Done):
+                    worker_module.main()
+            return state, children[0][1]['env']
+
+        with tempfile.TemporaryDirectory() as tmp:
+            safe_tc = Path(tmp) / 'hostedtoolcache-safe'
+            safe_tc.mkdir(mode=0o755)
+            state, env = run_with_tool_cache(tmp, safe_tc)
+            self.assertEqual(env, {'PATH': '/usr/bin:/bin', 'HOME': str(state), 'LANG': 'C.UTF-8', 'RUNNER_TOOL_CACHE': str(safe_tc)})
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'real-dir'
+            target.mkdir(mode=0o755)
+            link_tc = Path(tmp) / 'hostedtoolcache-link'
+            link_tc.symlink_to(target)
+            state, env = run_with_tool_cache(tmp, link_tc)
+            self.assertEqual(env, {'PATH': '/usr/bin:/bin', 'HOME': str(state), 'LANG': 'C.UTF-8'})
+        with tempfile.TemporaryDirectory() as tmp:
+            writable_tc = Path(tmp) / 'hostedtoolcache-writable'
+            writable_tc.mkdir()
+            writable_tc.chmod(0o777)
+            state, env = run_with_tool_cache(tmp, writable_tc)
+            self.assertEqual(env, {'PATH': '/usr/bin:/bin', 'HOME': str(state), 'LANG': 'C.UTF-8'})
 
     def test_private_marker_is_consumed_and_symlink_safe(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker_module, 'STATE', Path(tmp)):
