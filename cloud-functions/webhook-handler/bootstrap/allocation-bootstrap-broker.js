@@ -51,6 +51,10 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (saneNow(clock) < initialNow) throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
         const claimId = newClaimId();
         const claimed = await store.claimBootstrap(request, identity, claimId);
+        if (typeof claimed?.repositoryOwner !== 'string' || !claimed.repositoryOwner ||
+            typeof claimed?.repositoryName !== 'string' || !claimed.repositoryName) {
+          throw new BootstrapDenied('BOOTSTRAP_BINDING_REJECTED');
+        }
         // One durable consumption before the provider side effect. No exception
         // below this point restores unused issuance or frees charged capacity.
         let material;

@@ -16,11 +16,12 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
   function repoTarget(state) {
     try {
       const event = typeof state?.job?.event === 'string' ? JSON.parse(state.job.event) : null;
-      if (typeof event?.repo_owner === 'string' && typeof event?.repo_name === 'string') {
+      if (typeof event?.repo_owner === 'string' && event.repo_owner &&
+          typeof event?.repo_name === 'string' && event.repo_name) {
         return {repositoryOwner: event.repo_owner, repositoryName: event.repo_name};
       }
     } catch (_) {}
-    return {repositoryOwner, repositoryName};
+    return allowedRepositories ? null : {repositoryOwner, repositoryName};
   }
   function entriesFrom(pool) {
     if (!pool || typeof pool.entries !== 'string') throw safe('cleanup_pool_codec_unknown');
@@ -162,6 +163,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (inspection.absent) return result('instance_absent_use_orphan_reconciliation');
       if (!ownedVm(inspection.vm, entry, request.key, ['RUNNING', 'TERMINATED'])) return result('instance_changed_or_starting');
       const repo = repoTarget(state);
+      if (!repo) return result('repository_target_unknown');
       const rows = await inventory(repo);
       const exact = rows.find(row => row.id === receipt.runnerId);
       if (!registrationSafe(rows, entry, receipt, state.entries, request.key) || (exact && !labelsMatch(exact, receipt)))
@@ -222,6 +224,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     const proof=stopProof(state);
     if (!proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'])) return null;
     const repo = repoTarget(state);
+    if (!repo) return null;
     const rows=await inventory(repo),exact=rows.find(r=>r.id===receipt.runnerId);
     if (!registrationSafe(rows,entry,receipt,state.entries,request.key) || exact && !labelsMatch(exact,receipt)) return null;
     const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels,...(allowedRepositories?repo:{})});
@@ -271,6 +274,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED']))
         return result('instance_running_or_changed');
       const repo = repoTarget(state);
+      if (!repo) return result('repository_target_unknown');
       const rows = await inventory(repo);
       const identity = entry.runnerIdentity;
       // Preserve every unknown near-prefix registration, including busy rows.
@@ -497,6 +501,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if ((state.entry.actualJob || state.job.actualJob || state.job.actualCompletion) && !completed(state))
         return preserve('orphan_actual_execution_unresolved');
       const repo = repoTarget(state);
+      if (!repo) return preserve('orphan_repository_target_unknown');
       const rows = await inventory(repo);
       if (!registrationSafe(rows, state.entry, receipt)) return preserve('orphan_registration_unknown_or_busy');
       const exact = rows.find(row => row.id === receipt.runnerId);

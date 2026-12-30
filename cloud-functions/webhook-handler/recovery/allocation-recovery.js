@@ -107,6 +107,10 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     if (!allocation || allocation.key !== key || (!isReusedSlot && allocation.name !== entry.name) ||
         typeof event.repo_owner !== 'string' || typeof event.repo_name !== 'string' ||
         !repoScope.includes(event.repo_owner, event.repo_name) ||
+        ((entry.repoOwner !== undefined || entry.repoName !== undefined) &&
+          (typeof entry.repoOwner !== 'string' || typeof entry.repoName !== 'string' ||
+           entry.repoOwner.toLowerCase() !== event.repo_owner.toLowerCase() ||
+           entry.repoName.toLowerCase() !== event.repo_name.toLowerCase())) ||
         !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(routingLabel) ||
         event.labels.some(label => typeof label !== 'string' || !registeredLabels.includes(label))) problem();
     const binding = { owner: event.repo_owner, repo: event.repo_name,

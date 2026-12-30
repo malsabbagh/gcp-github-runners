@@ -51,7 +51,7 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
       const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
       const apps = new Map();
       const getApp = (owner, repo) => {
-        const target = repoScope.find(owner || repositoryOwner, repo || repositoryName);
+        const target = repoScope.find(owner, repo);
         if (!target) throw new BootstrapDenied('BOOTSTRAP_BINDING_REJECTED');
         const key = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
         if (!apps.has(key)) apps.set(key, (async () => {

@@ -12,11 +12,11 @@
     },
     {
       "path": "cloud-functions/cleanup-function/lifecycle-dispatcher.js",
-      "sha256": "deb5a47a5927ca262bcd2665dcdc39bd1c26e2dc1a719c78023ad515d70ef6a1"
+      "sha256": "b1ccbf4bca2c80994394c02050e5c7bf08c41f22ee05d59e6914ff155304ee4d"
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "1fe4382ca81bca987487140d17620c366574e9f9005b5ec6f565ae0a6e0d18db"
+      "sha256": "9d5c87b13236be841f51d50596654d5424d69af6ae3b0abd7496720c3cc57a23"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -24,7 +24,7 @@
     },
     {
       "path": "cloud-functions/shared-domain/allocation-domain.js",
-      "sha256": "ed04e0a6151609e35ca784063f3f0abf9791a9c4f3543894f2018d38923ed0c6"
+      "sha256": "545812dfb4cbb7ccd12f74a1275bca4fca42a6cf46112ba246ae065ad2b8b6ef"
     },
     {
       "path": "cloud-functions/webhook-handler/admission/github-app-runner-adapter.js",
@@ -40,11 +40,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/admission/webhook-runtime.js",
-      "sha256": "cbb94969f544ee42047829a47b0e7bad22aee958025db46647cd4493c841f722"
+      "sha256": "95a890329089f9749668afda2a7c9e07a5993b514df6a2179b2d3c75f5f36465"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
-      "sha256": "fd06cb24fa3fcc4a81f3a4513798f337cac881ef6a0af75372f805526c04cec7"
+      "sha256": "03c9055f386d8a130845c5940a16f8959f0fb532b6df2c4faac89aa18e6a6d3e"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
@@ -56,7 +56,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/bootstrap-runtime.js",
-      "sha256": "0999a01acee8220b9b6aa236d8610d4ced4534fcfd06729b5ef552cb71c8b703"
+      "sha256": "f7dbb4bfc20e50935acae4d4e5b744babad9716620b59d4d20283d74981138e1"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/managed-instance-verifier.js",
@@ -84,7 +84,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
-      "sha256": "307f60f0eebef19021701575a4be77cdc74ad359b5a95d38ba11f1f396390516"
+      "sha256": "40082a9e72217617672c5702f375cb7026408e92e0954021ff8d1d6c42caae85"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/scheduled-recovery.js",

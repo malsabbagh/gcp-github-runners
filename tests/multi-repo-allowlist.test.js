@@ -169,17 +169,21 @@ test('parseAllowedRepositories defaults to primary repo and validates multi-repo
     JSON.stringify([{ owner: 'bad owner', repo: 'b', repositoryId: '1' }]),
     JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1' }, { owner: 'A', repo: 'B', repositoryId: '2' }]),
     JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1' }, { owner: 'c', repo: 'd', repositoryId: '1' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1', privateKeyVersion: 'projects/other-project/secrets/k/versions/1' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1', webhookSecretVersion: 'projects/other-project/secrets/w/versions/1' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1', appId: 'bad' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1', installationId: '0' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '1', runnerGroupId: '0' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b', repositoryId: '0' }]),
-    JSON.stringify([{ owner: 'a', repo: 'b' }]),
-    JSON.stringify(Array.from({ length: 17 }, (_, i) => ({
-      owner: 'org', repo: `r-${i}`, repositoryId: String(1000 + i),
-      webhookSecretVersion: `projects/${PROJECT}/secrets/ws-${i}/versions/1`,
-    }))),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '333333', privateKeyVersion: 'projects/other-project/secrets/k/versions/1' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '333333', webhookSecretVersion: 'projects/other-project/secrets/w/versions/1' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '333333', appId: 'bad' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '333333', installationId: '0' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '333333', runnerGroupId: '0' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one', repositoryId: '0' }]),
+    JSON.stringify([{ owner: 'personal', repo: 'repo-two', repositoryId: '444444' }]),
+    JSON.stringify([{ owner: 'org-one', repo: 'repo-one' }, { owner: 'personal', repo: 'repo-two' }]),
+    JSON.stringify([
+      { owner: 'org-one', repo: 'repo-one', repositoryId: '333333', webhookSecretVersion: SECRET_PRIMARY },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        owner: 'org', repo: `r-${i}`, repositoryId: String(1000 + i),
+        webhookSecretVersion: `projects/${PROJECT}/secrets/ws-${i}/versions/1`,
+      })),
+    ]),
   ]) {
     assert.throws(() => parseAllowedRepositories(baseEnv({ ALLOWED_REPOS_JSON: bad })));
   }
@@ -460,4 +464,216 @@ test('bootstrap, association, lifecycle proof, and direct provisioner enforce mu
     },
   }, rOk);
   assert.equal(rOk.statusCode, 200);
+});
+
+test('webhook stays available for primary repo when a secondary secret fetch fails, and fails closed when all fail', async () => {
+  const secretValues = { [SECRET_PRIMARY]: 'primary-secret-value-123456' };
+  const firestore = fakeFirestore({ 'provisioning_pools/global': { entries: '{}' } });
+  const env = baseEnv({ ALLOWED_REPOS_JSON: JSON.stringify(multiRepoList()) });
+  let failAll = false;
+  const runtime = createWebhookRuntime({
+    environment: env,
+    clients: {
+      firestore,
+      cloudBuild: { createBuild: async () => [{ metadata: { build: { id: 'b1' } } }], getBuild: async () => [{ id: 'b1', projectId: PROJECT, status: 'WORKING' }] },
+      compute: { aggregatedListAsync: async function* () {}, get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
+      secretManager: {
+        accessSecretVersion: async ({ name }) => {
+          if (failAll || name === SECRET_SECONDARY) throw new Error('secret-manager-unavailable');
+          return [{ payload: { data: Buffer.from(secretValues[name]) } }];
+        },
+      },
+      verifyPrivateRepository: async () => true,
+    },
+  });
+
+  // Secondary secret outage must not deny primary-repo webhooks (still HMAC-first).
+  const primaryPayload = Buffer.from(JSON.stringify({
+    action: 'queued',
+    repository: { id: 333333, private: true, owner: { login: 'org-one' }, name: 'repo-one' },
+    workflow_job: { id: 101, run_id: 201, run_attempt: 1, labels: ['self-hosted', 'linux', 'x64', 'gcp-runner'], head_branch: 'main' },
+  }));
+  const resPrimary = fakeRes();
+  await runtime.webhookHandler({
+    method: 'POST', rawBody: primaryPayload,
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-sec-outage', 'x-hub-signature-256': sign(primaryPayload, secretValues[SECRET_PRIMARY]) },
+  }, resPrimary);
+  assert.notEqual(resPrimary.statusCode, 401);
+  assert.notEqual(resPrimary.statusCode, 500);
+
+  // If zero secrets load, fail closed with 500.
+  failAll = true;
+  const resAllDown = fakeRes();
+  await runtime.webhookHandler({
+    method: 'POST', rawBody: primaryPayload,
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-all-down', 'x-hub-signature-256': sign(primaryPayload, secretValues[SECRET_PRIMARY]) },
+  }, resAllDown);
+  assert.equal(resAllDown.statusCode, 500);
+});
+
+test('broker rejects mintJit when claimed allocation omits repositoryOwner/repositoryName', async () => {
+  const now = 1700000000000;
+  let mintCalled = false;
+  const store = {
+    readBootstrapAllocation: async () => ({ allocationKey: 'a'.repeat(64) }),
+    claimBootstrap: async () => ({
+      allocationKey: 'a'.repeat(64), instanceId: '54321', incarnation: '2026-01-01T00:00:00.000Z',
+      name: 'runner-1', registeredLabels: LABELS, bootstrapExpiresAtMs: now + 60000, claimedAtMs: now,
+    }),
+    recordBootstrapMintEvidence: async () => {},
+    commitBootstrapReceipt: async () => { throw new Error('should not commit'); },
+  };
+  const broker = createAllocationBootstrapBroker({
+    store, jitProviderLifetimeQualified: true, clock: () => now,
+    verifyIdentity: async () => ({ instanceId: '54321' }),
+    github: { async mintJit() { mintCalled = true; throw new Error('should not mint'); } },
+  });
+  const res = await broker.exchange({
+    allocationKey: 'a'.repeat(64), reservationToken: '22222222-2222-4222-8222-222222222222',
+    repositoryOwner: 'personal', repositoryName: 'repo-two',
+    runId: '1', jobId: '2', attempt: '1', instanceId: '54321',
+  }, 'assertion');
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'BOOTSTRAP_BINDING_REJECTED');
+  assert.equal(mintCalled, false);
+});
+
+test('recovery rejects mismatched entry repoOwner/repoName and coordinator supports legacy entries lacking them', async () => {
+  const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
+  const eventA = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: 1, job_id: 100, run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const eventB = { repo_owner: 'personal', repo_name: 'repo-two', run_id: 2, job_id: 200, run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const idA = identity(eventA);
+  const now = 1700000000000;
+
+  // Recovery mismatch between entry.repoOwner/repoName and event.repo_owner/repo_name fails closed.
+  const recDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, token: '11111111-1111-4111-8111-111111111111',
+          state: 'pending', zone: 'us-central1-a', project: PROJECT,
+          repoOwner: 'personal', repoName: 'repo-two',
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'pending', event: JSON.stringify(eventA) },
+  });
+  const recovery = createAllocationRecovery({
+    firestore: recDb,
+    compute: { get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
+    cloudBuild: { getBuild: async () => [] },
+    project: PROJECT, zone: 'us-central1-a',
+    repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: multiRepoList(),
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, bootstrapTTLms: 600000, registeredLabels: LABELS, routingLabel: 'gcp-runner',
+    clock: () => now,
+  });
+  const recRes = await recovery.hydrateAllocation(idA.key);
+  assert.equal(recRes.status, 'preserved');
+  assert.equal(recRes.reason, 'binding-or-state-unverified');
+
+  // Legacy multi-runner anchor without repoOwner/repoName remains eligible for warm reuse.
+  const legacyDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  const builds = [];
+  const coord = coordinator({
+    firestore: legacyDb, project: PROJECT, zone: 'us-central1-a', limit: 2, runnersPerVm: 4,
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, clock: () => now,
+    cloudBuild: { createBuild: async () => [], getBuild: async () => [] },
+    compute: {
+      aggregatedListAsync: async function* () {
+        yield ['zones/us-central1-a', { instances: [{ name: idA.name, id: '98765', creationTimestamp: '2026-01-01T00:00:00.000Z', status: 'RUNNING' }] }];
+      },
+      get: async () => { const e = new Error('nf'); e.code = 5; throw e; },
+    },
+    createBuild: async ev => { builds.push(`${ev.repo_owner}/${ev.repo_name}`); return { metadata: { build: { id: 'b-new' } } }; },
+  });
+  const outcome = await coord.provision(eventB);
+  assert.equal(outcome, 'active');
+  assert.deepEqual(builds, []);
+});
+
+test('lifecycle dispatcher and retirement controller fail closed when multi-repo event is missing or malformed', async () => {
+  const { createLifecycleDispatcher } = require('../cloud-functions/cleanup-function/lifecycle-dispatcher');
+  const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
+  const key = 'b'.repeat(64);
+  const token = '44444444-4444-4444-8444-444444444444';
+  const claimId = '55555555-5555-4555-8555-555555555555';
+  const now = 1700000000000;
+  const bound = {
+    key, token, name: 'runner-miss', zone: 'us-central1-a', project: PROJECT,
+    instanceId: '12345', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    claimId, runnerId: 77, runnerName: 'runner-miss', labels: LABELS,
+  };
+  const entry = {
+    ...bound,
+    bootstrap: { version: 1, state: 'issued', claimId, runnerId: 77, runnerName: 'runner-miss', runnerLabels: LABELS, expiresAtMs: now + 60000 },
+    runnerIdentity: { id: 77, name: 'runner-miss', labels: LABELS },
+    lifecycle: { drain: { version: 1, state: 'requested', sideEffectsEnabled: false, binding: bound, actualCompletion: 'done' } },
+  };
+  const firestore = fakeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [key]: entry }) },
+    [`job_provisioning/${key}`]: {
+      done: true, state: 'completed', event: '{not-json',
+      bootstrap: JSON.stringify(entry.bootstrap),
+      lifecycle: JSON.stringify(entry.lifecycle),
+      actualCompletion: 'done',
+    },
+  });
+  let listCalled = 0;
+  const runnerAdapter = {
+    listRunnerPage: async () => { listCalled++; return { total_count: 0, runners: [] }; },
+    inspectOwnedRunner: async () => ({ status: 'absent' }),
+    deregisterOwnedRunner: async () => ({ status: 'absent' }),
+  };
+  const compute = {
+    get: async () => [{
+      id: '12345', name: 'runner-miss', status: 'RUNNING', creationTimestamp: '2026-01-01T00:00:00.000Z',
+      zone: `https://www.googleapis.com/compute/v1/projects/${PROJECT}/zones/us-central1-a`,
+      selfLink: `https://www.googleapis.com/compute/v1/projects/${PROJECT}/zones/us-central1-a/instances/runner-miss`,
+      labels: { purpose: 'github-runner' },
+      metadata: { items: [{ key: 'allocation-key', value: key }, { key: 'reservation-token', value: token }] },
+    }],
+    stop: async () => {},
+    delete: async () => {},
+  };
+  const allowed = multiRepoList();
+  const dispatcher = createLifecycleDispatcher({
+    firestore, compute, runnerAdapter, workerControl: async () => {},
+    projectId: PROJECT, repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    dispatchEnabled: true, workerDrainQualified: true, workerStopQualified: true, approvedQuiescence: true,
+    clock: () => now,
+  });
+  const req = {
+    key, token, name: 'runner-miss', zone: 'us-central1-a', project: PROJECT,
+    instanceId: '12345', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    claimId, phase: 'drain',
+  };
+  const dRes = await dispatcher.dispatchIntent(req);
+  assert.equal(dRes.status, 'preserved');
+  assert.equal(listCalled, 0);
+
+  const retirement = createRetirementController({
+    firestore, compute, runnerAdapter,
+    projectId: PROJECT, repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    approvedQuiescence: true, workerStopQualified: true,
+  });
+  const rRes = await retirement.retireAllocation(req);
+  assert.equal(rRes.status, 'preserved');
+  assert.equal(listCalled, 0);
 });

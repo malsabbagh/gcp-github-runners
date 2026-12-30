@@ -104,6 +104,7 @@ async function markEventProcessed(eventId, eventData) {
  */
 async function getWebhookSecrets() {
   const results = [];
+  let lastError = null;
   for (const versionName of configuredWebhookSecretVersions) {
     try {
       const [version] = await secretManager.accessSecretVersion({
@@ -111,9 +112,12 @@ async function getWebhookSecrets() {
       });
       results.push({ versionName, secret: version.payload.data.toString() });
     } catch (error) {
+      lastError = error;
       console.error("Error getting webhook secret:");
-      throw error;
     }
+  }
+  if (results.length === 0) {
+    throw lastError || new Error("Webhook secret unavailable");
   }
   return results;
 }

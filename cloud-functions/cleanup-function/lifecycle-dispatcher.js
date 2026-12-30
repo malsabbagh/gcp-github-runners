@@ -78,13 +78,18 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
         }
       }
     }
-    let eventRepo = {repositoryOwner, repositoryName};
+    let eventRepo = null;
     try {
       const parsedEvent = typeof state.job?.event === 'string' ? JSON.parse(state.job.event) : null;
-      if (typeof parsedEvent?.repo_owner === 'string' && typeof parsedEvent?.repo_name === 'string') {
+      if (typeof parsedEvent?.repo_owner === 'string' && parsedEvent.repo_owner &&
+          typeof parsedEvent?.repo_name === 'string' && parsedEvent.repo_name) {
         eventRepo = {repositoryOwner: parsedEvent.repo_owner, repositoryName: parsedEvent.repo_name};
       }
     } catch (_) {}
+    if (!eventRepo) {
+      if (allowedRepositories) return null;
+      eventRepo = {repositoryOwner, repositoryName};
+    }
     return {bound, lifecycle, intent, evidence, allowedSiblingNames, repo: eventRepo,
       hostAllocationKey: e.reusedVm === true && isMulti ? e.hostAllocationKey : null,
       runnersPerVm: isMulti ? e.runnersPerVm : 1};

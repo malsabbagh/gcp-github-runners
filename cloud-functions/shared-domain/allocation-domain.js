@@ -161,6 +161,11 @@ function parseAllowedRepositories(env = {}, { requireAppConfig = true } = {}) {
       if (seenWebhookSecrets.size > 16) throw new Error('Invalid ALLOWED_REPOS_JSON');
     }
   }
+  if (env.ALLOWED_REPOS_JSON !== undefined && env.ALLOWED_REPOS_JSON !== '' &&
+      typeof primaryOwner === 'string' && typeof primaryRepo === 'string' &&
+      !seenRepos.has(`${primaryOwner.toLowerCase()}/${primaryRepo.toLowerCase()}`)) {
+    throw new Error('Invalid ALLOWED_REPOS_JSON');
+  }
   return Object.freeze(rawEntries);
 }
 
