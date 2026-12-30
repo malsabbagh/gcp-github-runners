@@ -107,7 +107,12 @@ if [ -f /var/lib/ephemeral-runner/toolcache/Python/3.12.16/x64.complete ]; then
   printf '3.12.16  sha256:482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad\n' > /usr/share/one-job-worker/python-toolcache.txt
 fi
 if [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
-  printf 'rustup-init 1.29.4  sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13\n' > /usr/share/one-job-worker/rustup-toolchain.txt
+  {
+    printf 'rustup-init 1.29.4  sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13\n'
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustup --version
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustc --version
+    CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/cargo --version
+  } > /usr/share/one-job-worker/rustup-toolchain.txt
 fi
 test -z "$(find /var/lib/ephemeral-runner -maxdepth 1 -type f -print -quit)"
 rm -rf /tmp/runner.tar.gz /tmp/worker-build

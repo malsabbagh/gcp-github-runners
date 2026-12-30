@@ -319,6 +319,16 @@ class BootstrapTests(unittest.TestCase):
             rustup_home.chmod(0o777)
             state, env = run_with_cargo(tmp, cargo_home, rustup_home)
             self.assertEqual(env, {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(state), 'LANG': 'C.UTF-8'})
+        with tempfile.TemporaryDirectory() as tmp:
+            cargo_home = Path(tmp) / '.cargo'
+            cargo_bin = cargo_home / 'bin'
+            rustup_home = Path(tmp) / '.rustup'
+            cargo_home.mkdir(mode=0o755)
+            cargo_bin.mkdir(mode=0o777)
+            cargo_bin.chmod(0o777)
+            rustup_home.mkdir(mode=0o755)
+            state, env = run_with_cargo(tmp, cargo_home, rustup_home)
+            self.assertEqual(env, {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(state), 'LANG': 'C.UTF-8'})
 
     def test_private_marker_is_consumed_and_symlink_safe(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker_module, 'STATE', Path(tmp)):

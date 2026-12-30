@@ -256,6 +256,10 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('toolchain-profile.txt', bake)
         self.assertIn('python-toolcache.txt', bake)
         self.assertIn('rustup-toolchain.txt', bake)
+        self.assertIn('/var/lib/ephemeral-runner/.cargo/bin/rustc --version', bake)
+        base_unit = (self.stage / 'startup/one-job-worker.service').read_text()
+        self.assertNotIn('SupplementaryGroups=docker', base_unit)
+        self.assertIn('InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock', base_unit)
 
 
 if __name__ == '__main__':
