@@ -41,6 +41,17 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   systemctl enable docker.socket docker.service
   systemctl stop docker.service docker.socket 2>/dev/null || true
   rm -rf /var/lib/docker/*
+  # Install pinned SHA-256-verified Docker CLI 28.5.2 (Debian 12 ships 20.10, which
+  # rejects relative bind mounts such as `docker run -v .:/tmp` used by actions like trufflehog).
+  DOCKER_CLI_VERSION="28.5.2"
+  DOCKER_CLI_URL="https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz"
+  DOCKER_CLI_SHA256="ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-cli.tgz "$DOCKER_CLI_URL"
+  printf '%s  %s\n' "$DOCKER_CLI_SHA256" /tmp/docker-cli.tgz | sha256sum -c -
+  tar --no-same-owner --no-same-permissions -xzf /tmp/docker-cli.tgz -C /tmp docker/docker
+  install -m 0755 -o root -g root /tmp/docker/docker /usr/local/bin/docker
+  /usr/local/bin/docker --version
+  rm -rf /tmp/docker-cli.tgz /tmp/docker
   # Enable Docker socket access for trusted ci-docker workloads via a drop-in
   # without weakening the minimal profile's one-job-worker.service unit.
   install -d -m 0755 /etc/systemd/system/one-job-worker.service.d
@@ -105,6 +116,12 @@ printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
 printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
 if [ -f /var/lib/ephemeral-runner/toolcache/Python/3.12.16/x64.complete ]; then
   printf '3.12.16  sha256:482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad\n' > /usr/share/one-job-worker/python-toolcache.txt
+fi
+if [ -x /usr/local/bin/docker ]; then
+  {
+    printf 'docker-cli 28.5.2  sha256:ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d\n'
+    /usr/local/bin/docker --version
+  } > /usr/share/one-job-worker/docker-cli.txt
 fi
 if [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
   {

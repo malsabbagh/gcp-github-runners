@@ -284,3 +284,34 @@ test('clock rollback after snapshot does not make a hydration deadline fresh', a
   assert.deepEqual(await f.recovery.hydrateAllocation(f.key), { status: 'preserved', reason: 'clock-unverified' });
   assert.equal(f.edits.length, 0);
 });
+test('re-reserved incarnation hydrates past archived prior-incarnation bootstrapHistory and retired cleanup', async () => {
+  const f = fixture();
+  f.job().bootstrapHistory = JSON.stringify([{ instanceId: '999', reservationToken: '00000000-0000-4000-8000-000000000099', bootstrap: { state: 'issued' } }]);
+  f.job().cleanup = JSON.stringify({ state: 'retired', allocation: { token: '00000000-0000-4000-8000-000000000099' } });
+  const res = await f.recovery.hydrateAllocation(f.key);
+  assert.deepEqual(res, { status: 'hydrated', reason: 'authoritative-incarnation-bound' });
+  assert.equal(f.getEntry().state, 'active');
+  assert.equal(f.getEntry().instanceId, '3');
+});
+test('hydration still fails closed when bootstrapHistory or cleanup matches current incarnation or is malformed', async () => {
+  const cases = [
+    f => { f.job().bootstrapHistory = '{bad'; },
+    f => { f.job().bootstrapHistory = '{}'; },
+    f => { f.job().bootstrapHistory = JSON.stringify([null]); },
+    f => { f.job().bootstrapHistory = JSON.stringify([{ reservationToken: f.entry.token, instanceId: '999' }]); },
+    f => { f.editEntry({ instanceId: '3' }); f.job().bootstrapHistory = JSON.stringify([{ reservationToken: '00000000-0000-4000-8000-000000000099', instanceId: '3' }]); },
+    f => { f.job().cleanup = '{bad'; },
+    f => { f.job().cleanup = '[]'; },
+    f => { f.job().cleanup = JSON.stringify({ state: 'retiring' }); },
+    f => { f.job().cleanup = JSON.stringify({ state: 'retired', allocation: { token: f.entry.token } }); },
+    f => { f.job().cleanup = JSON.stringify({ state: 'reconciled', binding: { token: f.entry.token } }); },
+    f => { f.editEntry({ bootstrap: { state: 'claimed' } }); },
+    f => { f.job().actualJob = '{}'; },
+  ];
+  for (const mutate of cases) {
+    const f = fixture();
+    mutate(f);
+    assert.deepEqual(await f.recovery.hydrateAllocation(f.key), { status: 'preserved', reason: 'receipt-or-association-present' });
+    assert.equal(f.edits.length, 0);
+  }
+});

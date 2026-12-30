@@ -84,7 +84,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
-      "sha256": "40082a9e72217617672c5702f375cb7026408e92e0954021ff8d1d6c42caae85"
+      "sha256": "6bf99f3630da63f6e41efc109b17207a0d1e508decaff86c984b59d9dcb6ebc3"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/scheduled-recovery.js",
