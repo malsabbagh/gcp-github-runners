@@ -4,6 +4,7 @@ const { createGoogleManagedInstanceVerifier } = require('./managed-instance-veri
 const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require('../admission/github-app-runner-adapter');
 const { createAllocationBootstrapBroker } = require('./allocation-bootstrap-broker');
 const { createBootstrapHttpHandler } = require('./bootstrap-http');
+const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
 
 function readBootstrapConfiguration(env) {
   const integer = name => {
@@ -27,7 +28,7 @@ function readBootstrapConfiguration(env) {
 // validated canonical labels and repository inputs; no second database/store.
 // Creating the exported handler does not load SDKs, retrieve secrets or call APIs.
 function createBootstrapRuntime({ infrastructureConfig, firestore,
-  repositoryOwner, repositoryName, registeredLabels, routingLabel, appConfig,
+  repositoryOwner, repositoryName, allowedRepositories, registeredLabels, routingLabel, appConfig,
   transportGuard = () => false, jitProviderLifetimeQualified = false }) {
   let initialized;
   async function build() {
@@ -40,25 +41,38 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
       const url = new URL(cfg.ALLOCATION_BROKER_URL);
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
         throw new BootstrapDenied('BOOTSTRAP_INVALID');
+      const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName, ...appConfig }]);
       const store = createAllocationBootstrapStore({ firestore, project: cfg.PROJECT_ID,
         zone: cfg.DEFAULT_ZONE, zones: cfg.RUNNER_ZONES, repositoryOwner, repositoryName,
+        allowedRepositories: repoScope.entries,
         workerServiceAccountEmail: cfg.WORKER_SERVICE_ACCOUNT,
         workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
         registeredLabels, routingLabel });
       const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
-      let app;
-      const getApp = () => {
-        if (!app) app = (async () => {
+      const apps = new Map();
+      const getApp = (owner, repo) => {
+        const target = repoScope.find(owner, repo);
+        if (!target) throw new BootstrapDenied('BOOTSTRAP_BINDING_REJECTED');
+        const key = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
+        if (!apps.has(key)) apps.set(key, (async () => {
           const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
+          const resolved = {
+            appId: target.appId ?? appConfig.appId,
+            installationId: target.installationId ?? appConfig.installationId,
+            repositoryId: target.repositoryId ?? appConfig.repositoryId,
+            runnerGroupId: target.runnerGroupId ?? appConfig.runnerGroupId,
+            privateKeyVersion: target.privateKeyVersion ?? appConfig.privateKeyVersion,
+            jitReleaseWindowMs: appConfig.jitReleaseWindowMs,
+          };
           const privateKeyProvider = createSecretManagerPrivateKeyProvider({
-            secretVersion: appConfig.privateKeyVersion, secretManagerClient: new SecretManagerServiceClient() });
-          return createGitHubAppRunnerAdapter({ ...appConfig, repositoryOwner,
-            repositoryName, privateKeyProvider });
-        })();
-        return app;
+            secretVersion: resolved.privateKeyVersion, secretManagerClient: new SecretManagerServiceClient() });
+          return createGitHubAppRunnerAdapter({ ...resolved, repositoryOwner: target.owner,
+            repositoryName: target.repo, privateKeyProvider });
+        })());
+        return apps.get(key);
       };
       // This is called only after durable claim. Readiness never retrieves a key.
-      const github = { async mintJit(input) { return (await getApp()).mintJit(input); } };
+      const github = { async mintJit(input) { return (await getApp(input.repositoryOwner, input.repositoryName)).mintJit(input); } };
       const broker = createAllocationBootstrapBroker({ store, verifyIdentity, github,
         jitProviderLifetimeQualified });
       return { broker, handler: createBootstrapHttpHandler({ broker, transportGuard }) };

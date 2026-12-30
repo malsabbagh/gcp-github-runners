@@ -7,11 +7,22 @@ const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
 // Cleanup/worker identities cannot supply their own provider or state objects.
 // All durable writes use the existing allocation pool and job record.
 function createRetirementController({firestore, compute, runnerAdapter, projectId, repositoryOwner, repositoryName,
+                                     allowedRepositories,
                                      poolDocument = 'provisioning_pools/global', approvedQuiescence = false,workerStopQualified = false}) {
   if (!projectId || !repositoryOwner || !repositoryName) throw safe('invalid_retirement_configuration');
   const poolRef = firestore.doc(poolDocument);
   const jobRef = key => firestore.doc(`job_provisioning/${key}`);
   const result = reason => ({status: 'preserved', reason});
+  function repoTarget(state) {
+    try {
+      const event = typeof state?.job?.event === 'string' ? JSON.parse(state.job.event) : null;
+      if (typeof event?.repo_owner === 'string' && event.repo_owner &&
+          typeof event?.repo_name === 'string' && event.repo_name) {
+        return {repositoryOwner: event.repo_owner, repositoryName: event.repo_name};
+      }
+    } catch (_) {}
+    return allowedRepositories ? null : {repositoryOwner, repositoryName};
+  }
   function entriesFrom(pool) {
     if (!pool || typeof pool.entries !== 'string') throw safe('cleanup_pool_codec_unknown');
     const entries = JSON.parse(pool.entries);
@@ -105,13 +116,13 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       ownershipMatch;
   }
   function completed(state) {
-    return terminalProof(state, repositoryOwner, repositoryName);
+    return terminalProof(state, repositoryOwner, repositoryName, allowedRepositories);
   }
-  async function inventory() {
+  async function inventory(repo = {repositoryOwner, repositoryName}) {
     let total;
     const rows = [];
     for (let page = 1; page <= 100; page++) {
-      const body = await runnerAdapter.listRunnerPage({page, perPage: 100});
+      const body = await runnerAdapter.listRunnerPage({page, perPage: 100, ...(allowedRepositories ? repo : {})});
       if (!body || !Number.isSafeInteger(body.total_count) || body.total_count < 0 ||
           !Array.isArray(body.runners) || body.runners.length > 100 ||
           body.runners.some(r => !Number.isSafeInteger(r.id) || r.id <= 0 ||
@@ -151,7 +162,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const inspection = await inspectVm(entry);
       if (inspection.absent) return result('instance_absent_use_orphan_reconciliation');
       if (!ownedVm(inspection.vm, entry, request.key, ['RUNNING', 'TERMINATED'])) return result('instance_changed_or_starting');
-      const rows = await inventory();
+      const repo = repoTarget(state);
+      if (!repo) return result('repository_target_unknown');
+      const rows = await inventory(repo);
       const exact = rows.find(row => row.id === receipt.runnerId);
       if (!registrationSafe(rows, entry, receipt, state.entries, request.key) || (exact && !labelsMatch(exact, receipt)))
         return result('registration_ambiguous_or_busy');
@@ -210,9 +223,11 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     }
     const proof=stopProof(state);
     if (!proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'])) return null;
-    const rows=await inventory(),exact=rows.find(r=>r.id===receipt.runnerId);
+    const repo = repoTarget(state);
+    if (!repo) return null;
+    const rows=await inventory(repo),exact=rows.find(r=>r.id===receipt.runnerId);
     if (!registrationSafe(rows,entry,receipt,state.entries,request.key) || exact && !labelsMatch(exact,receipt)) return null;
-    const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels});
+    const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels,...(allowedRepositories?repo:{})});
     if (exact ? lookup?.status!=='present' || lookup.busy!==false : lookup?.status!=='absent') return null;
     let shouldStop=false;
     const accepted=await firestore.runTransaction(async tx=> {
@@ -258,7 +273,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (!sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key)) return result('instance_running_or_changed');
       if (sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED']))
         return result('instance_running_or_changed');
-      const rows = await inventory();
+      const repo = repoTarget(state);
+      if (!repo) return result('repository_target_unknown');
+      const rows = await inventory(repo);
       const identity = entry.runnerIdentity;
       // Preserve every unknown near-prefix registration, including busy rows.
       if (expectedRunnerConflict(rows, entry, knownReceipt(state), state.entries, request.key))
@@ -268,7 +285,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const evidence = {state: 'retiring', runnerAbsent: false, instanceAbsent: initial.absent,
                         lastAttemptAtMs: Date.now(), reason: 'terminal_ownership_verified'};
       if (!await fence(request.key, entry, evidence)) return result('allocation_changed');
-      const input = {runnerId: identity.id, expectedName: identity.name, expectedLabels: identity.labels};
+      const input = {runnerId: identity.id, expectedName: identity.name, expectedLabels: identity.labels, ...(allowedRepositories ? repo : {})};
       // An unapproved controller may confirm existing absence read-only, but
       // must never invoke an adapter method capable of deleting a registration.
       const deregistration = approvedQuiescence === true ? await runnerAdapter.deregisterOwnedRunner(input) :
@@ -277,7 +294,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         return result('runner_deregistration_quiescence_unapproved');
       if (deregistration?.status !== 'absent') return result('runner_absence_unconfirmed');
       // Recheck the COMPLETE paginated inventory after deregistration, not a prefix query.
-      const after = await inventory();
+      const after = await inventory(repo);
       if (registrationRemains(after, entry, identity, state.entries, request.key))
         return result('registration_remains');
       state = await readState(request.key);
@@ -342,7 +359,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const final = await inspectVm(entry);
       if (!final.absent) return result('instance_absence_unconfirmed');
       // A final fresh GitHub inventory closes absence before release.
-      if (registrationRemains(await inventory(), entry, identity, state.entries, request.key))
+      if (registrationRemains(await inventory(repo), entry, identity, state.entries, request.key))
         return result('registration_remains');
       return firestore.runTransaction(async tx => {
         const [pool, job] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
@@ -483,12 +500,14 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       // corresponding workflow job is a separate unimplemented boundary.
       if ((state.entry.actualJob || state.job.actualJob || state.job.actualCompletion) && !completed(state))
         return preserve('orphan_actual_execution_unresolved');
-      const rows = await inventory();
+      const repo = repoTarget(state);
+      if (!repo) return preserve('orphan_repository_target_unknown');
+      const rows = await inventory(repo);
       if (!registrationSafe(rows, state.entry, receipt)) return preserve('orphan_registration_unknown_or_busy');
       const exact = rows.find(row => row.id === receipt.runnerId);
       if (exact && !labelsMatch(exact, receipt)) return preserve('orphan_registration_labels_changed');
       const inspectionById = await runnerAdapter.inspectOwnedRunner({runnerId: receipt.runnerId,
-        expectedName: receipt.runnerName, expectedLabels: receipt.labels});
+        expectedName: receipt.runnerName, expectedLabels: receipt.labels, ...(allowedRepositories ? repo : {})});
       if (inspectionById?.status === 'present') {
         if (inspectionById.busy !== false || approvedQuiescence !== true) return preserve('orphan_deregistration_unapproved_or_busy');
         // Revalidate receipt and authoritative VM absence immediately before the
@@ -497,7 +516,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         if (!fresh || !isDeepStrictEqual(knownReceipt(fresh, {allowClaimed: true}), receipt) ||
             !(await inspectVm(fresh.entry)).absent)
           return preserve('orphan_predelete_proof_changed');
-        const currentRows = await inventory(), currentRunner = currentRows.find(row => row.id === receipt.runnerId);
+        const currentRows = await inventory(repo), currentRunner = currentRows.find(row => row.id === receipt.runnerId);
         if (!registrationSafe(currentRows, fresh.entry, receipt) || (currentRunner && !labelsMatch(currentRunner, receipt)))
           return preserve('orphan_predelete_proof_changed');
         // Provider observations above await external reads. Re-read the entire
@@ -512,12 +531,12 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
             ((finalState.entry.actualJob || finalState.job.actualJob || finalState.job.actualCompletion) && !completed(finalState)))
           return preserve('orphan_predelete_proof_changed');
         const removal = await runnerAdapter.deregisterOwnedRunner({runnerId: receipt.runnerId,
-          expectedName: receipt.runnerName, expectedLabels: receipt.labels});
+          expectedName: receipt.runnerName, expectedLabels: receipt.labels, ...(allowedRepositories ? repo : {})});
         if (removal?.status !== 'absent') return preserve('orphan_runner_absence_unconfirmed');
       } else if (inspectionById?.status !== 'absent') return preserve('orphan_runner_provider_unknown');
       const exactAfter = await runnerAdapter.inspectOwnedRunner({runnerId: receipt.runnerId,
-        expectedName: receipt.runnerName, expectedLabels: receipt.labels});
-      const after = await inventory();
+        expectedName: receipt.runnerName, expectedLabels: receipt.labels, ...(allowedRepositories ? repo : {})});
+      const after = await inventory(repo);
       if (exactAfter?.status !== 'absent' || after.some(row => row.id === receipt.runnerId ||
           row.name === state.entry.name || row.name.startsWith(state.entry.name + '-')) ||
           !(await inspectVm(state.entry)).absent) return preserve('orphan_absence_unconfirmed');

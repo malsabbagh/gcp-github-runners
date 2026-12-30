@@ -1,5 +1,6 @@
 'use strict';
 const { validRoutingLabels } = require('../admission/runner-labels');
+const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
 
 // New adaptation: only the canonical pool and existing demand document are used.
 // Do not instantiate a second Firestore database or allocation collection here.
@@ -84,9 +85,10 @@ function assertSlotRequest(request) {
 }
 
 function createAllocationBootstrapStore({ firestore, project, zone, zones,
-  repositoryOwner, repositoryName, workerServiceAccountEmail,
+  repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail,
   workerServiceAccountUniqueId, registeredLabels, routingLabel, clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
+  const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       typeof project !== 'string' || typeof zone !== 'string' ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
@@ -107,8 +109,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         ['completed', 'cancelled', 'retiring'].includes(job.state) ||
         entry.state !== 'active'))) deny('BOOTSTRAP_UNAVAILABLE');
     const binding = eventBinding(decode(job.event));
-    if (binding.repositoryOwner.toLowerCase() !== repositoryOwner.toLowerCase() ||
-        binding.repositoryName.toLowerCase() !== repositoryName.toLowerCase() ||
+    if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
         ['repositoryOwner', 'repositoryName', 'runId', 'jobId', 'attempt'].some(k => binding[k] !== request[k]) ||
         !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
         binding.labels.some(label => !registeredLabels.includes(label)) ||
@@ -202,8 +203,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         if (job.done !== false || ['completed', 'cancelled', 'retiring'].includes(job.state) ||
             job.bootstrap !== undefined) return null;
         const binding = eventBinding(decode(job.event));
-        if (binding.repositoryOwner.toLowerCase() !== repositoryOwner.toLowerCase() ||
-            binding.repositoryName.toLowerCase() !== repositoryName.toLowerCase() ||
+        if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
             !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
             binding.labels.some(label => !registeredLabels.includes(label))) return null;
         return { ...binding, allocationKey, reservationToken: entry.token,

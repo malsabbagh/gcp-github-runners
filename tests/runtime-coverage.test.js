@@ -215,7 +215,8 @@ test('bootstrap runtime builds once, uses the canonical store and retrieves no k
         mintJit: async () => { counts.mints++; return { ok: true }; } }; } },
     '@google-cloud/secret-manager': { SecretManagerServiceClient: class {} },
     './allocation-bootstrap-broker': { createAllocationBootstrapBroker: options => ({
-      inspect: async () => ({ ok: true }), exchange: async () => options.github.mintJit({}) }) },
+      inspect: async () => ({ ok: true }),
+      exchange: async () => options.github.mintJit({ repositoryOwner: 'example', repositoryName: 'fixture' }) }) },
   };
   const { createBootstrapRuntime } = loadWithDependencies('bootstrap/bootstrap-runtime.js', dependencies);
   const base = { infrastructureConfig: { PROJECT_ID: 'example-project', DEFAULT_ZONE: 'synthetic-a',

@@ -70,6 +70,15 @@ Stop admission and scheduler invocation deliberately, retain state needed to rec
 
 ## Repository trust and visibility
 
-Do not attach this controller to a public source repository or run public-fork jobs on it. All writers and workflows of the configured private workload repository must be trusted. Labels, HMAC signatures and queue identity do not establish the trust of the job GitHub ultimately dispatches. Use hosted runners for untrusted PR validation.
+Do not attach this controller to a public source repository or run public-fork jobs on it. All writers and workflows of every configured private workload repository must be trusted. Labels, HMAC signatures and queue identity do not establish the trust of the job GitHub ultimately dispatches. Use hosted runners for untrusted PR validation.
+
+### Sharing one stack across multiple private repositories or GitHub Apps
+
+By default, one deployment serves the primary repository configured by `repository_owner`/`repository_name` and the primary GitHub App. To share the same zero-idle-VM GCP stack across additional trusted private repositories (including repositories under a different owner or a second personal GitHub App), set optional `allowed_repositories` in `terraform/terraform.tfvars`. Each entry requires `owner`, `repo`, and numeric `repository_id`; optional `app_id`, `installation_id`, `runner_group_id`, `private_key_version`, and `webhook_secret_version` default to the primary values when omitted. Leaving `allowed_repositories` empty preserves single-repository behavior with zero IAM churn.
+
+- Every distinct webhook secret is verified against the exact raw request bytes **before** JSON parsing, and the matched secret version must belong to the resolved repository's configured `webhook_secret_version` (preventing cross-app secret confusion).
+- Every GitHub App call (`verifyPrivateRepository`, `mintJit`, `listRunnerPage`, `inspectOwnedRunner`, `deregisterOwnedRunner`) is scoped to that repository's own App installation and `repositoryIds`.
+- The private direct provisioner receives only `{owner, repo}` pairs in `ALLOWED_REPOS_JSON` (no App IDs or Secret Manager references).
+- In `runners_per_vm > 1` mode, warm multi-runner VMs are never reused across different repositories.
 
 Before changing a workload repository's visibility, stop new demand, drain/reconcile the deployment and verify absence of registered runners and cloud workers. The App adapter refuses public repositories even for runner cleanup; changing visibility first can leave work that requires explicit operator reconciliation. Preserve uncertain capacity and incarnation evidence rather than deleting it. Publishing this project's source requires no cloud deployment or Actions activation.

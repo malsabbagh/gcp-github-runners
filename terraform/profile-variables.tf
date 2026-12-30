@@ -232,3 +232,42 @@ variable "provisioning_transport" {
     error_message = "provisioning_transport must be cloud_run_direct or cloud_build_legacy."
   }
 }
+
+variable "allowed_repositories" {
+  type = list(object({
+    owner                  = string
+    repo                   = string
+    repository_id          = string
+    app_id                 = optional(string)
+    installation_id        = optional(string)
+    runner_group_id        = optional(string)
+    private_key_version    = optional(string)
+    webhook_secret_version = optional(string)
+  }))
+  default     = []
+  description = "Optional additional private repositories (and optional per-repo GitHub App / webhook secret references) sharing this runner stack."
+  validation {
+    condition = length(var.allowed_repositories) <= 31 && alltrue([
+      for r in var.allowed_repositories :
+      can(regex("^[A-Za-z0-9-]{1,39}$", r.owner)) &&
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$", r.repo)) &&
+      can(regex("^[1-9][0-9]{0,15}$", r.repository_id)) && try(tonumber(r.repository_id), 0) <= 9007199254740991 &&
+      (r.app_id == null ? true : (can(regex("^[1-9][0-9]{0,15}$", r.app_id)) && try(tonumber(r.app_id), 0) <= 9007199254740991)) &&
+      (r.installation_id == null ? true : (can(regex("^[1-9][0-9]{0,15}$", r.installation_id)) && try(tonumber(r.installation_id), 0) <= 9007199254740991)) &&
+      (r.runner_group_id == null ? true : (can(regex("^[1-9][0-9]{0,15}$", r.runner_group_id)) && try(tonumber(r.runner_group_id), 0) <= 9007199254740991)) &&
+      (r.private_key_version == null ? true : (startswith(r.private_key_version, "projects/${var.project_id}/secrets/") && can(regex("^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/secrets/[A-Za-z0-9_-]{1,255}/versions/[1-9][0-9]{0,17}$", r.private_key_version)))) &&
+      (r.webhook_secret_version == null ? true : (startswith(r.webhook_secret_version, "projects/${var.project_id}/secrets/") && can(regex("^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/secrets/[A-Za-z0-9_-]{1,255}/versions/[1-9][0-9]{0,17}$", r.webhook_secret_version))))
+    ])
+    error_message = "Each allowed_repositories entry must use valid owner/repo names, safe numeric GitHub IDs, and project-scoped numbered secret versions."
+  }
+  validation {
+    condition = length(distinct(concat(
+      ["${lower(var.repository_owner)}/${lower(var.repository_name)}"],
+      [for r in var.allowed_repositories : "${lower(r.owner)}/${lower(r.repo)}"]
+      ))) == 1 + length(var.allowed_repositories) && length(distinct(concat(
+      [var.github_repository_id],
+      [for r in var.allowed_repositories : r.repository_id]
+    ))) == 1 + length(var.allowed_repositories)
+    error_message = "allowed_repositories must not duplicate the primary repository or repeat an owner/repo or repository_id."
+  }
+}

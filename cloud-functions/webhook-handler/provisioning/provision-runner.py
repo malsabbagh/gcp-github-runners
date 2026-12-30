@@ -313,7 +313,12 @@ def main(env=None):
     if env.get("ACTION") not in ("queued", "completed", "cancelled"):
         return
     owner, repo = env["REPO_OWNER"], env["REPO_NAME"]
-    if (owner.lower(), repo.lower()) != (env["ALLOWED_OWNER"].lower(), env["ALLOWED_REPO"].lower()):
+    allowed_repos_raw = env.get("ALLOWED_REPOS_JSON")
+    if allowed_repos_raw:
+        allowed_pairs = {(entry["owner"].lower(), entry["repo"].lower()) for entry in json.loads(allowed_repos_raw)}
+    else:
+        allowed_pairs = {(env["ALLOWED_OWNER"].lower(), env["ALLOWED_REPO"].lower())}
+    if (owner.lower(), repo.lower()) not in allowed_pairs:
         return
     labels = json.loads(env["JOB_LABELS"])
     required = json.loads(env["REQUIRED_LABELS"])

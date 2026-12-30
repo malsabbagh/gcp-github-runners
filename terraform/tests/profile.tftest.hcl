@@ -296,3 +296,75 @@ run "monitoring_enabled_creates_structured_metrics" {
     error_message = "Enabling monitoring must create all four structured metrics and the preemption spike alert."
   }
 }
+
+run "default_single_repo_omits_allowed_repos_json" {
+  command = plan
+  assert {
+    condition     = !contains(keys(local.runtime_environment), "ALLOWED_REPOS_JSON") && !contains(keys(local.provisioner_environment), "ALLOWED_REPOS_JSON") && length(local.secret_resources) == 2
+    error_message = "Empty allowed_repositories must preserve single-repo environment and IAM secret keys."
+  }
+}
+
+run "multi_repo_second_app_scopes_secrets_and_strips_provisioner" {
+  command = plan
+  variables {
+    allowed_repositories = [
+      {
+        owner                  = "personal"
+        repo                   = "private-app"
+        repository_id          = "654321"
+        app_id                 = "222222"
+        installation_id        = "333333"
+        runner_group_id        = "1"
+        private_key_version    = "projects/example-project/secrets/personal-app-key/versions/1"
+        webhook_secret_version = "projects/example-project/secrets/personal-webhook/versions/1"
+      },
+      {
+        owner         = "example"
+        repo          = "second-repo"
+        repository_id = "654322"
+      }
+    ]
+  }
+  assert {
+    condition     = length(jsondecode(local.runtime_environment.ALLOWED_REPOS_JSON)) == 3 && jsondecode(local.runtime_environment.ALLOWED_REPOS_JSON)[1].appId == "222222" && jsondecode(local.runtime_environment.ALLOWED_REPOS_JSON)[2].appId == "123456"
+    error_message = "Controller ALLOWED_REPOS_JSON must include primary plus extra repos and inherit omitted App fields from primary."
+  }
+  assert {
+    condition     = length(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)) == 3 && !contains(keys(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[1]), "privateKeyVersion") && !contains(keys(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[1]), "webhookSecretVersion") && !contains(keys(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[1]), "appId")
+    error_message = "Provisioner ALLOWED_REPOS_JSON must contain only owner/repo pairs."
+  }
+  assert {
+    condition     = length(local.secret_resources) == 4 && contains(keys(local.secret_resources), "webhook") && contains(keys(local.secret_resources), "app_key") && contains(keys(local.secret_resources), "example-project/personal-app-key") && contains(keys(local.secret_resources), "example-project/personal-webhook")
+    error_message = "Extra GitHub App and webhook secrets must receive scoped IAM bindings without renaming primary keys."
+  }
+}
+
+run "reject_duplicate_allowed_repository" {
+  command = plan
+  variables {
+    allowed_repositories = [
+      {
+        owner         = "example"
+        repo          = "runner-workload"
+        repository_id = "999999"
+      }
+    ]
+  }
+  expect_failures = [var.allowed_repositories]
+}
+
+run "reject_cross_project_allowed_repository_secret" {
+  command = plan
+  variables {
+    allowed_repositories = [
+      {
+        owner               = "personal"
+        repo                = "private-app"
+        repository_id       = "654321"
+        private_key_version = "projects/other-project/secrets/personal-app-key/versions/1"
+      }
+    ]
+  }
+  expect_failures = [var.allowed_repositories]
+}

@@ -1,6 +1,7 @@
 'use strict';
 const {createControllerRuntime} = require('./controller-runtime');
 const {readInfrastructureConfiguration,validateConfiguration} = require('./infrastructure-config');
+const {parseAllowedRepositories} = require('../../shared-domain/allocation-domain');
 const flag = (env,name) => {if (env[name]!==undefined && !['true','false'].includes(env[name])) throw Error('DEPLOYMENT_CONFIGURATION_INVALID');return env[name]==='true';};
 // Official Google token verification supplies signature/issuer/audience checks;
 // invocation-auth applies distinct immutable service-account subject roles.
@@ -30,10 +31,15 @@ function createProductionDeployment({environment:suppliedEnvironment=process.env
       if (!managedVerifier) managedVerifier=require('../bootstrap/managed-instance-verifier').createGoogleManagedInstanceVerifier({audience:cfg.ALLOCATION_BROKER_URL});
       return managedVerifier(assertion,allocation);
     };
+    const allowedRepositories = environment.ALLOWED_REPOS_JSON !== undefined
+      ? parseAllowedRepositories(environment, { requireAppConfig: Boolean(environment.GITHUB_APP_ID) })
+      : undefined;
     const workerControl=(workerControlFactory || require('../worker-control/worker-control').createWorkerControl)({firestore:webhook.clients.firestore,verifyIdentity,infrastructureConfig:cfg,
       repositoryOwner:environment.GITHUB_REPO_OWNER,repositoryName:environment.GITHUB_REPO_NAME,
+      ...(allowedRepositories ? { allowedRepositories } : {}),
       enabled:readiness.dispatchEnabled && readiness.workerDrainQualified && readiness.workerStopQualified && readiness.approvedQuiescence});
     const controller=controllerFactory({...readiness,infrastructureConfig:cfg,...webhook.clients,environment,
+      ...(allowedRepositories ? { allowedRepositories } : {}),
       registeredLabels:webhook.registeredLabels,transportGuard:tokenShape,workerControl,provisioning:webhook.provisioning,isEligible:webhook.authorizeDemand,
       invocationVerifier:invocationVerifier || createGoogleInvocationVerifier(),invocationVerifierQualified:true,
       expectedAudience:environment.CONTROLLER_AUDIENCE,adminSubject:environment.ADMIN_SERVICE_ACCOUNT_UNIQUE_ID,

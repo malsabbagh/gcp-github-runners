@@ -11,6 +11,7 @@ const { createAllocationRecovery } = require("../recovery/allocation-recovery");
 const { readInfrastructureConfiguration, validateConfiguration } = require("../runtime/infrastructure-config");
 const { readBootstrapConfiguration } = require("../bootstrap/bootstrap-runtime");
 const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require("./github-app-runner-adapter");
+const { createRepositoryScope, parseAllowedRepositories } = require("../../shared-domain/allocation-domain");
 
 
 function createWebhookRuntime({environment = process.env, infrastructureConfig, clients = {}} = {}) {
@@ -43,6 +44,21 @@ const EVENTS_COLLECTION = INFRASTRUCTURE_CONFIG.EVENTS_COLLECTION;
 // Configuration
 const MAX_RUNNER_VMS = INFRASTRUCTURE_CONFIG.MAX_RUNNER_VMS;
 const RUNNERS_PER_VM = INFRASTRUCTURE_CONFIG.RUNNERS_PER_VM;
+const repoScope = createRepositoryScope(
+  environment.ALLOWED_REPOS_JSON !== undefined
+    ? parseAllowedRepositories(environment, { requireAppConfig: false })
+    : [{ owner: environment.GITHUB_REPO_OWNER, repo: environment.GITHUB_REPO_NAME,
+         ...(environment.GITHUB_WEBHOOK_SECRET_VERSION ? { webhookSecretVersion: environment.GITHUB_WEBHOOK_SECRET_VERSION } : {}),
+         ...(environment.GITHUB_REPOSITORY_ID ? { repositoryId: Number(environment.GITHUB_REPOSITORY_ID) } : {}),
+         ...(environment.GITHUB_APP_ID ? { appId: Number(environment.GITHUB_APP_ID) } : {}),
+         ...(environment.GITHUB_APP_INSTALLATION_ID ? { installationId: Number(environment.GITHUB_APP_INSTALLATION_ID) } : {}),
+         ...(environment.RUNNER_GROUP_ID ? { runnerGroupId: Number(environment.RUNNER_GROUP_ID) } : {}),
+         ...(environment.GITHUB_APP_PRIVATE_KEY_VERSION ? { privateKeyVersion: environment.GITHUB_APP_PRIVATE_KEY_VERSION } : {}) }]
+);
+const configuredWebhookSecretVersions = (() => {
+  const versions = repoScope.uniqueWebhookSecretVersions();
+  return versions.length ? versions : [WEBHOOK_SECRET_VERSION];
+})();
 
 /**
  * Check if an event has already been processed (for idempotency)
@@ -84,18 +100,26 @@ async function markEventProcessed(eventId, eventData) {
 }
 
 /**
- * Get webhook secret from Secret Manager
+ * Get webhook secret(s) from Secret Manager
  */
-async function getWebhookSecret() {
-  try {
-    const [version] = await secretManager.accessSecretVersion({
-      name: WEBHOOK_SECRET_VERSION,
-    });
-    return version.payload.data.toString();
-  } catch (error) {
-    console.error("Error getting webhook secret:");
-    throw error;
+async function getWebhookSecrets() {
+  const results = [];
+  let lastError = null;
+  for (const versionName of configuredWebhookSecretVersions) {
+    try {
+      const [version] = await secretManager.accessSecretVersion({
+        name: versionName,
+      });
+      results.push({ versionName, secret: version.payload.data.toString() });
+    } catch (error) {
+      lastError = error;
+      console.error("Error getting webhook secret:");
+    }
   }
+  if (results.length === 0) {
+    throw lastError || new Error("Webhook secret unavailable");
+  }
+  return results;
 }
 
 /**
@@ -155,6 +179,7 @@ const dispatcher = createProvisionerDispatcher({
   vmCreationTimeoutSeconds: INFRASTRUCTURE_CONFIG.VM_CREATION_TIMEOUT_SECONDS,
   allowedOwner: environment.GITHUB_REPO_OWNER,
   allowedRepo: environment.GITHUB_REPO_NAME,
+  allowedRepositories: repoScope.entries,
   registeredLabels: () => registeredLabels(),
   requiredLabels: () => requiredLabels(),
   routingLabel: environment.RUNNER_ROUTING_LABEL,
@@ -189,39 +214,53 @@ function requiredLabels() {
 function eligible(event) {
   if (!environment.GITHUB_REPO_OWNER || !environment.GITHUB_REPO_NAME || !environment.CLOUDBUILD_SERVICE_ACCOUNT) throw new Error("Missing managed provisioning configuration");
   const registered = registeredLabels();
-  return String(event.repo_owner).toLowerCase() === environment.GITHUB_REPO_OWNER.toLowerCase() &&
-    String(event.repo_name).toLowerCase() === environment.GITHUB_REPO_NAME.toLowerCase() &&
+  return repoScope.includes(event.repo_owner, event.repo_name) &&
     Array.isArray(event.labels) && event.labels.every(label => registered.includes(label)) &&
     requiredLabels().every(label => event.labels.includes(label));
 }
-let repositoryAdapter;
-async function verifyPrivateRepository() {
-  if (clients.verifyPrivateRepository) return clients.verifyPrivateRepository();
+const repositoryAdapters = new Map();
+async function verifyPrivateRepository(repoConfig) {
+  if (clients.verifyPrivateRepository) return clients.verifyPrivateRepository(repoConfig);
+  const target = repoConfig || repoScope.entries[0];
+  const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
   try {
-    if (!repositoryAdapter) {
-      const appConfig = readBootstrapConfiguration(environment);
+    if (!repositoryAdapters.has(adapterKey)) {
+      const fallbackAppConfig = readBootstrapConfiguration(environment);
+      const appConfig = {
+        appId: target.appId ?? fallbackAppConfig.appId,
+        installationId: target.installationId ?? fallbackAppConfig.installationId,
+        repositoryId: target.repositoryId ?? fallbackAppConfig.repositoryId,
+        runnerGroupId: target.runnerGroupId ?? fallbackAppConfig.runnerGroupId,
+        privateKeyVersion: target.privateKeyVersion ?? fallbackAppConfig.privateKeyVersion,
+        jitReleaseWindowMs: fallbackAppConfig.jitReleaseWindowMs,
+      };
       if (!appConfig.privateKeyVersion.startsWith(`projects/${PROJECT_ID}/`)) throw Error('Repository configuration invalid');
-      repositoryAdapter = createGitHubAppRunnerAdapter({...appConfig,
-        repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME,
-        privateKeyProvider: createSecretManagerPrivateKeyProvider({secretVersion: appConfig.privateKeyVersion, secretManagerClient: secretManager})});
+      repositoryAdapters.set(adapterKey, createGitHubAppRunnerAdapter({...appConfig,
+        repositoryOwner: target.owner, repositoryName: target.repo,
+        privateKeyProvider: createSecretManagerPrivateKeyProvider({secretVersion: appConfig.privateKeyVersion, secretManagerClient: secretManager})}));
     }
-    return (await repositoryAdapter).verifyPrivateRepository();
-  } catch (_) { repositoryAdapter = undefined; throw Error('Repository verification unavailable'); }
+    return (await repositoryAdapters.get(adapterKey)).verifyPrivateRepository();
+  } catch (_) { repositoryAdapters.delete(adapterKey); throw Error('Repository verification unavailable'); }
 }
 async function authorizeDemand(event) {
-  const repositoryId = environment.GITHUB_REPOSITORY_ID;
-  if (!eligible(event) || event.verifiedWebhook !== true || event.repo_private !== true ||
+  const repoConfig = repoScope.find(event.repo_owner, event.repo_name);
+  const repositoryId = repoConfig?.repositoryId !== undefined
+    ? String(repoConfig.repositoryId)
+    : environment.GITHUB_REPOSITORY_ID;
+  if (!eligible(event) || !repoConfig || event.verifiedWebhook !== true || event.repo_private !== true ||
       typeof repositoryId !== 'string' || !/^[1-9][0-9]{0,15}$/.test(repositoryId) ||
       !Number.isSafeInteger(Number(repositoryId)) || event.repo_id !== Number(repositoryId)) return false;
-  try { return await verifyPrivateRepository() === true; }
+  try { return await verifyPrivateRepository(repoConfig) === true; }
   catch (_) { const error = Error('Repository verification unavailable'); error.code = 'REPOSITORY_UNAVAILABLE'; throw error; }
 }
 const actualAssociations = createActualJobAssociation({ firestore,
-  repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME });
+  repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME,
+  allowedRepositories: repoScope.entries });
 const recovery = createAllocationRecovery({ firestore, compute: computeClient, cloudBuild,
   project: PROJECT_ID, zone: DEFAULT_ZONE,
   zones: INFRASTRUCTURE_CONFIG.RUNNER_ZONES,
   repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME,
+  allowedRepositories: repoScope.entries,
   workerServiceAccountEmail: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
   workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
   brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
@@ -293,17 +332,26 @@ async function webhookHandler(req, res) {
       return res.status(400).send("Missing x-github-delivery header.");
     }
 
-    const webhookSecret = await getWebhookSecret();
-    if (typeof webhookSecret !== "string" || !webhookSecret.trim() || webhookSecret.startsWith("placeholder-")) throw new Error("Webhook secret must be explicitly configured");
-    if (!verifySignature(payload, signature, webhookSecret)) return res.status(401).send("Unauthorized");
+    const webhookSecrets = await getWebhookSecrets();
+    const matchedSecretVersions = new Set();
+    for (const { versionName, secret } of webhookSecrets) {
+      if (typeof secret !== "string" || !secret.trim() || secret.startsWith("placeholder-")) throw new Error("Webhook secret must be explicitly configured");
+      if (verifySignature(payload, signature, secret)) matchedSecretVersions.add(versionName);
+    }
+    if (matchedSecretVersions.size === 0) return res.status(401).send("Unauthorized");
     let eventData;
     try { eventData = JSON.parse(payload.toString("utf8")); }
     catch { return res.status(400).send("Invalid JSON"); }
 
-    // Only the configured repository may create demand or completion records.
-    if (String(eventData.repository?.owner?.login).toLowerCase() !== environment.GITHUB_REPO_OWNER.toLowerCase() ||
-        String(eventData.repository?.name).toLowerCase() !== environment.GITHUB_REPO_NAME.toLowerCase()) {
+    // Only configured repositories may create demand or completion records,
+    // and the raw signature must match that repository's bound webhook secret.
+    const repoConfig = repoScope.find(eventData.repository?.owner?.login, eventData.repository?.name);
+    if (!repoConfig) {
       return res.status(200).send("Repository outside configured scope");
+    }
+    const expectedSecretVersion = repoConfig.webhookSecretVersion || WEBHOOK_SECRET_VERSION;
+    if (!matchedSecretVersions.has(expectedSecretVersion)) {
+      return res.status(401).send("Unauthorized");
     }
 
     // Process different types of events

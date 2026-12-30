@@ -20,6 +20,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/cleanup-function/allocation-lifecycle.js",
+    "specifier": "../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/cleanup-function/lifecycle-dispatcher.js",
     "specifier": "node:util",
     "kind": "static"
@@ -145,6 +150,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/admission/webhook-runtime.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
     "specifier": "node:crypto",
     "kind": "static"
@@ -157,6 +167,11 @@
   {
     "from": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
     "specifier": "../admission/runner-labels",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
+    "specifier": "../../shared-domain/allocation-domain",
     "kind": "static"
   },
   {
@@ -191,6 +206,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/bootstrap/bootstrap-runtime.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/bootstrap/bootstrap-runtime.js",
     "specifier": "@google-cloud/secret-manager",
     "kind": "static"
   },
@@ -217,6 +237,11 @@
   {
     "from": "cloud-functions/webhook-handler/provisioning/direct-provisioner.js",
     "specifier": "node:crypto",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/provisioning/direct-provisioner.js",
+    "specifier": "../../shared-domain/allocation-domain",
     "kind": "static"
   },
   {
@@ -281,6 +306,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
     "specifier": "../admission/job-identity",
     "kind": "static"
   },
@@ -331,6 +361,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "@google-cloud/secret-manager",
     "kind": "static"
   },
@@ -371,6 +406,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/runtime/deployment-runtime.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/deployment-runtime.js",
     "specifier": "google-auth-library",
     "kind": "static"
   },
@@ -390,6 +430,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/runtime/infrastructure-config.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/runtime/management-http.js",
     "specifier": "node:util",
     "kind": "static"
@@ -397,6 +442,11 @@
   {
     "from": "cloud-functions/webhook-handler/worker-control/actual-job-association.js",
     "specifier": "../admission/job-identity",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/worker-control/actual-job-association.js",
+    "specifier": "../../shared-domain/allocation-domain",
     "kind": "static"
   },
   {

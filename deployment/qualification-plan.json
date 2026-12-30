@@ -29,12 +29,12 @@
     "commit": "2ced5a1d7435656ee238b0b078bf3448cff986d8",
     "tree": "24326dbbc5d86b47151273f11e91f22386664e73",
     "sha256": {
-      "deployment/archive-manifest.json": "090ad5c1cc1eb0fc31eb9b6787cff498ffe05ab4ca5b484a7cc6945efecdf923",
+      "deployment/archive-manifest.json": "5454f6184ac6cf4dcc23dbecb7ac72c99bbf075f7a6f52b26170547e10adafa1",
       "deployment/archive-source-map.json": "fb43caf1f2b5eba694d0567723d9bbda402768f63ee1c8c35cc0075e893e0b71",
       "deployment/dependency-inventory.json": "c5103df8a84e2f88429f0122a0844201382272aeb25c05ac9fd87994185cd1fb",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",
-      "cloud-functions/webhook-handler/runtime/deployment-runtime.js": "9a8e2411a8466311a77159a9cce77d343f8e5082775590999dcf7d844a133ef5"
+      "cloud-functions/webhook-handler/runtime/deployment-runtime.js": "310a89489a63c397738bdc789e34a0e514cea11c2ac66e76955a6fbe0b6494de"
     },
     "selection_context": "v0.1.0-rc.1 experimental source-only prerelease candidate (metadata-only version alignment across root/workspace/standalone manifests and locks plus regenerated static inventories on top of PRs #88-#93). All eight readiness flags remain false and all live GCP prerequisites remain pending. Do not borrow live or prior-build evidence."
   },

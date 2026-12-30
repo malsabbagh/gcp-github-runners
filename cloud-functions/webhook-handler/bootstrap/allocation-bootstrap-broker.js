@@ -51,11 +51,17 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (saneNow(clock) < initialNow) throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
         const claimId = newClaimId();
         const claimed = await store.claimBootstrap(request, identity, claimId);
+        if (typeof claimed?.repositoryOwner !== 'string' || !claimed.repositoryOwner ||
+            typeof claimed?.repositoryName !== 'string' || !claimed.repositoryName) {
+          throw new BootstrapDenied('BOOTSTRAP_BINDING_REJECTED');
+        }
         // One durable consumption before the provider side effect. No exception
         // below this point restores unused issuance or frees charged capacity.
         let material;
         try {
-          material = await github.mintJit({ runnerName: claimed.runnerName || claimed.name,
+          material = await github.mintJit({
+            repositoryOwner: claimed.repositoryOwner, repositoryName: claimed.repositoryName,
+            runnerName: claimed.runnerName || claimed.name,
             labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs });
         } catch (error) {
           if (error instanceof BootstrapMintFailure)

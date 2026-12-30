@@ -2,6 +2,7 @@
 // Independently authored actual dispatch observation. No SDK/provider side effects.
 // The caller must set verifiedWebhook only after authenticating exact webhook bytes.
 const { identity } = require('../admission/job-identity');
+const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
 const MAX_POOL_BYTES = 1048576;
 const MAX_ENTRIES = 1000;
 const recordKeys = ['version', 'key', 'repositoryOwner', 'repositoryName', 'runId',
@@ -81,9 +82,10 @@ function ownership(entry) {
     entry.instanceId, entry.instanceCreationTimestamp, entry.bootstrap?.claimId,
     entry.runnerIdentity?.id, entry.runnerIdentity?.name]);
 }
-function createActualJobAssociation({ firestore, repositoryOwner, repositoryName, clock = Date.now }) {
+function createActualJobAssociation({ firestore, repositoryOwner, repositoryName, allowedRepositories, clock = Date.now }) {
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string') throw Error('ASSOCIATION_INVALID');
+  const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const poolRef = firestore.collection('provisioning_pools').doc('global');
   const jobRef = key => firestore.collection('job_provisioning').doc(key);
   async function observe(event) {
@@ -92,8 +94,7 @@ function createActualJobAssociation({ firestore, repositoryOwner, repositoryName
       if (!object(event) || event.verifiedWebhook !== true ||
           !['in_progress', 'completed'].includes(event.action)) return { status: 'ignored', reason: 'unsupported_or_unverified' };
       if (typeof event.repo_owner !== 'string' || typeof event.repo_name !== 'string' ||
-          event.repo_owner.toLowerCase() !== repositoryOwner.toLowerCase() ||
-          event.repo_name.toLowerCase() !== repositoryName.toLowerCase()) return { status: 'ignored', reason: 'repository_outside_scope' };
+          !repoScope.includes(event.repo_owner, event.repo_name)) return { status: 'ignored', reason: 'repository_outside_scope' };
       actualKey = identity(event).key;
       runnerId = positive(event.runner_id);
       if (typeof event.runner_name !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(event.runner_name)) throw Error('ASSOCIATION_INVALID');
@@ -149,8 +150,9 @@ function createActualJobAssociation({ firestore, repositoryOwner, repositoryName
           binding = issuedBinding(entry, job);
           const ownerEvent = parseObject(job.event);
           if (identity(ownerEvent).key !== allocationKey ||
-              ownerEvent.repo_owner.toLowerCase() !== repositoryOwner.toLowerCase() ||
-              ownerEvent.repo_name.toLowerCase() !== repositoryName.toLowerCase() ||
+              !repoScope.includes(ownerEvent.repo_owner, ownerEvent.repo_name) ||
+              ownerEvent.repo_owner.toLowerCase() !== event.repo_owner.toLowerCase() ||
+              ownerEvent.repo_name.toLowerCase() !== event.repo_name.toLowerCase() ||
               binding.runnerId !== runnerId || binding.runnerName !== event.runner_name) throw Error('ASSOCIATION_BINDING_UNKNOWN');
         } catch (_) { return conflict('issued_ownership_unknown'); }
         const proposed = { version: 1, key: actualKey, repositoryOwner: event.repo_owner,

@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const { createRepositoryScope, parseAllowedRepositories } = require('../../shared-domain/allocation-domain');
 
 // Fixed UUID namespace for deterministic GCE insert requestIds (RFC 4122 UUIDv5).
 const REQUEST_ID_NAMESPACE = Buffer.from('6ba7b8109dad11d180b400c04fd430c8', 'hex');
@@ -148,15 +149,14 @@ function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotW
   };
 }
 
-function validatePayload(body, { project, repoOwner, repoName, clock }) {
+function validatePayload(body, { project, repoScope, clock }) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const {
     allocationKey, token, name, zone, runId, jobId, runAttempt = '1',
     runnersPerVm = 1, bootstrapExpiresAtMs, attempt = '1',
   } = body;
   if (body.project !== project ||
-      typeof body.repoOwner !== 'string' || body.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
-      typeof body.repoName !== 'string' || body.repoName.toLowerCase() !== repoName.toLowerCase() ||
+      !repoScope.includes(body.repoOwner, body.repoName) ||
       !KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') ||
       !NAME_RE.test(name || '') || !ZONE_RE.test(zone || '') ||
       !POSITIVE_INT_RE.test(String(runId || '')) || !POSITIVE_INT_RE.test(String(jobId || '')) ||
@@ -191,11 +191,13 @@ function createDirectProvisioner({
   brokerUrl,
   repositoryOwner,
   repositoryName,
+  allowedRepositories,
   pilotWorkerMaxRuntimeSeconds,
   runnerZones,
   authenticate,
   clock = Date.now,
 } = {}) {
+  const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const poolRef = firestore.collection('provisioning_pools').doc('global');
   const jobRef = key => firestore.collection('job_provisioning').doc(key);
 
@@ -231,7 +233,7 @@ function createDirectProvisioner({
       try { body = JSON.parse(req.rawBody.toString('utf8')); }
       catch (_) { return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_JSON' }); }
     }
-    const input = validatePayload(body, { project, repoOwner: repositoryOwner, repoName: repositoryName, clock });
+    const input = validatePayload(body, { project, repoScope, clock });
     if (!input) {
       return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_REQUEST' });
     }
@@ -459,6 +461,9 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     brokerUrl: environment.ALLOCATION_BROKER_URL,
     repositoryOwner: environment.GITHUB_REPO_OWNER,
     repositoryName: environment.GITHUB_REPO_NAME,
+    allowedRepositories: environment.ALLOWED_REPOS_JSON !== undefined
+      ? parseAllowedRepositories(environment, { requireAppConfig: false })
+      : undefined,
     pilotWorkerMaxRuntimeSeconds: environment.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined
       ? undefined : Number(environment.PILOT_WORKER_MAX_RUNTIME_SECONDS),
     runnerZones: environment.RUNNER_ZONES_JSON

@@ -5,6 +5,7 @@
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
 const { validRoutingLabels } = require('../admission/runner-labels');
+const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function problem() { throw new Error('RECOVERY_INPUT_INVALID'); }
@@ -60,9 +61,10 @@ function mirroredBootstrap(entry, job) {
 }
 
 function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
-  repositoryOwner, repositoryName, workerServiceAccountEmail, workerServiceAccountUniqueId,
+  repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail, workerServiceAccountUniqueId,
   brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, identity, clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
+  const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       !compute || typeof compute.get !== 'function' || !cloudBuild || typeof cloudBuild.getBuild !== 'function' ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(zone) ||
@@ -104,8 +106,11 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
       typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey);
     if (!allocation || allocation.key !== key || (!isReusedSlot && allocation.name !== entry.name) ||
         typeof event.repo_owner !== 'string' || typeof event.repo_name !== 'string' ||
-        event.repo_owner.toLowerCase() !== repositoryOwner.toLowerCase() ||
-        event.repo_name.toLowerCase() !== repositoryName.toLowerCase() ||
+        !repoScope.includes(event.repo_owner, event.repo_name) ||
+        ((entry.repoOwner !== undefined || entry.repoName !== undefined) &&
+          (typeof entry.repoOwner !== 'string' || typeof entry.repoName !== 'string' ||
+           entry.repoOwner.toLowerCase() !== event.repo_owner.toLowerCase() ||
+           entry.repoName.toLowerCase() !== event.repo_name.toLowerCase())) ||
         !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(routingLabel) ||
         event.labels.some(label => typeof label !== 'string' || !registeredLabels.includes(label))) problem();
     const binding = { owner: event.repo_owner, repo: event.repo_name,
