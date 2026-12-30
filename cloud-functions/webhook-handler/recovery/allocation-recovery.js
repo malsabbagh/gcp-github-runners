@@ -45,13 +45,6 @@ function privateIPv4(value) {
   return parts.map(String).join('.') === value && parts.every(n => n <= 255) && (parts[0] === 10 ||
     (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168));
 }
-function proofPresence(entry, job) {
-  // Presence, even malformed/unknown evidence, is enough to prohibit release.
-  return ['bootstrap', 'runnerIdentity', 'cleanup', 'completion', 'association', 'recovery',
-    'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(entry, k)) ||
-    ['bootstrap', 'completion', 'association', 'cleanup', 'pendingCleanup', 'bootstrapHistory',
-      'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(job, k));
-}
 function hydrationProofPresence(entry, job) {
   if (['bootstrap', 'runnerIdentity', 'cleanup', 'completion', 'association', 'recovery',
     'actualJob', 'actualCompletion', 'associationConflict', 'executedBy'].some(k => Object.hasOwn(entry, k)) ||
@@ -266,7 +259,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         if (!expectedOwnership(state, expected)) return result('preserved', 'request-ownership-changed');
         const observed = await live(state.entry);
         if (observed.kind !== 'absent') return result('preserved', observed.kind === 'live' ? 'instance-present' : 'compute-inspection-unknown');
-        if (proofPresence(state.entry, state.job)) return await markEvidence(state, 'authoritative-vm-absence');
+        if (hydrationProofPresence(state.entry, state.job)) return await markEvidence(state, 'authoritative-vm-absence');
         // A failed build can leave a previously accepted Compute insertion in
         // flight. Only an explicit durable no-attempt flag permits this release.
         // Missing legacy flags and true flags never imply definitive absence.
@@ -291,7 +284,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         return await firestore.runTransaction(async tx => {
           const current = await read(tx, key);
           if (!current || current.fingerprint !== state.fingerprint) return result('preserved', 'ownership-changed');
-          if (proofPresence(current.entry, current.job)) return result('preserved', 'receipt-or-association-present');
+          if (hydrationProofPresence(current.entry, current.job)) return result('preserved', 'receipt-or-association-present');
           if (current.entry.creationStarted !== false) return result('preserved', 'compute-creation-outcome-unknown');
           const entries = { ...current.entries }; delete entries[key];
           tx.update(poolRef, { entries: JSON.stringify(entries) });

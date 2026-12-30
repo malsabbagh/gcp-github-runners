@@ -315,3 +315,43 @@ test('hydration still fails closed when bootstrapHistory or cleanup matches curr
     assert.equal(f.edits.length, 0);
   }
 });
+test('recoverAbsentAllocation does not poison a freshly re-reserved VM with archived prior-incarnation history', async () => {
+  const f = fixture();
+  f.editEntry({ state: 'pending', creationStarted: true });
+  delete f.getEntry().recovery;
+  const entries = JSON.parse(f.records['provisioning_pools/global'].entries);
+  delete entries[f.key].recovery;
+  f.records['provisioning_pools/global'].entries = JSON.stringify(entries);
+  f.job().bootstrapHistory = JSON.stringify([{ instanceId: '999', reservationToken: '00000000-0000-4000-8000-000000000099', bootstrap: { state: 'issued' } }]);
+  f.job().cleanup = JSON.stringify({ state: 'retired', allocation: { token: '00000000-0000-4000-8000-000000000099' } });
+  f.setAbsent();
+  assert.deepEqual(await f.recovery.recoverAbsentAllocation(f.key), { status: 'preserved', reason: 'compute-creation-outcome-unknown' });
+  assert.equal(f.getEntry().state, 'pending');
+  assert.equal(f.getEntry().recovery, undefined);
+  assert.equal(f.edits.length, 0);
+});
+test('recoverAbsentAllocation releases failed unstarted re-reservation past archived prior-incarnation history', async () => {
+  const f = fixture();
+  f.job().bootstrapHistory = JSON.stringify([{ instanceId: '999', reservationToken: '00000000-0000-4000-8000-000000000099', bootstrap: { state: 'issued' } }]);
+  f.job().cleanup = JSON.stringify({ state: 'retired', allocation: { token: '00000000-0000-4000-8000-000000000099' } });
+  f.setAbsent();
+  assert.deepEqual(await f.recovery.recoverAbsentAllocation(f.key), { status: 'released', reason: 'failed-build-and-authoritative-absence-unissued' });
+  assert.equal(f.getEntry(), undefined);
+  assert.equal(f.job().state, 'waiting');
+});
+test('recoverAbsentAllocation still marks evidence when archive matches current token or is malformed', async () => {
+  const cases = [
+    f => { f.job().bootstrapHistory = '{bad'; },
+    f => { f.job().bootstrapHistory = JSON.stringify([{ reservationToken: f.entry.token, instanceId: '999' }]); },
+    f => { f.job().cleanup = JSON.stringify({ state: 'retired', allocation: { token: f.entry.token } }); },
+    f => { f.job().cleanup = JSON.stringify({ state: 'retiring' }); },
+  ];
+  for (const mutate of cases) {
+    const f = fixture();
+    mutate(f);
+    f.setAbsent();
+    assert.deepEqual(await f.recovery.recoverAbsentAllocation(f.key), { status: 'preserved', reason: 'receipt-or-association-charged' });
+    assert.equal(f.getEntry().state, 'unknown');
+    assert.equal(f.calls.build.length, 0);
+  }
+});
