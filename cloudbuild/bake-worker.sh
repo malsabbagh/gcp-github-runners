@@ -80,9 +80,9 @@ DROPIN
   chmod 0755 /tmp/rustup-init
   CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup \
     /tmp/rustup-init -y --no-modify-path --default-toolchain stable --profile minimal --component rustfmt,clippy
-  /var/lib/ephemeral-runner/.cargo/bin/cargo --version
-  /var/lib/ephemeral-runner/.cargo/bin/rustc --version
-  /var/lib/ephemeral-runner/.cargo/bin/rustup --version
+  CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/cargo --version
+  CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustc --version
+  CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustup --version
   chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup
   chmod -R go-w /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup
   rm -f /tmp/rustup-init
