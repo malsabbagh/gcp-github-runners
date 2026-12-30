@@ -232,9 +232,9 @@ class ImageSourceTests(unittest.TestCase):
             'PYTHON_TOOLCACHE_VERSION="3.12.16"',
             '482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad',
             'sha256sum -c -',
-            '/opt/hostedtoolcache/Python/',
+            '/var/lib/ephemeral-runner/toolcache/Python/',
             'x64.complete',
-            'chown -R runner:runner /opt/hostedtoolcache',
+            'chown -R runner:runner /var/lib/ephemeral-runner/toolcache',
         ):
             self.assertIn(token, ci_block)
         self.assertIn('rm -rf /var/lib/docker/*', bake)

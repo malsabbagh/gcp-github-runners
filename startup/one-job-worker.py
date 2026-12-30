@@ -27,7 +27,7 @@ STATE = Path('/var/lib/ephemeral-runner')
 # Image provisioning installs the verified runner into this private writable
 # per-VM directory; upstream runner config/diagnostics also need writes here.
 RUNNER = STATE / 'runner/run.sh'
-TOOL_CACHE = Path('/opt/hostedtoolcache')
+TOOL_CACHE = Path('/var/lib/ephemeral-runner/toolcache')
 METADATA = 'http://169.254.169.254/computeMetadata/v1/'
 MAX_RESPONSE = 131072
 MAX_RUNNERS_PER_VM = 16
