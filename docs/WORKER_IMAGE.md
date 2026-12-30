@@ -13,7 +13,7 @@ Choose these approved build inputs; none is embedded in the repository:
 | `APT_SNAPSHOT` | Fixed authenticated Debian snapshot timestamp (`YYYYMMDDTHHMMSSZ`) |
 | `PACKER_BUILDER_IMAGE` | Approved Packer/tooling image pinned to `@sha256` |
 | `BUILD_SERVICE_ACCOUNT` | Separate authorized image-build identity with reviewed image/VM permissions |
-| `_WORKER_TOOLCHAIN_PROFILE` | Optional: `minimal` (default, no Docker/compilers) or `ci-docker` (adds pinned Debian snapshot `docker.io`, `jq`, `build-essential`, `pkg-config`, `libssl-dev`, `clang`, `lld`, `unzip`, `xz-utils`, `zstd`, `gnupg`) |
+| `_WORKER_TOOLCHAIN_PROFILE` | Optional: `minimal` (default, no Docker/compilers) or `ci-docker` (adds pinned Debian snapshot `docker.io`, `jq`, `build-essential`, `pkg-config`, `libssl-dev`, `clang`, `lld`, `unzip`, `xz-utils`, `zstd`, `gnupg`, `python3-yaml`, `protobuf-compiler`, `libprotobuf-dev`, `libsodium-dev`, `libsecp256k1-dev`, `libusb-1.0-0-dev`, `skopeo`) |
 
 From the repository root, first create and verify a local source stage. These commands do not access GCP or download dependencies:
 

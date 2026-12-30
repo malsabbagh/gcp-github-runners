@@ -217,6 +217,16 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"', bake)
         self.assertIn('minimal|ci-docker) ;;', bake)
         self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
+        for pkg in (
+            'python3-yaml',
+            'protobuf-compiler',
+            'libprotobuf-dev',
+            'libsodium-dev',
+            'libsecp256k1-dev',
+            'libusb-1.0-0-dev',
+            'skopeo',
+        ):
+            self.assertIn(pkg, bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)[1].split('\nfi\n', 1)[0])
         self.assertIn('rm -rf /var/lib/docker/*', bake)
         self.assertNotIn('download.docker.com', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
