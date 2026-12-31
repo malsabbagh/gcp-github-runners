@@ -125,7 +125,10 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
     const ownershipOk = context.hostAllocationKey ?
       (metadata['allocation-key'] === context.hostAllocationKey && metadata['vm-id'] === e.name &&
        metadata['worker-profile'] === 'trusted-private-multi-runner' &&
-       metadata['runner-count'] === String(context.runnersPerVm)) :
+       metadata['runner-count'] === String(context.runnersPerVm) &&
+       typeof metadata['repo-owner'] === 'string' && typeof metadata['repo-name'] === 'string' &&
+       metadata['repo-owner'].toLowerCase() === context.repo.repositoryOwner.toLowerCase() &&
+       metadata['repo-name'].toLowerCase() === context.repo.repositoryName.toLowerCase()) :
       (metadata['allocation-key'] === e.key && metadata['reservation-token'] === e.token);
     if (String(vm.id) !== e.instanceId || vm.name !== e.name || vm.creationTimestamp !== e.instanceCreationTimestamp ||
       vm.zone !== `https://www.googleapis.com/compute/v1/projects/${projectId}/zones/${e.zone}` ||

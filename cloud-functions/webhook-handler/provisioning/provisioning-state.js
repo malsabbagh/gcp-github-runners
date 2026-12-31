@@ -1,6 +1,6 @@
 const crypto = require("node:crypto");
 const { identity, slotRunnerName } = require("../admission/job-identity");
-const { isAbortedError } = require("../../shared-domain/allocation-domain");
+const { isAbortedError, createRepositoryScope } = require("../../shared-domain/allocation-domain");
 
 // Only a local caller that has not invoked the build API may construct this.
 // Service/RPC errors after submission retain their existing ambiguity rules.
@@ -34,7 +34,40 @@ function archiveBootstrap(job, entry) {
   job.bootstrapHistory = JSON.stringify(history);
   delete job.bootstrap;
 }
-function findReusableVmSlot(entries, live, runnersPerVm, now, repoOwner, repoName) {
+function resolveTenantAffinity(event, repoScope) {
+  const repoOwner = typeof event?.repo_owner === "string" && event.repo_owner ? event.repo_owner : undefined;
+  const repoName = typeof event?.repo_name === "string" && event.repo_name ? event.repo_name : undefined;
+  const scoped = repoScope && repoOwner && repoName ? repoScope.find(repoOwner, repoName) : null;
+  return {
+    repoOwner,
+    repoName,
+    repositoryId: scoped?.repositoryId ?? (Number.isSafeInteger(event?.repo_id) ? event.repo_id : undefined),
+    appId: scoped?.appId,
+    installationId: scoped?.installationId,
+  };
+}
+function entryMatchesTenant(entry, target, strictMultiRepo) {
+  if (!target || !target.repoOwner || !target.repoName) return false;
+  if (typeof entry.repoOwner === "string" && typeof entry.repoName === "string") {
+    if (entry.repoOwner.toLowerCase() !== target.repoOwner.toLowerCase() ||
+        entry.repoName.toLowerCase() !== target.repoName.toLowerCase()) return false;
+  } else if (strictMultiRepo || entry.repoOwner !== undefined || entry.repoName !== undefined) {
+    return false;
+  }
+  for (const field of ["repositoryId", "appId", "installationId"]) {
+    if (target[field] !== undefined) {
+      if (entry[field] !== undefined) {
+        if (entry[field] !== target[field]) return false;
+      } else if (strictMultiRepo) {
+        return false;
+      }
+    } else if (entry[field] !== undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMultiRepo = false) {
   const groups = new Map();
   for (const [entryKey, entry] of Object.entries(entries)) {
     const vmKey = `${entry.zone}/${entry.name}`;
@@ -56,18 +89,10 @@ function findReusableVmSlot(entries, live, runnersPerVm, now, repoOwner, repoNam
       typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
     if (!anchorRow) continue;
     const [anchorKey, anchor] = anchorRow;
-    // Never share a warm multi-runner VM across distinct repositories.
-    if (typeof repoOwner === "string" && typeof repoName === "string") {
-      if (typeof anchor.repoOwner === "string" && typeof anchor.repoName === "string" &&
-          (anchor.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
-           anchor.repoName.toLowerCase() !== repoName.toLowerCase())) {
-        continue;
-      }
-      if (rows.some(([, e]) => typeof e.repoOwner === "string" && typeof e.repoName === "string" &&
-          (e.repoOwner.toLowerCase() !== repoOwner.toLowerCase() ||
-           e.repoName.toLowerCase() !== repoName.toLowerCase()))) {
-        continue;
-      }
+    // Never share a warm multi-runner VM across distinct repositories or installations.
+    if (!entryMatchesTenant(anchor, target, strictMultiRepo) ||
+        rows.some(([, e]) => !entryMatchesTenant(e, target, strictMultiRepo))) {
+      continue;
     }
     if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
         !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
@@ -90,12 +115,15 @@ function findReusableVmSlot(entries, live, runnersPerVm, now, repoOwner, repoNam
 }
 function coordinator({ firestore, cloudBuild, compute, project, zone, limit, runnersPerVm = 1, createBuild,
   recovery, workerServiceAccountEmail, workerServiceAccountUniqueId,
+  allowedRepositories,
   brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20,
   maxTransactionRetries = 4, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
   if (!Number.isSafeInteger(maxTransactionRetries) || maxTransactionRetries < 0 || maxTransactionRetries > 10)
     throw new Error("Invalid transaction retry limit");
   if (typeof sleep !== "function") throw new Error("Invalid sleep function");
+  const repoScope = allowedRepositories ? createRepositoryScope(allowedRepositories) : null;
+  const isMultiRepo = Boolean(repoScope && repoScope.entries.length > 1);
   const isAborted = isAbortedError;
   async function runTransactionWithRetry(fn) {
     for (let attempt = 0; ; attempt++) {
@@ -209,15 +237,21 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           bootstrapTTLms < 1 || bootstrapTTLms > 900000 || !workerServiceAccountEmail ||
           !workerServiceAccountUniqueId || !brokerUrl) throw new Error('Invalid reservation profile');
       const demand = { ...job, done: false, event: JSON.stringify(event) };
+      const tenant = resolveTenantAffinity(event, repoScope);
+      const tenantFields = {
+        ...(tenant.repoOwner && tenant.repoName ? { repoOwner: tenant.repoOwner, repoName: tenant.repoName } : {}),
+        ...(tenant.repositoryId !== undefined ? { repositoryId: tenant.repositoryId } : {}),
+        ...(tenant.appId !== undefined ? { appId: tenant.appId } : {}),
+        ...(tenant.installationId !== undefined ? { installationId: tenant.installationId } : {}),
+      };
       if (runnersPerVm > 1) {
-        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now, event.repo_owner, event.repo_name);
+        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now, tenant, isMultiRepo);
         if (reusable) {
           const { anchorKey, anchor, slotIndex, consumedSlotIndices } = reusable;
           const runnerName = slotRunnerName(anchor.name, slotIndex, runnersPerVm);
           entries[allocation.key] = { name: anchor.name, vmName: anchor.name,
             hostAllocationKey: anchor.hostAllocationKey || anchorKey,
-            ...(typeof event.repo_owner === "string" && typeof event.repo_name === "string"
-              ? { repoOwner: event.repo_owner, repoName: event.repo_name } : {}),
+            ...tenantFields,
             slotIndex, runnersPerVm, runnerName, reusedVm: true,
             ...(consumedSlotIndices.length ? { consumedSlotIndices } : {}),
             token, state: "active", zone: anchor.zone, project,
@@ -241,8 +275,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
       const slotFields = runnersPerVm > 1 ? { vmName: allocation.name, hostAllocationKey: allocation.key,
         slotIndex: 0, runnersPerVm, runnerName: slotRunnerName(allocation.name, 0, runnersPerVm) } : {};
       entries[allocation.key] = { name: allocation.name, ...slotFields,
-        ...(typeof event.repo_owner === "string" && typeof event.repo_name === "string"
-          ? { repoOwner: event.repo_owner, repoName: event.repo_name } : {}),
+        ...tenantFields,
         token, state: "submitting", zone,
         project, workerServiceAccountEmail, workerServiceAccountUniqueId,
         brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: false };

@@ -662,7 +662,11 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             runner.parent.mkdir()
             runner.write_text('#!/bin/sh\nexit 0\n')
             runner.chmod(0o755)
-            attrs = {'allocation-broker-url': 'https://broker.example.invalid/bootstrap'}
+            attrs = {
+                'allocation-broker-url': 'https://broker.example.invalid/bootstrap',
+                'repo-owner': 'example',
+                'repo-name': 'fixture',
+            }
             def metadata(path):
                 if path.startswith('instance/attributes/'):
                     return attrs[path.split('/')[-1]]
@@ -699,7 +703,11 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             runner.parent.mkdir()
             runner.write_text('#!/bin/sh\nexit 0\n')
             runner.chmod(0o755)
-            attrs = {'allocation-broker-url': 'https://broker.example.invalid/bootstrap'}
+            attrs = {
+                'allocation-broker-url': 'https://broker.example.invalid/bootstrap',
+                'repo-owner': 'example',
+                'repo-name': 'fixture',
+            }
             def metadata(path):
                 if path.startswith('instance/attributes/'):
                     return attrs[path.split('/')[-1]]
@@ -719,6 +727,84 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
                 self.assertEqual(worker_module.run_slot(1, 2, stop_event, [], worker_module.threading.Lock(),
                     register_signals=False, slot_poll_timeout_ms=0), 0)
             self.assertEqual(ops, [])
+
+    def test_secondary_slot_rejects_cross_repo_assignment_before_exchange(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            attrs = {
+                'allocation-broker-url': 'https://broker.example.invalid/bootstrap',
+                'repo-owner': 'org-one',
+                'repo-name': 'repo-one',
+            }
+            def metadata(path):
+                if path.startswith('instance/attributes/'):
+                    return attrs[path.split('/')[-1]]
+                if path == 'instance/id':
+                    return '3'
+                if path == 'instance/name':
+                    return 'fixture-worker'
+                return 'synthetic_assertion'
+            ops = []
+            def bounded_cross_repo(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                ops.append(op)
+                return json.dumps({
+                    'ok': True, 'ready': True, 'allocationKey': 'd' * 64,
+                    'reservationToken': '00000000-0000-4000-8000-000000000002',
+                    'repositoryOwner': 'personal', 'repositoryName': 'repo-two',
+                    'runId': '1', 'jobId': '3', 'attempt': '1', 'slotIndex': 1,
+                    'bootstrapExpiresAtMs': 200000,
+                }).encode()
+            with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata), \
+                    patch.object(worker_module, 'bounded', bounded_cross_repo), \
+                    patch.object(worker_module.time, 'time', lambda: 100):
+                with self.assertRaises(RuntimeError):
+                    worker_module.run_slot(1, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+            self.assertEqual(ops, ['slot-readiness'])
+            self.assertFalse((base / 'slots/slot-1/consumed-startup.json').exists())
+
+        # Missing/non-string/empty/whitespace VM metadata or assignment repo attributes fail closed via RuntimeError.
+        for bad_vm_owner, bad_assigned_owner in ((None, 'org-one'), ('', ''), ('   ', '   '), ('org-one', ''), ('org-one', ' org-one')):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                base.chmod(0o700)
+                runner = base / 'runner' / 'run.sh'
+                runner.parent.mkdir()
+                runner.write_text('#!/bin/sh\nexit 0\n')
+                runner.chmod(0o755)
+                def metadata_bad_repo(path, owner=bad_vm_owner):
+                    if path == 'instance/attributes/allocation-broker-url':
+                        return 'https://broker.example.invalid/bootstrap'
+                    if path == 'instance/attributes/repo-owner':
+                        return owner
+                    if path == 'instance/attributes/repo-name':
+                        return 'repo-one'
+                    if path == 'instance/id':
+                        return '3'
+                    if path == 'instance/name':
+                        return 'fixture-worker'
+                    return 'synthetic_assertion'
+                def bounded_bad_repo(opener, request, owner=bad_assigned_owner):
+                    return json.dumps({
+                        'ok': True, 'ready': True, 'allocationKey': 'd' * 64,
+                        'reservationToken': '00000000-0000-4000-8000-000000000002',
+                        'repositoryOwner': owner, 'repositoryName': 'repo-one',
+                        'runId': '1', 'jobId': '3', 'attempt': '1', 'slotIndex': 1,
+                        'bootstrapExpiresAtMs': 200000,
+                    }).encode()
+                with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                        patch.object(worker_module, 'metadata', metadata_bad_repo), \
+                        patch.object(worker_module, 'bounded', bounded_bad_repo), \
+                        patch.object(worker_module.time, 'time', lambda: 100):
+                    with self.assertRaises(RuntimeError):
+                        worker_module.run_slot(1, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+                self.assertFalse((base / 'slots/slot-1/consumed-startup.json').exists())
 
     def test_slot_mode_envelope_checks_vm_name_separately_from_runner_name(self):
         w = {**worker_identity(), 'runnerName': 'fixture-worker-s1'}

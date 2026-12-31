@@ -153,16 +153,25 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       throw safe('cleanup_compute_unknown');
     }
   }
-  function ownedVm(vm, entry, key, statuses = ['TERMINATED']) {
+  function ownedVm(vm, entry, key, statuses = ['TERMINATED'], repo = null) {
     const rows = vm.metadata?.items;
     if (!Array.isArray(rows) || rows.some(row => typeof row.key !== 'string' || typeof row.value !== 'string') ||
         new Set(rows.map(row => row.key)).size !== rows.length) return false;
     const metadata = Object.fromEntries(rows.map(row => [row.key, row.value]));
-    const ownershipMatch = entry.reusedVm === true && isMultiRunner(entry) ?
+    const isReused = entry.reusedVm === true && isMultiRunner(entry);
+    const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
+      ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}
+      : null);
+    const repoMatch = !isReused || !effectiveRepo ||
+      (typeof metadata['repo-owner'] === 'string' && typeof metadata['repo-name'] === 'string' &&
+       metadata['repo-owner'].toLowerCase() === effectiveRepo.repositoryOwner.toLowerCase() &&
+       metadata['repo-name'].toLowerCase() === effectiveRepo.repositoryName.toLowerCase());
+    const ownershipMatch = isReused ?
       (metadata['allocation-key'] === entry.hostAllocationKey &&
        metadata['vm-id'] === entry.name &&
        metadata['worker-profile'] === 'trusted-private-multi-runner' &&
-       metadata['runner-count'] === String(entry.runnersPerVm)) :
+       metadata['runner-count'] === String(entry.runnersPerVm) &&
+       repoMatch) :
       (metadata['allocation-key'] === key && metadata['reservation-token'] === entry.token);
     return String(vm.id) === entry.instanceId && vm.name === entry.name &&
       vm.creationTimestamp === entry.instanceCreationTimestamp && statuses.includes(vm.status) &&
@@ -215,9 +224,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (!same(entry, request) || !receipt || !completed(state)) return result('missing_actual_completion_proof');
       const inspection = await inspectVm(entry);
       if (inspection.absent) return result('instance_absent_use_orphan_reconciliation');
-      if (!ownedVm(inspection.vm, entry, request.key, ['RUNNING', 'TERMINATED'])) return result('instance_changed_or_starting');
       const repo = repoTarget(state);
       if (!repo) return result('repository_target_unknown');
+      if (!ownedVm(inspection.vm, entry, request.key, ['RUNNING', 'TERMINATED'], repo)) return result('instance_changed_or_starting');
       const rows = await inventory(repo);
       const exact = rows.find(row => row.id === receipt.runnerId);
       if (!registrationSafe(rows, entry, receipt, state.entries, request.key) || (exact && !labelsMatch(exact, receipt)))
@@ -276,9 +285,8 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return {version:1,binding:bound,dispatchId:stop.dispatchId,evidenceSha256:stop.evidenceSha256};
     }
     const proof=stopProof(state);
-    if (!proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'])) return null;
     const repo = repoTarget(state);
-    if (!repo) return null;
+    if (!repo || !proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'],repo)) return null;
     const rows=await inventory(repo),exact=rows.find(r=>r.id===receipt.runnerId);
     if (!registrationSafe(rows,entry,receipt,state.entries,request.key) || exact && !labelsMatch(exact,receipt)) return null;
     const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels,...(allowedRepositories?repo:{})});
@@ -304,11 +312,11 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     // this exact incarnation only. Named mutation still requires actor quiescence.
     if (shouldStop) {
       const fresh=await inspectVm(entry),current=await readState(request.key);
-      if (fresh.absent || !ownedVm(fresh.vm,entry,request.key,['RUNNING']) || !isDeepStrictEqual(stopProof(current),proof)) return null;
+      if (fresh.absent || !ownedVm(fresh.vm,entry,request.key,['RUNNING'],repo) || !isDeepStrictEqual(stopProof(current),proof)) return null;
       try {await compute.stop({project:projectId,zone:entry.zone,instance:entry.name});}catch(_){return null;}
     }
     const after=await inspectVm(entry);
-    return after.absent || ownedVm(after.vm,entry,request.key) ? after : null;
+    return after.absent || ownedVm(after.vm,entry,request.key,['TERMINATED'],repo) ? after : null;
   }
   async function retireAllocation(request) {
     if (!requestShape(request)) return result('invalid_request');
@@ -324,11 +332,11 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         if (!stopped) return result('provider_stop_pending_or_unqualified');
         initial=stopped;
       }
-      if (!sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key)) return result('instance_running_or_changed');
-      if (sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED']))
-        return result('instance_running_or_changed');
       const repo = repoTarget(state);
       if (!repo) return result('repository_target_unknown');
+      if (!sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['TERMINATED'], repo)) return result('instance_running_or_changed');
+      if (sharedVmHasSiblings && !initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED'], repo))
+        return result('instance_running_or_changed');
       const rows = await inventory(repo);
       const identity = entry.runnerIdentity;
       // Preserve every unknown near-prefix registration, including busy rows.
@@ -403,7 +411,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (currentSiblings.length > 0) return result('allocation_changed');
       const current = await inspectVm(entry);
       if (!current.absent) {
-        if (!ownedVm(current.vm, entry, request.key)) return result('instance_running_or_changed');
+        if (!ownedVm(current.vm, entry, request.key, ['TERMINATED'], repo)) return result('instance_running_or_changed');
         // Named Compute deletion lacks incarnation CAS. This candidate defaults
         // to no deletion; live quiescence/IAM scope must be explicitly approved
         // and enforced externally before the controller may enable this flag.

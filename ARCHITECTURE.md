@@ -9,7 +9,8 @@ The supported default unit is one managed VM, one ephemeral runner and one job (
 | Worker profile metadata | `trusted-private-one-job` | `trusted-private-multi-runner` |
 | OS / memory / disk isolation | Full VM boundary per job | Shared OS, memory, disk and network namespace across slots; isolated per-slot state/runner directories under `/var/lib/ephemeral-runner/slots/slot-<i>/` |
 | Runner credentials | Zero PATs; one single-use GitHub App JIT token per VM | Zero PATs; one distinct single-use GitHub App JIT token per runner slot (`<vm>-s<i>`), issued only after Compute Engine identity verification |
-| Capacity accounting | 1 job per VM (`max_runner_vms` slots) | Up to `max_runner_vms × runners_per_vm` slots; packs onto free unconsumed slots on active VMs before launching a new VM |
+| Capacity accounting | 1 job per VM (`max_runner_vms` slots) | Up to `max_runner_vms × runners_per_vm` slots; packs onto free unconsumed slots on active VMs belonging to the exact same repository and GitHub App installation before launching a new VM |
+| Multi-repo tenant isolation | Full VM boundary per job | Strict per-repository and per-installation VM affinity enforced across coordinator packing, `/bootstrap` (`slot-readiness` & `claim`), recovery/dispatch/retirement metadata checks, and worker startup before JIT exchange; untagged anchors fail closed in multi-repo mode so two repositories or installations never share a VM, kernel, `/tmp`, or `docker` group |
 | Preemption & fault blast radius | One job affected per Spot preemption | All active slots on the VM affected by a single Spot preemption, OOM, or kernel issue |
 | Retirement gating | Single allocation stops and deletes its VM | Non-final slot deregisters its runner and marks its slot index permanently consumed without stopping/deleting the VM; only the last remaining slot stops and deletes the VM |
 
