@@ -99,11 +99,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
           entry.repoName.toLowerCase() !== repo.toLowerCase()) return false;
     }
     for (const field of ['repositoryId', 'appId', 'installationId']) {
-      if (entry[field] !== undefined) {
-        if (entry[field] !== scoped[field]) return false;
-      } else if (strict && scoped[field] !== undefined) {
-        return false;
-      }
+      if (entry[field] !== scoped[field]) return false;
     }
     return true;
   }

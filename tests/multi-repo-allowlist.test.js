@@ -956,6 +956,15 @@ test('bootstrap store enforces multi-repo and per-installation VM tenant affinit
     [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
   });
   assert.equal(await makeStore(missingInstallDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  // Single-repo scope with defined tenant IDs also fails closed when entry omits installationId.
+  const singleStore = createAllocationBootstrapStore({
+    firestore: missingInstallDb, project: PROJECT, zone: 'us-central1-a',
+    repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: [allowed[0]],
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    registeredLabels: LABELS, routingLabel: 'gcp-runner', clock: () => now,
+  });
+  assert.equal(await singleStore.readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
 });
 
 test('recovery, retirement, and lifecycle dispatcher reject reused multi-runner VMs with mismatched repo metadata or tenant IDs', async () => {

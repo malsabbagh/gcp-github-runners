@@ -48,7 +48,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
-      "sha256": "80fd80c32eea4e22b898dd464ab75c20e0d5383be3cd4ac76fc4161e89b5f998"
+      "sha256": "d6fd13f8b165d0d3f142dc7a25e04e506debf3df5621901cb9ed53986f758881"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/bootstrap-http.js",
@@ -84,7 +84,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
-      "sha256": "7ca6bf45f879d6d7b6ce6635aabfd22546f9c8a4ba0fc7e5b00b991403f687e8"
+      "sha256": "f64df321929370fae8d28f3deba0b3cd7cff59dd4c677c0771d7f3e0214cde25"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/scheduled-recovery.js",

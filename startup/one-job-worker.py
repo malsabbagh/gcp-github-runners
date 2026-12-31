@@ -257,11 +257,12 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             fail()
         vm_repo_owner = metadata('instance/attributes/repo-owner')
         vm_repo_name = metadata('instance/attributes/repo-name')
-        if not isinstance(vm_repo_owner, str) or not vm_repo_owner or \
-                not isinstance(vm_repo_name, str) or not vm_repo_name or \
-                not isinstance(assigned.get('repositoryOwner'), str) or not isinstance(assigned.get('repositoryName'), str) or \
-                assigned['repositoryOwner'].lower() != vm_repo_owner.lower() or \
-                assigned['repositoryName'].lower() != vm_repo_name.lower():
+        assigned_owner = assigned.get('repositoryOwner')
+        assigned_name = assigned.get('repositoryName')
+        if not all(isinstance(v, str) and v and v.strip() == v
+                   for v in (vm_repo_owner, vm_repo_name, assigned_owner, assigned_name)) or \
+                assigned_owner.lower() != vm_repo_owner.lower() or \
+                assigned_name.lower() != vm_repo_name.lower():
             fail()
         deadline = int(number(str(assigned['bootstrapExpiresAtMs'])))
         now_ms = int(time.time() * 1000)

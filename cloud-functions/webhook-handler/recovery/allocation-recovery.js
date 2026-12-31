@@ -82,7 +82,6 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
   brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, identity, clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
-  const isMultiRepo = repoScope.entries.length > 1;
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       !compute || typeof compute.get !== 'function' || !cloudBuild || typeof cloudBuild.getBuild !== 'function' ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(zone) ||
@@ -133,11 +132,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         event.labels.some(label => typeof label !== 'string' || !registeredLabels.includes(label))) problem();
     const scoped = repoScope.find(event.repo_owner, event.repo_name);
     for (const field of ['repositoryId', 'appId', 'installationId']) {
-      if (entry[field] !== undefined) {
-        if (entry[field] !== scoped?.[field]) problem();
-      } else if (isMultiRepo && scoped?.[field] !== undefined) {
-        problem();
-      }
+      if (entry[field] !== scoped?.[field]) problem();
     }
     const binding = { owner: event.repo_owner, repo: event.repo_name,
       runId: positive(event.run_id), jobId: positive(event.job_id),
