@@ -13,6 +13,10 @@ import sys
 ROOT = Path(__file__).absolute().parent.parent
 CONTRACT = Path(__file__).with_suffix('.json')
 RECEIPT = 'worker-image-source-manifest.json'
+ARCH_LOCKFILES = {
+    'amd64': ('docker/runner-release.json', 'linux-x64'),
+    'arm64': ('docker/runner-release-arm64.json', 'linux-arm64'),
+}
 
 
 def fail(reason):
@@ -55,10 +59,18 @@ def read_regular(path, mode):
         return stream.read()
 
 
-def payloads(source):
+def payloads(source, worker_arch='amd64'):
     no_links(source)
+    if worker_arch not in ARCH_LOCKFILES:
+        fail('invalid worker arch: ' + str(worker_arch))
     files = inventory()
     result = {name: (read_regular(source / name, mode), mode) for name, mode in files.items()}
+    lock_path, expected_arch = ARCH_LOCKFILES[worker_arch]
+    if lock_path not in result:
+        fail('missing runner lockfile for worker arch: ' + worker_arch)
+    lock = json.loads(result[lock_path][0].decode())
+    if not isinstance(lock, dict) or lock.get('architecture') != expected_arch:
+        fail('runner lockfile architecture mismatch for worker arch: ' + worker_arch)
     names = {*files, '.gcloudignore', RECEIPT}
     # A second boundary if an operator accidentally adds files after verification.
     rules = ['# Generated image source allowlist. Do not edit.', '/*']
@@ -68,7 +80,7 @@ def payloads(source):
     result['.gcloudignore'] = (('\n'.join(rules) + '\n').encode(), '0644')
     rows = [{'path': name, 'mode': mode, 'sha256': hashlib.sha256(data).hexdigest()}
             for name, (data, mode) in sorted(result.items())]
-    result[RECEIPT] = ((json.dumps({'schemaVersion': 1, 'files': rows}, indent=2) + '\n').encode(), '0644')
+    result[RECEIPT] = ((json.dumps({'schemaVersion': 1, 'workerArch': worker_arch, 'files': rows}, indent=2) + '\n').encode(), '0644')
     return result
 
 
@@ -119,13 +131,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('stage', 'verify'))
     parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--worker-arch', default=os.environ.get('_WORKER_ARCH', 'amd64'),
+                        help='target worker architecture: amd64 (default) or arm64')
     parser.add_argument('--output', type=Path, required=True, help='new stage directory (or existing stage to verify)')
     args = parser.parse_args()
     source, stage = args.source_root.absolute(), args.output.absolute()
     try:
         if '..' in args.source_root.parts or '..' in args.output.parts:
             fail('path traversal in source or destination')
-        expected = payloads(source)
+        expected = payloads(source, args.worker_arch)
         if args.command == 'stage':
             stage_source(stage, expected)
         else:
@@ -133,7 +147,7 @@ def main():
     except (OSError, ValueError, KeyError, TypeError) as error:
         print('Image source rejected: ' + str(error), file=sys.stderr)
         return 1
-    print(json.dumps({'ok': True, 'fileCount': len(expected),
+    print(json.dumps({'ok': True, 'workerArch': args.worker_arch, 'fileCount': len(expected),
                       'manifestSha256': hashlib.sha256(expected[RECEIPT][0]).hexdigest()}))
     return 0
 

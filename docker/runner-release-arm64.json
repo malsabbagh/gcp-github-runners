@@ -1,0 +1,7 @@
+{
+  "version": "2.338.2",
+  "architecture": "linux-arm64",
+  "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz",
+  "sha256": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
+  "provenance": "https://github.com/actions/runner/releases/tag/v2.338.2"
+}

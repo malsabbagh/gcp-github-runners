@@ -7,6 +7,11 @@ steps:
       - -ec
       - |
         case '${_PACKER_BUILDER_IMAGE}' in *@sha256:*) ;; *) exit 1 ;; esac
+        case '${_WORKER_ARCH}' in amd64|arm64) ;; *) echo "Invalid _WORKER_ARCH: ${_WORKER_ARCH}" >&2; exit 1 ;; esac
+        case '${_WORKER_ARCH}:${_IMAGE_BUILDER_PROFILE}' in
+          *:repository-default|amd64:bounded-on-demand-e2-1h|arm64:bounded-on-demand-t2a-1h|arm64:bounded-on-demand-c4a-1h) ;;
+          *) echo "Incompatible _WORKER_ARCH (${_WORKER_ARCH}) and _IMAGE_BUILDER_PROFILE (${_IMAGE_BUILDER_PROFILE})" >&2; exit 1 ;;
+        esac
         packer init cloudbuild/worker.pkr.hcl
         packer validate cloudbuild/worker.pkr.hcl
         packer build cloudbuild/worker.pkr.hcl
@@ -18,9 +23,11 @@ steps:
       - 'PKR_VAR_image_name=${_IMAGE_NAME}'
       - 'PKR_VAR_apt_snapshot=${_APT_SNAPSHOT}'
       - 'PKR_VAR_image_builder_profile=${_IMAGE_BUILDER_PROFILE}'
+      - 'PKR_VAR_worker_arch=${_WORKER_ARCH}'
       - 'PKR_VAR_worker_toolchain_profile=${_WORKER_TOOLCHAIN_PROFILE}'
 substitutions:
   _IMAGE_BUILDER_PROFILE: repository-default
+  _WORKER_ARCH: amd64
   _WORKER_TOOLCHAIN_PROFILE: minimal
 serviceAccount: '${_BUILD_SERVICE_ACCOUNT}'
 options:

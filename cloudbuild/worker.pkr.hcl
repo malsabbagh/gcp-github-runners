@@ -22,8 +22,21 @@ variable "image_builder_profile" {
   type    = string
   default = "repository-default"
   validation {
-    condition     = contains(["repository-default", "bounded-on-demand-e2-1h"], var.image_builder_profile)
-    error_message = "Choose repository-default or bounded-on-demand-e2-1h."
+    condition = contains([
+      "repository-default",
+      "bounded-on-demand-e2-1h",
+      "bounded-on-demand-t2a-1h",
+      "bounded-on-demand-c4a-1h",
+    ], var.image_builder_profile)
+    error_message = "Choose repository-default, bounded-on-demand-e2-1h, bounded-on-demand-t2a-1h, or bounded-on-demand-c4a-1h."
+  }
+}
+variable "worker_arch" {
+  type    = string
+  default = "amd64"
+  validation {
+    condition     = contains(["amd64", "arm64"], var.worker_arch)
+    error_message = "Choose amd64 or arm64."
   }
 }
 variable "worker_toolchain_profile" {
@@ -42,6 +55,22 @@ variable "apt_snapshot" {
   }
 }
 
+locals {
+  builder_machine_types = {
+    repository-default       = null
+    bounded-on-demand-e2-1h  = "e2-standard-2"
+    bounded-on-demand-t2a-1h = "t2a-standard-2"
+    bounded-on-demand-c4a-1h = "c4a-standard-2"
+  }
+  builder_disk_types = {
+    repository-default       = null
+    bounded-on-demand-e2-1h  = "pd-balanced"
+    bounded-on-demand-t2a-1h = "pd-balanced"
+    bounded-on-demand-c4a-1h = "hyperdisk-balanced"
+  }
+  is_bounded_builder = var.image_builder_profile != "repository-default"
+}
+
 source "googlecompute" "worker" {
   project_id                      = var.project_id
   zone                            = var.zone
@@ -56,12 +85,17 @@ source "googlecompute" "worker" {
   disk_size                       = 30
   # This optional image-build VM is separate from the Spot job runner.
   # Plugin v1.2.7 exposes legacy preemptible, not a selectable SPOT provisioning model.
-  machine_type                = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "e2-standard-2" : null
-  disk_type                   = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "pd-balanced" : null
+  # C4A Arm64 instances require hyperdisk-balanced (Persistent Disk is unsupported on C4A).
+  machine_type                = local.builder_machine_types[var.image_builder_profile]
+  disk_type                   = local.builder_disk_types[var.image_builder_profile]
   preemptible                 = false
-  max_run_duration_in_seconds = var.image_builder_profile == "bounded-on-demand-e2-1h" ? 3600 : null
-  instance_termination_action = var.image_builder_profile == "bounded-on-demand-e2-1h" ? "DELETE" : null
-  image_labels                = { worker-profile = "trusted-private-one-job", worker-toolchain = var.worker_toolchain_profile }
+  max_run_duration_in_seconds = local.is_bounded_builder ? 3600 : null
+  instance_termination_action = local.is_bounded_builder ? "DELETE" : null
+  image_labels = {
+    worker-profile   = "trusted-private-one-job"
+    worker-toolchain = var.worker_toolchain_profile
+    worker-arch      = var.worker_arch
+  }
 }
 
 build {
@@ -72,7 +106,7 @@ build {
     destination = "/tmp/worker-build/"
   }
   provisioner "shell" {
-    inline = ["sudo env APT_SNAPSHOT='${var.apt_snapshot}' WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}' bash /tmp/worker-build/cloudbuild/bake-worker.sh"]
+    inline = ["sudo env APT_SNAPSHOT='${var.apt_snapshot}' WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}' WORKER_ARCH='${var.worker_arch}' bash /tmp/worker-build/cloudbuild/bake-worker.sh"]
   }
   post-processor "manifest" { output = "worker-image-manifest.json" }
 }

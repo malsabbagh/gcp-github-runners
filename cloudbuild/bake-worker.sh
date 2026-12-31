@@ -3,8 +3,20 @@
 set -euo pipefail
 umask 077
 test "$(id -u)" = 0
-test "$(uname -m)" = x86_64
-test -f /tmp/worker-build/docker/runner-release.json
+WORKER_ARCH="${WORKER_ARCH:-amd64}"
+case "$WORKER_ARCH" in
+  amd64)
+    EXPECTED_UNAME_M="x86_64"
+    RUNNER_LOCKFILE="/tmp/worker-build/docker/runner-release.json"
+    ;;
+  arm64)
+    EXPECTED_UNAME_M="aarch64"
+    RUNNER_LOCKFILE="/tmp/worker-build/docker/runner-release-arm64.json"
+    ;;
+  *) echo "Invalid WORKER_ARCH: $WORKER_ARCH" >&2; exit 1 ;;
+esac
+test "$(uname -m)" = "$EXPECTED_UNAME_M"
+test -f "$RUNNER_LOCKFILE"
 test ! -e /var/lib/ephemeral-runner
 case "${APT_SNAPSHOT:?fixed Debian snapshot timestamp required}" in
   [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
@@ -41,11 +53,38 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   systemctl enable docker.socket docker.service
   systemctl stop docker.service docker.socket 2>/dev/null || true
   rm -rf /var/lib/docker/*
+  case "$WORKER_ARCH" in
+    amd64)
+      DOCKER_CLI_ARCH="x86_64"
+      DOCKER_CLI_SHA256="ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d"
+      DOCKER_COMPOSE_ARCH="x86_64"
+      DOCKER_COMPOSE_SHA256="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+      DOCKER_BUILDX_ARCH="amd64"
+      DOCKER_BUILDX_SHA256="903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
+      PYTHON_TOOLCACHE_ARCH="x64"
+      PYTHON_TRIPLE="x86_64-unknown-linux-gnu"
+      PYTHON_TOOLCACHE_SHA256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
+      RUST_TRIPLE="x86_64-unknown-linux-gnu"
+      RUSTUP_INIT_SHA256="dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+      ;;
+    arm64)
+      DOCKER_CLI_ARCH="aarch64"
+      DOCKER_CLI_SHA256="9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d"
+      DOCKER_COMPOSE_ARCH="aarch64"
+      DOCKER_COMPOSE_SHA256="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
+      DOCKER_BUILDX_ARCH="arm64"
+      DOCKER_BUILDX_SHA256="05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8"
+      PYTHON_TOOLCACHE_ARCH="arm64"
+      PYTHON_TRIPLE="aarch64-unknown-linux-gnu"
+      PYTHON_TOOLCACHE_SHA256="377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20"
+      RUST_TRIPLE="aarch64-unknown-linux-gnu"
+      RUSTUP_INIT_SHA256="62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
+      ;;
+  esac
   # Install pinned SHA-256-verified Docker CLI 28.5.2 (Debian 12 ships 20.10, which
   # rejects relative bind mounts such as `docker run -v .:/tmp` used by actions like trufflehog).
   DOCKER_CLI_VERSION="28.5.2"
-  DOCKER_CLI_URL="https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz"
-  DOCKER_CLI_SHA256="ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d"
+  DOCKER_CLI_URL="https://download.docker.com/linux/static/stable/${DOCKER_CLI_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-cli.tgz "$DOCKER_CLI_URL"
   printf '%s  %s\n' "$DOCKER_CLI_SHA256" /tmp/docker-cli.tgz | sha256sum -c -
   tar --no-same-owner --no-same-permissions -xzf /tmp/docker-cli.tgz -C /tmp docker/docker
@@ -56,16 +95,14 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # matching GitHub-hosted ubuntu-latest parity.
   install -d -m 0755 -o root -g root /usr/local/lib/docker/cli-plugins
   DOCKER_COMPOSE_VERSION="v5.8.1"
-  DOCKER_COMPOSE_URL="https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64"
-  DOCKER_COMPOSE_SHA256="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+  DOCKER_COMPOSE_URL="https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${DOCKER_COMPOSE_ARCH}"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-compose "$DOCKER_COMPOSE_URL"
   printf '%s  %s\n' "$DOCKER_COMPOSE_SHA256" /tmp/docker-compose | sha256sum -c -
   install -m 0755 -o root -g root /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
   /usr/local/bin/docker compose version
   rm -f /tmp/docker-compose
   DOCKER_BUILDX_VERSION="v0.39.1"
-  DOCKER_BUILDX_URL="https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64"
-  DOCKER_BUILDX_SHA256="903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
+  DOCKER_BUILDX_URL="https://github.com/docker/buildx/releases/download/${DOCKER_BUILDX_VERSION}/buildx-${DOCKER_BUILDX_VERSION}.linux-${DOCKER_BUILDX_ARCH}"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-buildx "$DOCKER_BUILDX_URL"
   printf '%s  %s\n' "$DOCKER_BUILDX_SHA256" /tmp/docker-buildx | sha256sum -c -
   install -m 0755 -o root -g root /tmp/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
@@ -88,23 +125,21 @@ DROPIN
   # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
   # because actions/python-versions does not publish Debian 12 tarballs.
   PYTHON_TOOLCACHE_VERSION="3.12.16"
-  PYTHON_TOOLCACHE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-  PYTHON_TOOLCACHE_SHA256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
+  PYTHON_TOOLCACHE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-${PYTHON_TOOLCACHE_VERSION}%2B20261215-${PYTHON_TRIPLE}-install_only_stripped.tar.gz"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/python-3.12.tar.gz "$PYTHON_TOOLCACHE_URL"
   printf '%s  %s\n' "$PYTHON_TOOLCACHE_SHA256" /tmp/python-3.12.tar.gz | sha256sum -c -
   install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner/toolcache
-  install -d -m 0755 "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
-  tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64"
-  : > "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64.complete"
-  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python" --version
-  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/x64/bin/python3" --version
+  install -d -m 0755 "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
+  tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
+  : > "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete"
+  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python" --version
+  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python3" --version
   chown -R runner:runner /var/lib/ephemeral-runner/toolcache
   chmod -R go-w /var/lib/ephemeral-runner/toolcache
   rm -f /tmp/python-3.12.tar.gz
   # Pre-install pinned SHA-256-verified rustup + stable Rust toolchain inside ReadWritePaths.
   RUSTUP_INIT_VERSION="1.29.4"
-  RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init"
-  RUSTUP_INIT_SHA256="dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+  RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/${RUST_TRIPLE}/rustup-init"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/rustup-init "$RUSTUP_INIT_URL"
   printf '%s  %s\n' "$RUSTUP_INIT_SHA256" /tmp/rustup-init | sha256sum -c -
   chmod 0755 /tmp/rustup-init
@@ -118,9 +153,9 @@ DROPIN
   rm -f /tmp/rustup-init
 fi
 install -d -m 0755 /opt/runner-bootstrap
-runner_url=$(python3 -c 'import json; print(json.load(open("/tmp/worker-build/docker/runner-release.json"))["url"])')
+runner_url=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["url"])' "$RUNNER_LOCKFILE")
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/runner.tar.gz "$runner_url"
-python3 /tmp/worker-build/docker/install-runner.py /tmp/worker-build/docker/runner-release.json /tmp/runner.tar.gz /var/lib/ephemeral-runner/runner
+python3 /tmp/worker-build/docker/install-runner.py "$RUNNER_LOCKFILE" /tmp/runner.tar.gz /var/lib/ephemeral-runner/runner
 chown -R runner:runner /var/lib/ephemeral-runner
 chmod -R go-w /var/lib/ephemeral-runner/runner
 install -m 0644 /tmp/worker-build/startup/*.py /opt/runner-bootstrap/
@@ -129,30 +164,31 @@ systemctl daemon-reload
 # Do not start: build VM has no allocation, job, broker or worker identity.
 systemctl enable one-job-worker.service
 install -d -m 0755 /usr/share/one-job-worker
-cp /tmp/worker-build/docker/runner-release.json /usr/share/one-job-worker/
+cp "$RUNNER_LOCKFILE" /usr/share/one-job-worker/runner-release.json
 dpkg-query -W -f='${Package}\t${Version}\n' > /usr/share/one-job-worker/packages.tsv
 printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
+printf '%s\n' "$WORKER_ARCH" > /usr/share/one-job-worker/worker-arch.txt
 printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
-if [ -f /var/lib/ephemeral-runner/toolcache/Python/3.12.16/x64.complete ]; then
-  printf '3.12.16  sha256:482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad\n' > /usr/share/one-job-worker/python-toolcache.txt
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -f "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete" ]; then
+  printf '%s  sha256:%s\n' "$PYTHON_TOOLCACHE_VERSION" "$PYTHON_TOOLCACHE_SHA256" > /usr/share/one-job-worker/python-toolcache.txt
 fi
-if [ -x /usr/local/bin/docker ]; then
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /usr/local/bin/docker ]; then
   {
-    printf 'docker-cli 28.5.2  sha256:ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d\n'
+    printf 'docker-cli %s  sha256:%s\n' "$DOCKER_CLI_VERSION" "$DOCKER_CLI_SHA256"
     /usr/local/bin/docker --version
     if [ -x /usr/local/lib/docker/cli-plugins/docker-compose ]; then
-      printf 'docker-compose v5.8.1  sha256:cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359\n'
+      printf 'docker-compose %s  sha256:%s\n' "$DOCKER_COMPOSE_VERSION" "$DOCKER_COMPOSE_SHA256"
       /usr/local/bin/docker compose version
     fi
     if [ -x /usr/local/lib/docker/cli-plugins/docker-buildx ]; then
-      printf 'docker-buildx v0.39.1  sha256:903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4\n'
+      printf 'docker-buildx %s  sha256:%s\n' "$DOCKER_BUILDX_VERSION" "$DOCKER_BUILDX_SHA256"
       /usr/local/bin/docker buildx version
     fi
   } > /usr/share/one-job-worker/docker-cli.txt
 fi
-if [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
   {
-    printf 'rustup-init 1.29.4  sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13\n'
+    printf 'rustup-init %s  sha256:%s\n' "$RUSTUP_INIT_VERSION" "$RUSTUP_INIT_SHA256"
     CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustup --version
     CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/rustc --version
     CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup /var/lib/ephemeral-runner/.cargo/bin/cargo --version
