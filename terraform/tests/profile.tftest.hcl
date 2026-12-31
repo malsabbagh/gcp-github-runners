@@ -372,3 +372,143 @@ run "reject_cross_project_allowed_repository_secret" {
   }
   expect_failures = [var.allowed_repositories]
 }
+
+run "default_empty_runner_profiles_omits_env_and_templates" {
+  command = plan
+  assert {
+    condition     = !contains(keys(local.runtime_environment), "RUNNER_PROFILES_JSON") && !contains(keys(local.provisioner_environment), "RUNNER_PROFILES_JSON") && length(google_compute_instance_template.worker_profile) == 0 && length(google_compute_image_iam_member.provisioner_profile_boot_image) == 0
+    error_message = "Empty runner_profiles must omit RUNNER_PROFILES_JSON and create zero extra templates or image IAM bindings."
+  }
+}
+
+run "valid_multi_profile_fast_heavy_arm64" {
+  command = plan
+  variables {
+    max_runner_vms = 2
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-8"
+        worker_disk_size_gb      = 80
+        max_runner_vms           = 10
+        runners_per_vm           = 8
+      }
+      heavy = {
+        runner_routing_label             = "gcp-heavy"
+        required_runner_labels           = ["self-hosted", "gcp-heavy"]
+        registered_runner_labels         = ["self-hosted", "linux", "x64", "gcp-heavy"]
+        machine_type                     = "n2-standard-8"
+        worker_disk_size_gb              = 120
+        worker_disk_type                 = "pd-ssd"
+        max_runner_vms                   = 4
+        runners_per_vm                   = 1
+        pilot_worker_max_runtime_seconds = 1200
+        runner_zones                     = ["us-central1-a", "us-central1-b"]
+      }
+      arm64 = {
+        runner_routing_label     = "gcp-arm64"
+        required_runner_labels   = ["self-hosted", "arm64", "gcp-arm64"]
+        registered_runner_labels = ["self-hosted", "linux", "arm64", "gcp-arm64"]
+        machine_type             = "c4a-standard-2"
+        worker_disk_size_gb      = 60
+        worker_disk_type         = "hyperdisk-balanced"
+        architecture             = "arm64"
+        max_runner_vms           = 4
+        runners_per_vm           = 2
+        worker_image             = "projects/example-project/global/images/runner-arm64-qualified-image"
+      }
+    }
+  }
+  assert {
+    condition     = length(google_compute_instance_template.worker_profile) == 3 && google_compute_instance_template.worker_profile["fast"].metadata["worker-pool"] == "fast" && google_compute_instance_template.worker_profile["arm64"].disk[0].disk_type == "hyperdisk-balanced"
+    error_message = "Multi-profile config must create isolated templates with worker-pool metadata and configured disk type."
+  }
+  assert {
+    condition     = length(google_compute_image_iam_member.provisioner_profile_boot_image) == 1 && google_compute_instance_template.worker_profile["arm64"].scheduling[0].provisioning_model == "SPOT" && length(google_compute_instance_template.worker_profile["arm64"].network_interface[0].access_config) == 0 && length(google_compute_instance_template.worker_profile["arm64"].service_account[0].scopes) == 0
+    error_message = "Distinct profile worker images must grant roles/compute.imageUser and keep hardened Spot/no-IP/no-scope settings."
+  }
+  assert {
+    condition     = length(jsondecode(local.runtime_environment.RUNNER_PROFILES_JSON)) == 3 && length(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)) == 3 && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "routingLabel") && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "registeredRunnerLabels") && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "maxRunnerVms")
+    error_message = "Provisioner RUNNER_PROFILES_JSON must expose only secret-free template/zone/runtime/architecture fields."
+  }
+}
+
+run "reject_gen4_machine_with_pd_balanced" {
+  command = plan
+  variables {
+    runner_profiles = {
+      arm64 = {
+        runner_routing_label     = "gcp-arm64"
+        required_runner_labels   = ["self-hosted", "arm64", "gcp-arm64"]
+        registered_runner_labels = ["self-hosted", "linux", "arm64", "gcp-arm64"]
+        machine_type             = "c4a-standard-2"
+        worker_disk_size_gb      = 60
+        worker_disk_type         = "pd-balanced"
+        architecture             = "arm64"
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "reject_arch_label_mismatch" {
+  command = plan
+  variables {
+    runner_profiles = {
+      arm64 = {
+        runner_routing_label     = "gcp-arm64"
+        required_runner_labels   = ["self-hosted", "gcp-arm64"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-arm64"]
+        machine_type             = "c4a-standard-2"
+        worker_disk_size_gb      = 60
+        worker_disk_type         = "hyperdisk-balanced"
+        architecture             = "arm64"
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "reject_aggregate_max_runner_vms_over_250" {
+  command = plan
+  variables {
+    max_runner_vms = 10
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-2"
+        worker_disk_size_gb      = 60
+        max_runner_vms           = 241
+        runners_per_vm           = 4
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "reject_cloud_build_legacy_with_runner_profiles" {
+  command = plan
+  variables {
+    provisioning_transport = "cloud_build_legacy"
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-2"
+        worker_disk_size_gb      = 60
+        max_runner_vms           = 2
+        runners_per_vm           = 4
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}

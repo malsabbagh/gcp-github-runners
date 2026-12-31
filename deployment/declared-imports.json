@@ -330,6 +330,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/recovery/waiting-recovery.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "../bootstrap/bootstrap-runtime",
     "kind": "static"

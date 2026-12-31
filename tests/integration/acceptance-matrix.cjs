@@ -938,3 +938,135 @@ test('scenario 10: multi-runner (runners_per_vm=4) retires slots 0..2 via slot_r
   assert.equal(compute.vms.has(host.name), false);
   assert.equal(Object.keys(await readPool()).length, 0);
 });
+
+test('scenario 11: multi-profile pools enforce independent capacity, template-pinned slot reuse, and ambiguity fail-closed', async () => {
+  const { resolveRunnerProfile } = require('../../cloud-functions/shared-domain/allocation-domain');
+  const now = Date.parse('2026-10-06T00:00:00.000Z');
+  const compute = createFakeCompute(() => now);
+  const fastProfile = {
+    name: 'fast',
+    instanceTemplateName: 'runner-fast-tpl',
+    routingLabel: 'gcp-fast',
+    requiredRunnerLabels: ['self-hosted', 'gcp-fast'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-fast'],
+    maxRunnerVms: 2,
+    runnersPerVm: 4,
+    zones: [ZONE],
+  };
+  const heavyProfile = {
+    name: 'heavy',
+    instanceTemplateName: 'runner-heavy-tpl',
+    routingLabel: 'gcp-heavy',
+    requiredRunnerLabels: ['self-hosted', 'gcp-heavy'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-heavy'],
+    maxRunnerVms: 1,
+    runnersPerVm: 1,
+    zones: [ZONE],
+  };
+  const defaultProfile = {
+    name: 'default',
+    instanceTemplateName: 'runner-default-tpl',
+    routingLabel: 'gcp-one-job',
+    requiredRunnerLabels: ['self-hosted', 'gcp-one-job'],
+    registeredRunnerLabels: LABELS,
+    maxRunnerVms: 1,
+    runnersPerVm: 1,
+    zones: [ZONE],
+  };
+  const profiles = [fastProfile, heavyProfile];
+  const resolveProfile = ev => resolveRunnerProfile(ev.labels, profiles, defaultProfile);
+  const created = [];
+  const origAgg = compute.aggregatedListAsync.bind(compute);
+  compute.aggregatedListAsync = async function* (args) {
+    for await (const [scopeName, scope] of origAgg(args)) {
+      yield [scopeName, {
+        ...scope,
+        instances: (scope.instances || []).map(inst => {
+          const entry = created.find(c => c.name === inst.name);
+          return entry && entry.profileName !== 'default'
+            ? { ...inst, labels: { ...(inst.labels || {}), 'worker-pool': entry.profileName } }
+            : inst;
+        }),
+      }];
+    }
+  };
+  const prov = coordinator({
+    firestore: db,
+    compute,
+    project: PROJECT,
+    zone: ZONE,
+    limit: 1,
+    runnersPerVm: 1,
+    instanceTemplateName: defaultProfile.instanceTemplateName,
+    runnerProfiles: profiles,
+    resolveProfile,
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    createBuild: async (_ev, allocation, token, reservation) => {
+      created.push({
+        key: allocation.key,
+        name: allocation.name,
+        token,
+        profileName: reservation.profileName,
+        instanceTemplateName: reservation.instanceTemplateName,
+      });
+      return { metadata: { build: { id: `direct:${allocation.key.slice(0, 12)}` } } };
+    },
+  });
+
+  // Fill heavy pool (maxRunnerVms=1).
+  const heavy1 = { ...makeEvent(2001), labels: ['self-hosted', 'gcp-heavy'] };
+  const heavy2 = { ...makeEvent(2002), labels: ['self-hosted', 'gcp-heavy'] };
+  assert.equal(await prov.provision(heavy1), 'pending');
+  assert.equal(await prov.provision(heavy2), 'capacity');
+
+  // Saturated heavy pool must NOT block fast pool.
+  const fast1 = { ...makeEvent(2003), labels: ['self-hosted', 'gcp-fast'] };
+  assert.equal(await prov.provision(fast1), 'pending');
+  const fast1Key = identity(fast1).key;
+  const poolAfterFast1 = await readPool();
+  assert.equal(poolAfterFast1[fast1Key].profileName, 'fast');
+  assert.equal(poolAfterFast1[fast1Key].instanceTemplateName, 'runner-fast-tpl');
+  assert.equal(poolAfterFast1[identity(heavy1).key].profileName, 'heavy');
+  assert.equal(poolAfterFast1[identity(heavy1).key].instanceTemplateName, 'runner-heavy-tpl');
+
+  // Hydrate fast1 VM as live active anchor and confirm fast2 reuses its slot
+  // while a mismatched template job does not share the VM.
+  const fastVm = compute.createFromAllocation(
+    { name: poolAfterFast1[fast1Key].name, token: poolAfterFast1[fast1Key].token, jobId: '2003' },
+    fast1Key,
+    { runnersPerVm: 4 }
+  );
+  fastVm.labels = { purpose: 'github-runner', 'worker-pool': 'fast' };
+  fastVm.metadata.items.push({ key: 'worker-pool', value: 'fast' });
+  poolAfterFast1[fast1Key].state = 'active';
+  poolAfterFast1[fast1Key].instanceId = fastVm.id;
+  poolAfterFast1[fast1Key].instanceCreationTimestamp = fastVm.creationTimestamp;
+  await poolRef().set({ entries: JSON.stringify(poolAfterFast1) });
+
+  const fast2 = { ...makeEvent(2004), labels: ['self-hosted', 'gcp-fast'] };
+  assert.equal(await prov.provision(fast2), 'active');
+  const poolAfterFast2 = await readPool();
+  assert.equal(poolAfterFast2[identity(fast2).key].name, poolAfterFast1[fast1Key].name);
+  assert.equal(poolAfterFast2[identity(fast2).key].slotIndex, 1);
+  assert.equal(poolAfterFast2[identity(fast2).key].profileName, 'fast');
+  assert.equal(poolAfterFast2[identity(fast2).key].instanceTemplateName, 'runner-fast-tpl');
+
+  // Ambiguous label match (matches two profiles) must fail closed.
+  const overlapping = {
+    name: 'fast-dup',
+    instanceTemplateName: 'runner-fast-dup-tpl',
+    routingLabel: 'gcp-fast',
+    requiredRunnerLabels: ['self-hosted', 'gcp-fast'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-fast'],
+    maxRunnerVms: 1,
+    runnersPerVm: 1,
+    zones: [ZONE],
+  };
+  assert.throws(
+    () => resolveRunnerProfile(['self-hosted', 'gcp-fast'], [fastProfile, overlapping], defaultProfile),
+    err => err.code === 'RUNNER_PROFILE_AMBIGUOUS'
+  );
+});

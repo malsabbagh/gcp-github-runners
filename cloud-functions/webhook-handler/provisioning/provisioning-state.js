@@ -1,6 +1,11 @@
 const crypto = require("node:crypto");
 const { identity, slotRunnerName } = require("../admission/job-identity");
-const { isAbortedError, createRepositoryScope } = require("../../shared-domain/allocation-domain");
+const {
+  isAbortedError,
+  createRepositoryScope,
+  DEFAULT_PROFILE_NAME,
+  normalizeProfileName,
+} = require("../../shared-domain/allocation-domain");
 
 // Only a local caller that has not invoked the build API may construct this.
 // Service/RPC errors after submission retain their existing ambiguity rules.
@@ -67,7 +72,22 @@ function entryMatchesTenant(entry, target, strictMultiRepo) {
   }
   return true;
 }
-function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMultiRepo = false) {
+function entryProfileName(entry) {
+  return normalizeProfileName(entry?.profileName) || DEFAULT_PROFILE_NAME;
+}
+function entryMatchesProfile(entry, targetProfile, strictMultiProfile = false) {
+  const expectedName = normalizeProfileName(targetProfile?.name) || DEFAULT_PROFILE_NAME;
+  if (entryProfileName(entry) !== expectedName) return false;
+  const expectedTemplate = targetProfile?.instanceTemplateName;
+  if (expectedTemplate) {
+    if (entry.instanceTemplateName !== undefined) {
+      return entry.instanceTemplateName === expectedTemplate;
+    }
+    return expectedName === DEFAULT_PROFILE_NAME && !strictMultiProfile;
+  }
+  return entry.instanceTemplateName === undefined;
+}
+function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMultiRepo = false, targetProfile = null, strictMultiProfile = false) {
   const groups = new Map();
   for (const [entryKey, entry] of Object.entries(entries)) {
     const vmKey = `${entry.zone}/${entry.name}`;
@@ -89,9 +109,13 @@ function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMult
       typeof e.instanceCreationTimestamp === "string" && e.instanceCreationTimestamp);
     if (!anchorRow) continue;
     const [anchorKey, anchor] = anchorRow;
-    // Never share a warm multi-runner VM across distinct repositories or installations.
+    // Never share a warm multi-runner VM across distinct repositories, installations, profiles, or templates.
     if (!entryMatchesTenant(anchor, target, strictMultiRepo) ||
         rows.some(([, e]) => !entryMatchesTenant(e, target, strictMultiRepo))) {
+      continue;
+    }
+    if (!entryMatchesProfile(anchor, targetProfile, strictMultiProfile) ||
+        rows.some(([, e]) => !entryMatchesProfile(e, targetProfile, strictMultiProfile))) {
       continue;
     }
     if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
@@ -115,13 +139,14 @@ function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMult
 }
 function coordinator({ firestore, cloudBuild, compute, project, zone, limit, runnersPerVm = 1, createBuild,
   recovery, workerServiceAccountEmail, workerServiceAccountUniqueId,
-  allowedRepositories,
+  allowedRepositories, runnerProfiles = [], instanceTemplateName, resolveProfile = null,
   brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20,
   maxTransactionRetries = 4, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
   if (!Number.isSafeInteger(maxTransactionRetries) || maxTransactionRetries < 0 || maxTransactionRetries > 10)
     throw new Error("Invalid transaction retry limit");
   if (typeof sleep !== "function") throw new Error("Invalid sleep function");
+  const hasProfiles = Array.isArray(runnerProfiles) && runnerProfiles.length > 0;
   const repoScope = allowedRepositories ? createRepositoryScope(allowedRepositories) : null;
   const isMultiRepo = Boolean(repoScope && repoScope.entries.length > 1);
   const isAborted = isAbortedError;
@@ -147,6 +172,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           id: instance.id ? String(instance.id) : null,
           creationTimestamp: typeof instance.creationTimestamp === "string" && instance.creationTimestamp ? instance.creationTimestamp : null,
           status: typeof instance.status === "string" ? instance.status : null,
+          workerPool: normalizeProfileName(instance.labels?.["worker-pool"]) || DEFAULT_PROFILE_NAME,
         });
       }
       if (scope.warning && scope.warning.code !== "NO_RESULTS_ON_PAGE") throw new Error("Incomplete VM inventory");
@@ -218,6 +244,18 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
   }
   async function provision(event) {
     const allocation = identity(event);
+    const targetProfile = hasProfiles && typeof resolveProfile === "function"
+      ? resolveProfile(event)
+      : { name: DEFAULT_PROFILE_NAME, instanceTemplateName, maxRunnerVms: limit, runnersPerVm, zones: [zone] };
+    if (!targetProfile) return "denied";
+    const profileName = normalizeProfileName(targetProfile.name) || DEFAULT_PROFILE_NAME;
+    const profileTemplate = targetProfile.instanceTemplateName;
+    const profileLimit = targetProfile.maxRunnerVms ?? limit;
+    const profileRunnersPerVm = targetProfile.runnersPerVm ?? runnersPerVm;
+    const profileZone = (Array.isArray(targetProfile.zones) && targetProfile.zones[0]) || zone;
+    const profileFields = hasProfiles
+      ? { profileName, ...(profileTemplate ? { instanceTemplateName: profileTemplate } : {}) }
+      : {};
     await reconcile();
     const live = await inventory();
     const token = crypto.randomUUID();
@@ -244,15 +282,19 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
         ...(tenant.appId !== undefined ? { appId: tenant.appId } : {}),
         ...(tenant.installationId !== undefined ? { installationId: tenant.installationId } : {}),
       };
-      if (runnersPerVm > 1) {
-        const reusable = findReusableVmSlot(entries, live, runnersPerVm, now, tenant, isMultiRepo);
+      if (profileRunnersPerVm > 1) {
+        const reusable = findReusableVmSlot(
+          entries, live, profileRunnersPerVm, now, tenant, isMultiRepo,
+          hasProfiles ? targetProfile : null, hasProfiles
+        );
         if (reusable) {
           const { anchorKey, anchor, slotIndex, consumedSlotIndices } = reusable;
-          const runnerName = slotRunnerName(anchor.name, slotIndex, runnersPerVm);
+          const runnerName = slotRunnerName(anchor.name, slotIndex, profileRunnersPerVm);
           entries[allocation.key] = { name: anchor.name, vmName: anchor.name,
             hostAllocationKey: anchor.hostAllocationKey || anchorKey,
             ...tenantFields,
-            slotIndex, runnersPerVm, runnerName, reusedVm: true,
+            ...profileFields,
+            slotIndex, runnersPerVm: profileRunnersPerVm, runnerName, reusedVm: true,
             ...(consumedSlotIndices.length ? { consumedSlotIndices } : {}),
             token, state: "active", zone: anchor.zone, project,
             instanceId: anchor.instanceId,
@@ -267,28 +309,53 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           return "active";
         }
       }
-      const charged = new Set([...live.keys(), ...Object.values(entries).map(e => `${e.zone}/${e.name}`)]);
-      if (charged.size >= limit) {
+      const profileLiveKeys = hasProfiles
+        ? [...live.entries()].filter(([, info]) => (info.workerPool || DEFAULT_PROFILE_NAME) === profileName).map(([k]) => k)
+        : [...live.keys()];
+      const profileEntryKeys = hasProfiles
+        ? Object.values(entries).filter(e => entryProfileName(e) === profileName).map(e => `${e.zone}/${e.name}`)
+        : Object.values(entries).map(e => `${e.zone}/${e.name}`);
+      const charged = new Set([...profileLiveKeys, ...profileEntryKeys]);
+      if (charged.size >= profileLimit) {
         tx.set(jobRef(allocation.key), { ...demand, state: "waiting" });
         return "capacity";
       }
-      const slotFields = runnersPerVm > 1 ? { vmName: allocation.name, hostAllocationKey: allocation.key,
-        slotIndex: 0, runnersPerVm, runnerName: slotRunnerName(allocation.name, 0, runnersPerVm) } : {};
+      const slotFields = profileRunnersPerVm > 1 ? { vmName: allocation.name, hostAllocationKey: allocation.key,
+        slotIndex: 0, runnersPerVm: profileRunnersPerVm, runnerName: slotRunnerName(allocation.name, 0, profileRunnersPerVm) } : {};
       entries[allocation.key] = { name: allocation.name, ...slotFields,
         ...tenantFields,
-        token, state: "submitting", zone,
+        ...profileFields,
+        token, state: "submitting", zone: profileZone,
         project, workerServiceAccountEmail, workerServiceAccountUniqueId,
         brokerUrl, bootstrapExpiresAtMs: now + bootstrapTTLms, creationStarted: false };
       tx.set(pool, { entries: JSON.stringify(entries) });
       tx.set(jobRef(allocation.key), { ...demand, state: "pending" });
-      return { status: "reserved", bootstrapExpiresAtMs: now + bootstrapTTLms, zone, runnersPerVm };
+      return {
+        status: "reserved",
+        bootstrapExpiresAtMs: now + bootstrapTTLms,
+        zone: profileZone,
+        runnersPerVm: profileRunnersPerVm,
+        ...(hasProfiles ? {
+          profileName,
+          ...(profileTemplate ? { instanceTemplateName: profileTemplate } : {}),
+          ...(targetProfile.pilotWorkerMaxRuntimeSeconds !== undefined
+            ? { pilotWorkerMaxRuntimeSeconds: targetProfile.pilotWorkerMaxRuntimeSeconds } : {}),
+        } : {}),
+      };
     });
     const outcome = typeof result === "string" ? result : result.status;
     if (outcome !== "reserved") return outcome;
     let operation;
     try {
-      operation = await createBuild(event, allocation, token,
-        { bootstrapExpiresAtMs: result.bootstrapExpiresAtMs, zone: result.zone, runnersPerVm: result.runnersPerVm });
+      operation = await createBuild(event, allocation, token, {
+        bootstrapExpiresAtMs: result.bootstrapExpiresAtMs,
+        zone: result.zone,
+        runnersPerVm: result.runnersPerVm,
+        ...(result.profileName ? { profileName: result.profileName } : {}),
+        ...(result.instanceTemplateName ? { instanceTemplateName: result.instanceTemplateName } : {}),
+        ...(result.pilotWorkerMaxRuntimeSeconds !== undefined
+          ? { pilotWorkerMaxRuntimeSeconds: result.pilotWorkerMaxRuntimeSeconds } : {}),
+      });
     } catch (error) {
       // Only INVALID_ARGUMENT, PERMISSION_DENIED, RESOURCE_EXHAUSTED,
       // FAILED_PRECONDITION and UNAUTHENTICATED are definitive rejections here.

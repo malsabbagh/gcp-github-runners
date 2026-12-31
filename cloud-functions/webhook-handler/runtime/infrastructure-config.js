@@ -17,7 +17,7 @@ const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct", "cloud_build_legacy"]);
-const { parseAllowedRepositories } = require("../../shared-domain/allocation-domain");
+const { parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
 
 function parseRunnerZones(env, defaultZone) {
   if (env.RUNNER_ZONES_JSON === undefined) return Object.freeze([defaultZone]);
@@ -50,6 +50,10 @@ function readInfrastructureConfiguration(env = process.env) {
   const controllerServiceAccount = env.CONTROLLER_SERVICE_ACCOUNT === undefined
     ? (cloudTasksQueuePath ? required(env, "CONTROLLER_SERVICE_ACCOUNT", SA_EMAIL_RE) : undefined)
     : required(env, "CONTROLLER_SERVICE_ACCOUNT", SA_EMAIL_RE);
+  const runnerProfiles = env.RUNNER_PROFILES_JSON !== undefined ? parseRunnerProfiles(env, { mode: "controller" }) : undefined;
+  if (runnerProfiles && runnerProfiles.length > 0 && provisioningTransport !== "cloud_run_direct") {
+    throw new Error("Non-empty RUNNER_PROFILES_JSON requires cloud_run_direct transport");
+  }
   return Object.freeze({
     PROJECT_ID: project,
     PILOT_WORKER_MAX_RUNTIME_SECONDS: env.PILOT_WORKER_MAX_RUNTIME_SECONDS === undefined ? undefined :
@@ -78,6 +82,7 @@ function readInfrastructureConfiguration(env = process.env) {
       : (typeof env.GITHUB_REPO_OWNER === "string" && typeof env.GITHUB_REPO_NAME === "string"
         ? { ALLOWED_REPOSITORIES: Object.freeze([Object.freeze({ owner: env.GITHUB_REPO_OWNER, repo: env.GITHUB_REPO_NAME })]) }
         : {})),
+    ...(runnerProfiles !== undefined ? { RUNNER_PROFILES: runnerProfiles } : {}),
   });
 }
 function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readInfrastructureConfiguration(env)) {
@@ -86,6 +91,12 @@ function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readIn
   required(env, "GITHUB_REPO_NAME", /^[A-Za-z0-9_.-]{1,100}$/);
   if (env.ALLOWED_REPOS_JSON !== undefined) {
     parseAllowedRepositories(env, { requireAppConfig: Boolean(env.GITHUB_APP_ID) });
+  }
+  if (env.RUNNER_PROFILES_JSON !== undefined) {
+    const profiles = parseRunnerProfiles(env, { mode: "controller" });
+    if (profiles.length > 0 && INFRASTRUCTURE_CONFIG.PROVISIONING_TRANSPORT !== "cloud_run_direct") {
+      throw new Error("Non-empty RUNNER_PROFILES_JSON requires cloud_run_direct transport");
+    }
   }
   required(env, "CLOUDBUILD_SERVICE_ACCOUNT", SA_EMAIL_RE);
   if (env.CLOUDBUILD_SERVICE_ACCOUNT === INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT) throw new Error("Build and worker identities must differ");
