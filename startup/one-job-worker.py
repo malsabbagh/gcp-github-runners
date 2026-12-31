@@ -165,6 +165,35 @@ def prepare_slot_rust_dirs(slot_state, base_cargo, base_rustup):
     return slot_cargo, slot_rustup
 
 
+def _link_or_copy(src, dst):
+    try:
+        os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst)
+
+
+def prepare_slot_toolcache(slot_state, base_toolcache):
+    slot_toolcache = slot_state / 'toolcache'
+    if slot_toolcache.is_symlink() or slot_toolcache.exists():
+        fail()
+    shutil.copytree(base_toolcache, slot_toolcache, symlinks=False, copy_function=_link_or_copy)
+    if not _safe_owned_dir(slot_toolcache):
+        fail()
+    return slot_toolcache
+
+
+def prepare_slot_tmp_dir(slot_state):
+    slot_tmp = slot_state / 'tmp'
+    if slot_tmp.is_symlink() or slot_tmp.exists():
+        fail()
+    slot_tmp.mkdir(mode=0o700, exist_ok=False)
+    s = slot_tmp.stat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        fail()
+    return slot_tmp
+
+
 def validate_base_dirs():
     if os.geteuid() == 0 or len(sys.argv) != 1 or STATE.is_symlink() or RUNNER.is_symlink():
         fail()
@@ -340,8 +369,13 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
         child_env['CARGO_HOME'] = str(slot_cargo)
         child_env['RUSTUP_HOME'] = str(slot_rustup)
     child_env['PATH'] = ':'.join(path_entries)
+    if is_multi:
+        child_env['TMPDIR'] = str(prepare_slot_tmp_dir(slot_state))
     if _safe_owned_dir(TOOL_CACHE):
-        child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
+        if is_multi:
+            child_env['RUNNER_TOOL_CACHE'] = str(prepare_slot_toolcache(slot_state, TOOL_CACHE))
+        else:
+            child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
     child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
         env=child_env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
