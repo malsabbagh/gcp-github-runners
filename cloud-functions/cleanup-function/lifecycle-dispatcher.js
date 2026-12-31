@@ -50,7 +50,7 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
       .some(k => bound[k] !== request[k])) return null;
     const lifecycle = e.lifecycle, mirror = typeof state.job.lifecycle === 'string' ? JSON.parse(state.job.lifecycle) : null;
     if (!lifecycle || !equal(lifecycle, mirror)) return null;
-    const intent = lifecycle[request.phase], completion = state.job.actualCompletion || state.job.completion;
+    const intent = lifecycle[request.phase], completion = state.job.actualCompletion || state.job.reconciledCompletion || state.job.completion;
     if (!intent || intent.version !== 1 || intent.state !== 'requested' ||
       intent.sideEffectsEnabled !== false || !equal(intent.binding, bound) || intent.actualCompletion !== completion) return null;
     if (request.phase === 'stop') {
@@ -63,7 +63,9 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
     const evidence = digest({bound, bootstrap: e.bootstrap, actualJob: e.actualJob || null,
       associationConflict: e.associationConflict || null, event: state.job.event,
       jobBootstrap: state.job.bootstrap, actualJobMirror: state.job.actualJob || null,
-      actualCompletion: state.job.actualCompletion || null, completion: state.job.completion || null,
+      actualCompletion: state.job.actualCompletion || null,
+      reconciledCompletion: state.job.reconciledCompletion || null,
+      completion: state.job.completion || null,
       conflict: state.job.associationConflict || null, intent: {...intent, dispatch: undefined},
       drainDispatch: request.phase === 'stop' ? lifecycle.drain.dispatch : null});
     const isMulti = Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1;
