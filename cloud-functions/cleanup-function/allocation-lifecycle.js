@@ -1,7 +1,7 @@
 'use strict';
 const {isDeepStrictEqual} = require('node:util');
 const {createHash} = require('node:crypto');
-const {validatedActualCompletion} = require('../webhook-handler/worker-control/actual-job-association');
+const {validatedActualCompletion, issuedBinding, canonicalActual} = require('../webhook-handler/worker-control/actual-job-association');
 const {identity} = require('../webhook-handler/admission/job-identity');
 const {createRepositoryScope} = require('../shared-domain/allocation-domain');
 const parse = value => typeof value === 'string' ? JSON.parse(value) : null;
@@ -46,9 +46,28 @@ function legacyReservedCompletion({entry, job}, repositoryOwner, repositoryName,
     completion.repositoryName === event.repo_name && sameId(completion.jobId, event.job_id) &&
     sameId(completion.runId, event.run_id) && sameId(completion.runAttempt, event.run_attempt || 1);
 }
+function validatedReconciledCompletion(state, receipt) {
+  try {
+    const {entry, job} = state;
+    if (!entry || !job || entry.associationConflict || job.associationConflict || job.actualCompletion) return false;
+    const actual = entry.actualJob;
+    if (!actual || actual.state !== 'running' || actual.verifiedWebhook !== true) return false;
+    const actualMirror = parse(job.actualJob);
+    if (!isDeepStrictEqual(actual, actualMirror)) return false;
+    if (!canonicalActual(actual, issuedBinding(entry, job))) return false;
+    const rec = entry.reconciledCompletion, recMirror = parse(job.reconciledCompletion);
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec) || !isDeepStrictEqual(rec, recMirror)) return false;
+    const keys = Object.keys(rec);
+    if (keys.length !== 6 || rec.version !== 1 ||
+        rec.reason !== 'ephemeral_runner_absent_after_in_progress' ||
+        rec.actualJobKey !== actual.key || rec.actualJobId !== actual.jobId ||
+        !Number.isSafeInteger(rec.observedAtMs) || rec.observedAtMs < actual.observedAtMs) return false;
+    return isDeepStrictEqual(rec.binding, binding(state.key, entry, receipt));
+  } catch (_) { return false; }
+}
 function readTerminalProof(state, repositoryOwner, repositoryName, allowedRepositories) {
-  if (!['active', 'retiring', 'orphaned'].includes(state.entry?.state) ||
-      !knownReceipt(state)) return false;
+  const receipt = knownReceipt(state);
+  if (!['active', 'retiring', 'orphaned'].includes(state.entry?.state) || !receipt) return false;
   const ownerEvent = parse(state.job.event);
   const owner = identity(ownerEvent);
   const isReusedSlot = state.entry.reusedVm === true &&
@@ -63,7 +82,7 @@ function readTerminalProof(state, repositoryOwner, repositoryName, allowedReposi
       typeof ownerEvent?.repo_owner === 'string' && typeof ownerEvent?.repo_name === 'string' &&
       actual.repositoryOwner.toLowerCase() === ownerEvent.repo_owner.toLowerCase() &&
       actual.repositoryName.toLowerCase() === ownerEvent.repo_name.toLowerCase() &&
-      validatedActualCompletion(state);
+      (validatedActualCompletion(state) || validatedReconciledCompletion(state, receipt));
   }
   return legacyReservedCompletion(state, repositoryOwner, repositoryName, allowedRepositories);
 }

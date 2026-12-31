@@ -2,6 +2,7 @@
 const safe = reason => new Error(reason);
 const {isDeepStrictEqual} = require('node:util');
 const {knownReceipt, terminalProof, binding} = require('./allocation-lifecycle');
+const {issuedBinding, canonicalActual} = require('../webhook-handler/worker-control/actual-job-association');
 const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
 // Imported by the controller identity's authenticated retirement endpoint.
 // Cleanup/worker identities cannot supply their own provider or state objects.
@@ -9,8 +10,9 @@ const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
 function createRetirementController({firestore, compute, runnerAdapter, projectId, repositoryOwner, repositoryName,
                                      allowedRepositories,
                                      poolDocument = 'provisioning_pools/global', approvedQuiescence = false,
-                                     workerStopQualified = false, clock = Date.now}) {
+                                     workerStopQualified = false, absentRunnerGraceMs = 60000, clock = Date.now}) {
   if (!projectId || !repositoryOwner || !repositoryName) throw safe('invalid_retirement_configuration');
+  if (!Number.isSafeInteger(absentRunnerGraceMs) || absentRunnerGraceMs < 0) throw safe('invalid_retirement_configuration');
   const poolRef = firestore.doc(poolDocument);
   const jobRef = key => firestore.doc(`job_provisioning/${key}`);
   const result = reason => ({status: 'preserved', reason});
@@ -279,7 +281,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
             {status: 'intent_recorded', phase, sideEffectsEnabled: false} : result('lifecycle_binding_changed');
         }
         const next = {...lifecycle, [phase]: {version: 1, state: 'requested', binding: bound,
-          actualCompletion: currentJob.actualCompletion || currentJob.completion,
+          actualCompletion: currentJob.actualCompletion || currentJob.reconciledCompletion || currentJob.completion,
           observedVmStatus: inspection.vm.status, observedAtMs: Date.now(), sideEffectsEnabled: false}};
         entries[request.key] = {...current, state: 'retiring', lifecycle: next};
         tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
@@ -298,11 +300,12 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (!same(current.entry,entry) || !completed(current)) return null;
       const life=current.entry.lifecycle,mirror=typeof current.job.lifecycle==='string'?JSON.parse(current.job.lifecycle):null;
       const drain=life?.drain?.dispatch,stop=life?.stop?.dispatch;
+      const currentCompletion = current.job.actualCompletion || current.job.reconciledCompletion || current.job.completion;
       if (!isDeepStrictEqual(life,mirror) || !drain || !stop ||
           life.drain.version!==1 || life.stop.version!==1 || life.drain.state!=='requested' || life.stop.state!=='requested' ||
           !isDeepStrictEqual(life.drain.binding,bound) || !isDeepStrictEqual(life.stop.binding,bound) ||
-          life.drain.actualCompletion!==(current.job.actualCompletion||current.job.completion) ||
-          life.stop.actualCompletion!==(current.job.actualCompletion||current.job.completion) ||
+          life.drain.actualCompletion!==currentCompletion ||
+          life.stop.actualCompletion!==currentCompletion ||
           drain.state!=='acknowledged' || stop.state!=='acknowledged' ||
           !isDeepStrictEqual(drain.binding,bound) || !isDeepStrictEqual(stop.binding,bound)) return null;
       for (const [phase,record] of [['drain',drain],['stop',stop]]) {
@@ -413,8 +416,10 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
             terminalJob.cleanup = JSON.stringify({state: 'slot_retired', runnerAbsent: true, instanceAbsent: false,
               sharedVmRetained: true, slotIndex: currentEntry.slotIndex,
               instanceId: entry.instanceId, claimId: entry.bootstrap.claimId, allocation: currentEntry,
-              actualCompletion: terminalJob.actualCompletion || null, retiredAtMs: Date.now()});
-            delete terminalJob.actualJob; delete terminalJob.actualCompletion;
+              actualCompletion: terminalJob.actualCompletion || null,
+              ...(terminalJob.reconciledCompletion ? {reconciledCompletion: terminalJob.reconciledCompletion} : {}),
+              retiredAtMs: Date.now()});
+            delete terminalJob.actualJob; delete terminalJob.actualCompletion; delete terminalJob.reconciledCompletion;
             delete terminalJob.lifecycle; delete terminalJob.workerControl; delete terminalJob.providerStop;
             terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
             // Permanently mark this slot index as consumed on remaining sibling entries so it is never reused.
@@ -468,11 +473,14 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         delete terminalJob.bootstrap;
         terminalJob.cleanup = JSON.stringify({state: 'retired', runnerAbsent: true, instanceAbsent: true,
           instanceId: entry.instanceId, claimId: entry.bootstrap.claimId, allocation: currentEntry,
-          actualCompletion: terminalJob.actualCompletion || null, retiredAtMs: Date.now()});
+          actualCompletion: terminalJob.actualCompletion || null,
+          ...(terminalJob.reconciledCompletion ? {reconciledCompletion: terminalJob.reconciledCompletion} : {}),
+          retiredAtMs: Date.now()});
         // Preserve proof in the retirement receipt. A later reservation must not
         // inherit this old incarnation's association. Never synthesize job.done.
         delete terminalJob.actualJob;
         delete terminalJob.actualCompletion;
+        delete terminalJob.reconciledCompletion;
         delete terminalJob.lifecycle;delete terminalJob.workerControl;delete terminalJob.providerStop;
         terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
         delete entries[request.key];
@@ -548,8 +556,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           bootstrapHistory.push({instanceId: entry.instanceId, instanceCreationTimestamp: entry.instanceCreationTimestamp,
             reservationToken: entry.token, bootstrap: entry.bootstrap, archivedAtMs: Date.now()});
           const terminalJob = {...job, bootstrapHistory: JSON.stringify(bootstrapHistory),
-            cleanup: JSON.stringify({...proof, allocation: entry, actualCompletion: job.actualCompletion || null})};
-          delete terminalJob.bootstrap; delete terminalJob.actualJob; delete terminalJob.actualCompletion;
+            cleanup: JSON.stringify({...proof, allocation: entry, actualCompletion: job.actualCompletion || null,
+              ...(job.reconciledCompletion ? {reconciledCompletion: job.reconciledCompletion} : {})})};
+          delete terminalJob.bootstrap; delete terminalJob.actualJob; delete terminalJob.actualCompletion; delete terminalJob.reconciledCompletion;
           delete terminalJob.lifecycle;delete terminalJob.workerControl;delete terminalJob.providerStop;
           terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
           delete entries[request.key];
@@ -799,6 +808,64 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return result('unbootstrapped_verification_failed');
     }
   }
-  return {retireAllocation, retireUnbootstrapped, inventory, requestDrain, prepareStop, reconcileOrphan};
+  // When workflow_job.completed is dropped after in_progress was already observed,
+  // an ephemeral GitHub runner deregisters immediately upon finishing its job.
+  // Confirm absence via both exact runner lookup and full paginated inventory
+  // after a grace period, then record a distinct non-webhook reconciledCompletion.
+  async function reconcileAbsentRunnerCompletion(request) {
+    if (!requestShape(request)) return result('invalid_request');
+    try {
+      const state = await readState(request.key);
+      const entry = state.entry, job = state.job;
+      if (!same(entry, request) || entry.state !== 'active') return result('allocation_not_active');
+      if (completed(state)) return result('already_completed');
+      if (entry.associationConflict || job?.associationConflict || job?.actualCompletion)
+        return result('completion_conflict_or_present');
+      const receipt = knownReceipt(state);
+      const actual = entry.actualJob;
+      if (!receipt || !actual || actual.state !== 'running' || actual.verifiedWebhook !== true)
+        return result('missing_running_actual_job');
+      const actualMirror = typeof job.actualJob === 'string' ? JSON.parse(job.actualJob) : null;
+      if (!isDeepStrictEqual(actual, actualMirror) || !canonicalActual(actual, issuedBinding(entry, job)))
+        return result('actual_job_invalid');
+      const repo = repoTarget(state);
+      if (!repo || typeof actual.repositoryOwner !== 'string' || typeof actual.repositoryName !== 'string' ||
+          actual.repositoryOwner.toLowerCase() !== repo.repositoryOwner.toLowerCase() ||
+          actual.repositoryName.toLowerCase() !== repo.repositoryName.toLowerCase())
+        return result('repository_target_unknown');
+      const now = clock();
+      if (!Number.isSafeInteger(now) || now - actual.observedAtMs < absentRunnerGraceMs)
+        return result('absent_runner_grace_pending');
+      const lookup = await runnerAdapter.inspectOwnedRunner({
+        runnerId: receipt.runnerId, expectedName: receipt.runnerName,
+        expectedLabels: receipt.labels, ...(allowedRepositories ? repo : {})});
+      if (lookup?.status !== 'absent') return result('runner_still_present_or_unknown');
+      const rows = await inventory(repo);
+      if (rows.some(r => r.id === receipt.runnerId || r.name === receipt.runnerName) ||
+          expectedRunnerConflict(rows, entry, receipt, state.entries, request.key))
+        return result('runner_still_present_or_ambiguous');
+      const bound = binding(request.key, entry, receipt);
+      const record = {version: 1, reason: 'ephemeral_runner_absent_after_in_progress',
+        binding: bound, actualJobKey: actual.key, actualJobId: actual.jobId, observedAtMs: now};
+      return await firestore.runTransaction(async tx => {
+        const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+        const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
+        const currentState = {key: request.key, entry: current, job: currentJob};
+        if (!same(current, entry) || current.state !== 'active' ||
+            current.associationConflict || currentJob?.associationConflict ||
+            currentJob?.actualCompletion || current.reconciledCompletion || currentJob?.reconciledCompletion ||
+            !isDeepStrictEqual(current.actualJob, actual) ||
+            !isDeepStrictEqual(knownReceipt(currentState), receipt)) return result('allocation_changed');
+        entries[request.key] = {...current, reconciledCompletion: record};
+        tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+        tx.set(jobRef(request.key), {reconciledCompletion: JSON.stringify(record)}, {merge: true});
+        return {status: 'reconciled', reason: 'ephemeral_runner_absent_after_in_progress'};
+      });
+    } catch (_) {
+      return result('reconciliation_verification_failed');
+    }
+  }
+  return {retireAllocation, retireUnbootstrapped, inventory, requestDrain, prepareStop, reconcileOrphan,
+    reconcileAbsentRunnerCompletion};
 }
 module.exports = {createRetirementController};
