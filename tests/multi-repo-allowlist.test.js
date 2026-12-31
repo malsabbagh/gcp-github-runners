@@ -607,6 +607,9 @@ test('recovery rejects mismatched entry repoOwner/repoName and coordinator suppo
   const eventA2 = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: 1, job_id: 101, run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
   assert.equal(await makeCoord(legacyDb).provision(eventA2), 'active');
   assert.deepEqual(builds, []);
+  const legacyReused = JSON.parse(legacyDb.docs.get('provisioning_pools/global').entries)[identity(eventA2).key];
+  assert.equal(legacyReused.reusedVm, true);
+  assert.equal(legacyReused.hostAllocationKey, idA.key);
 
   // In multi-repo mode, untagged legacy anchors fail closed and launch a fresh VM.
   const multiUntaggedDb = fakeFirestore({
@@ -1012,6 +1015,29 @@ test('recovery, retirement, and lifecycle dispatcher reject reused multi-runner 
   });
   assert.deepEqual(await recId.hydrateAllocation(idB.key), { status: 'preserved', reason: 'binding-or-state-unverified' });
 
+  // Missing tenant ID in multi-repo mode also fails closed.
+  const recMissingIdDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idB.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key, reusedVm: true,
+          slotIndex: 1, runnersPerVm: 4, runnerName, token: tokB,
+          repoOwner: 'personal', repoName: 'repo-two',
+          state: 'pending', zone: 'us-central1-a', project: PROJECT,
+          bootstrapExpiresAtMs: now + 600000,
+        },
+      }),
+    },
+    [`job_provisioning/${idB.key}`]: { done: false, state: 'pending', event: JSON.stringify(eventB) },
+  });
+  const recMissingId = createAllocationRecovery({
+    firestore: recMissingIdDb, compute: { get: mismatchedVm }, cloudBuild: { getBuild: async () => [] },
+    project: PROJECT, zone: 'us-central1-a', repositoryOwner: 'org-one', repositoryName: 'repo-one',
+    allowedRepositories: allowed, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, bootstrapTTLms: 600000, registeredLabels: LABELS, routingLabel: 'gcp-runner', clock: () => now,
+  });
+  assert.deepEqual(await recMissingId.hydrateAllocation(idB.key), { status: 'preserved', reason: 'binding-or-state-unverified' });
+
   const recMetaDb = fakeFirestore({
     'provisioning_pools/global': {
       entries: JSON.stringify({
@@ -1095,4 +1121,38 @@ test('recovery, retirement, and lifecycle dispatcher reject reused multi-runner 
   assert.equal(rRes.status, 'preserved');
   assert.equal(rRes.reason, 'instance_changed_or_starting');
   assert.equal(listCalls, 0);
+
+  // Positive regression: matching reused multi-runner VM metadata succeeds in requestDrain.
+  const lifeOkDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idB.key]: {
+          ...bound, vmName: idA.name, hostAllocationKey: idA.key, reusedVm: true,
+          slotIndex: 1, runnersPerVm: 4, runnerName,
+          repoOwner: 'personal', repoName: 'repo-two',
+          state: 'active', demandDone: true, bootstrap, runnerIdentity: { id: 88, name: runnerName, labels: LABELS },
+        },
+      }),
+    },
+    [`job_provisioning/${idB.key}`]: {
+      done: true, state: 'completed', event: JSON.stringify(eventB),
+      bootstrap: JSON.stringify(bootstrap), completion: JSON.stringify(completion),
+    },
+  });
+  const matchingVm = () => {
+    const [vm] = mismatchedVm();
+    vm.metadata.items = vm.metadata.items.map(item =>
+      item.key === 'repo-owner' ? { key: 'repo-owner', value: 'personal' }
+        : item.key === 'repo-name' ? { key: 'repo-name', value: 'repo-two' }
+          : item);
+    return [vm];
+  };
+  const retirementOk = createRetirementController({
+    firestore: lifeOkDb, compute: { get: matchingVm, stop: async () => {}, delete: async () => {} }, runnerAdapter,
+    projectId: PROJECT, repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    approvedQuiescence: true, workerStopQualified: true,
+  });
+  const rOk = await retirementOk.requestDrain(req);
+  assert.deepEqual(rOk, { status: 'intent_recorded', phase: 'drain', sideEffectsEnabled: false });
+  assert.equal(listCalls, 1);
 });

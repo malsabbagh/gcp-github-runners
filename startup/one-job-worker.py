@@ -257,7 +257,9 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             fail()
         vm_repo_owner = metadata('instance/attributes/repo-owner')
         vm_repo_name = metadata('instance/attributes/repo-name')
-        if not isinstance(assigned.get('repositoryOwner'), str) or not isinstance(assigned.get('repositoryName'), str) or \
+        if not isinstance(vm_repo_owner, str) or not vm_repo_owner or \
+                not isinstance(vm_repo_name, str) or not vm_repo_name or \
+                not isinstance(assigned.get('repositoryOwner'), str) or not isinstance(assigned.get('repositoryName'), str) or \
                 assigned['repositoryOwner'].lower() != vm_repo_owner.lower() or \
                 assigned['repositoryName'].lower() != vm_repo_name.lower():
             fail()

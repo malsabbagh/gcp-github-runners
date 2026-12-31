@@ -769,6 +769,40 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             self.assertEqual(ops, ['slot-readiness'])
             self.assertFalse((base / 'slots/slot-1/consumed-startup.json').exists())
 
+        # Missing/non-string VM metadata repo attributes fail closed via RuntimeError (not AttributeError).
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner = base / 'runner' / 'run.sh'
+            runner.parent.mkdir()
+            runner.write_text('#!/bin/sh\nexit 0\n')
+            runner.chmod(0o755)
+            def metadata_missing_repo(path):
+                if path == 'instance/attributes/allocation-broker-url':
+                    return 'https://broker.example.invalid/bootstrap'
+                if path in ('instance/attributes/repo-owner', 'instance/attributes/repo-name'):
+                    return None
+                if path == 'instance/id':
+                    return '3'
+                if path == 'instance/name':
+                    return 'fixture-worker'
+                return 'synthetic_assertion'
+            def bounded_ok_repo(opener, request):
+                return json.dumps({
+                    'ok': True, 'ready': True, 'allocationKey': 'd' * 64,
+                    'reservationToken': '00000000-0000-4000-8000-000000000002',
+                    'repositoryOwner': 'org-one', 'repositoryName': 'repo-one',
+                    'runId': '1', 'jobId': '3', 'attempt': '1', 'slotIndex': 1,
+                    'bootstrapExpiresAtMs': 200000,
+                }).encode()
+            with patch.object(worker_module, 'STATE', base), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata_missing_repo), \
+                    patch.object(worker_module, 'bounded', bounded_ok_repo), \
+                    patch.object(worker_module.time, 'time', lambda: 100):
+                with self.assertRaises(RuntimeError):
+                    worker_module.run_slot(1, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+            self.assertFalse((base / 'slots/slot-1/consumed-startup.json').exists())
+
     def test_slot_mode_envelope_checks_vm_name_separately_from_runner_name(self):
         w = {**worker_identity(), 'runnerName': 'fixture-worker-s1'}
         op = operation('drain')
