@@ -251,6 +251,15 @@ class ImageSourceTests(unittest.TestCase):
             'DOCKER_CLI_VERSION="28.5.2"',
             'ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d',
             '/usr/local/bin/docker',
+            '/usr/local/lib/docker/cli-plugins',
+            'DOCKER_COMPOSE_VERSION="v5.8.1"',
+            'cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359',
+            '/usr/local/lib/docker/cli-plugins/docker-compose',
+            '/usr/local/bin/docker compose version',
+            'DOCKER_BUILDX_VERSION="v0.39.1"',
+            '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4',
+            '/usr/local/lib/docker/cli-plugins/docker-buildx',
+            '/usr/local/bin/docker buildx version',
         ):
             self.assertIn(token, ci_block)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
