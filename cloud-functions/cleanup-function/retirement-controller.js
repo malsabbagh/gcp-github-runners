@@ -10,9 +10,12 @@ const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
 function createRetirementController({firestore, compute, runnerAdapter, projectId, repositoryOwner, repositoryName,
                                      allowedRepositories,
                                      poolDocument = 'provisioning_pools/global', approvedQuiescence = false,
-                                     workerStopQualified = false, absentRunnerGraceMs = 60000, clock = Date.now}) {
+                                     workerStopQualified = false, absentRunnerGraceMs = 60000,
+                                     unresponsiveDrainGraceMs = 5 * 60 * 1000, clock = Date.now}) {
   if (!projectId || !repositoryOwner || !repositoryName) throw safe('invalid_retirement_configuration');
   if (!Number.isSafeInteger(absentRunnerGraceMs) || absentRunnerGraceMs < 0) throw safe('invalid_retirement_configuration');
+  if (!Number.isSafeInteger(unresponsiveDrainGraceMs) || unresponsiveDrainGraceMs <= 0)
+    throw safe('invalid_retirement_configuration');
   const poolRef = firestore.doc(poolDocument);
   const jobRef = key => firestore.doc(`job_provisioning/${key}`);
   const result = reason => ({status: 'preserved', reason});
@@ -112,7 +115,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     }
     return true;
   }
-  function ownedUnbootstrappedVm(vm, entry, key, repo = null) {
+  function ownedUnbootstrappedVm(vm, entry, key, repo = null, job = null) {
     if (!vm || typeof vm !== 'object' || Array.isArray(vm)) return false;
     const rows = vm.metadata?.items;
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row.key !== 'string' || typeof row.value !== 'string') ||
@@ -140,12 +143,23 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     }
     if (entry.instanceId !== undefined &&
         (String(vm.id) !== entry.instanceId || vm.creationTimestamp !== entry.instanceCreationTimestamp)) return false;
+    let tokenMatches = metadata['reservation-token'] === entry.token;
+    if (!tokenMatches && entry.instanceId === undefined && typeof job?.bootstrapHistory === 'string') {
+      try {
+        const history = JSON.parse(job.bootstrapHistory);
+        tokenMatches = Array.isArray(history) && history.some(item =>
+          item && typeof item === 'object' &&
+          item.reservationToken === metadata['reservation-token'] &&
+          String(item.instanceId) === String(vm.id) &&
+          item.instanceCreationTimestamp === vm.creationTimestamp);
+      } catch (_) {}
+    }
     return vm.name === entry.name &&
       ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'TERMINATED'].includes(vm.status) &&
       vm.zone?.split('/').pop() === entry.zone &&
       vm.labels?.purpose === 'github-runner' &&
       metadata['allocation-key'] === key &&
-      metadata['reservation-token'] === entry.token;
+      tokenMatches;
   }
   function allowedSiblingRunners(entries, key, entry) {
     const allowed = new Set();
@@ -317,24 +331,44 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       }
       return {version:1,binding:bound,dispatchId:stop.dispatchId,evidenceSha256:stop.evidenceSha256};
     }
-    const proof=stopProof(state);
+    function unresponsiveDrainProof(current) {
+      if (!same(current.entry, entry) || !completed(current)) return null;
+      if (siblingSlots(current.entries, request.key, current.entry).length > 0) return null;
+      const now = clock();
+      const life = current.entry.lifecycle, mirror = typeof current.job.lifecycle === 'string' ? JSON.parse(current.job.lifecycle) : null;
+      const drain = life?.drain?.dispatch;
+      const currentCompletion = current.job.actualCompletion || current.job.reconciledCompletion || current.job.completion;
+      if (!isDeepStrictEqual(life, mirror) || !drain || life.drain?.version !== 1 || life.drain.state !== 'requested' ||
+          !isDeepStrictEqual(life.drain.binding, bound) || life.drain.actualCompletion !== currentCompletion ||
+          drain.version !== 1 || drain.state !== 'uncertain' || drain.acknowledgement != null ||
+          current.entry.workerControl?.acknowledgement != null ||
+          !/^[a-f0-9-]{36}$/.test(drain.dispatchId) || !/^[a-f0-9]{64}$/.test(drain.evidenceSha256) ||
+          !isDeepStrictEqual(drain.binding, bound) ||
+          !Number.isSafeInteger(drain.startedAtMs) || !Number.isSafeInteger(now) ||
+          now - drain.startedAtMs < unresponsiveDrainGraceMs) return null;
+      return {version: 1, binding: bound, dispatchId: drain.dispatchId, evidenceSha256: drain.evidenceSha256, unresponsiveDrain: true};
+    }
+    const activeProof = current => stopProof(current) || unresponsiveDrainProof(current);
+    const proof = activeProof(state);
     const repo = repoTarget(state);
     if (!repo || !proof || !ownedVm(inspection.vm,entry,request.key,['RUNNING','STOPPING','TERMINATED'],repo)) return null;
     const rows=await inventory(repo),exact=rows.find(r=>r.id===receipt.runnerId);
     if (!registrationSafe(rows,entry,receipt,state.entries,request.key) || exact && !labelsMatch(exact,receipt)) return null;
     const lookup=await runnerAdapter.inspectOwnedRunner({runnerId:receipt.runnerId,expectedName:receipt.runnerName,expectedLabels:receipt.labels,...(allowedRepositories?repo:{})});
-    if (exact ? lookup?.status!=='present' || lookup.busy!==false : lookup?.status!=='absent') return null;
+    if (proof.unresponsiveDrain ? (exact || lookup?.status !== 'absent')
+      : (exact ? lookup?.status!=='present' || lookup.busy!==false : lookup?.status!=='absent')) return null;
+    const {unresponsiveDrain: _unused, ...persistedProof} = proof;
     let shouldStop=false;
     const accepted=await firestore.runTransaction(async tx=> {
       shouldStop=false;
       const [pool,job]=await Promise.all([tx.get(poolRef),tx.get(jobRef(request.key))]);
       const data=pool.data(),entries=entriesFrom(data),current={key:request.key,entry:entries[request.key],job:job.data()};
-      if (!isDeepStrictEqual(stopProof(current),proof)) return false;
+      if (!isDeepStrictEqual(activeProof(current),proof)) return false;
       const old=current.entry.providerStop,mirror=typeof current.job.providerStop==='string'?JSON.parse(current.job.providerStop):null;
       if (old!==undefined) return isDeepStrictEqual(old,mirror) && Object.keys(old).length===6 && Number.isSafeInteger(old.startedAtMs) && old.version===1 && old.state==='consumed' &&
-        isDeepStrictEqual(old.binding,proof.binding) && old.dispatchId===proof.dispatchId && old.evidenceSha256===proof.evidenceSha256;
+        isDeepStrictEqual(old.binding,persistedProof.binding) && old.dispatchId===persistedProof.dispatchId && old.evidenceSha256===persistedProof.evidenceSha256;
       if (inspection.vm.status!=='RUNNING') return false;
-      const record={...proof,state:'consumed',startedAtMs:Date.now()};
+      const record={...persistedProof,state:'consumed',startedAtMs:clock()};
       entries[request.key]={...current.entry,providerStop:record};
       tx.set(poolRef,{...data,entries:JSON.stringify(entries)});tx.set(jobRef(request.key),{providerStop:JSON.stringify(record)},{merge:true});
       shouldStop=true;return true;
@@ -345,7 +379,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     // this exact incarnation only. Named mutation still requires actor quiescence.
     if (shouldStop) {
       const fresh=await inspectVm(entry),current=await readState(request.key);
-      if (fresh.absent || !ownedVm(fresh.vm,entry,request.key,['RUNNING'],repo) || !isDeepStrictEqual(stopProof(current),proof)) return null;
+      if (fresh.absent || !ownedVm(fresh.vm,entry,request.key,['RUNNING'],repo) || !isDeepStrictEqual(activeProof(current),proof)) return null;
       try {await compute.stop({project:projectId,zone:entry.zone,instance:entry.name});}catch(_){return null;}
     }
     const after=await inspectVm(entry);
@@ -706,7 +740,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         if (!fenced) return result('unbootstrapped_allocation_changed');
         if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
         const inspection = await inspectVm(entry);
-        if (!inspection.absent && !ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo))
+        if (!inspection.absent && !ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo, state.job))
           return result('unbootstrapped_instance_mismatch');
         if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
         return firestore.runTransaction(async tx => {
@@ -760,7 +794,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
       const inspection = await inspectVm(entry);
       if (!inspection.absent) {
-        if (!ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo)) return result('unbootstrapped_instance_mismatch');
+        if (!ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo, state.job)) return result('unbootstrapped_instance_mismatch');
         const deleteMarked = await firestore.runTransaction(async tx => {
           const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
           const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
@@ -875,18 +909,29 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     try {
       const now = clock();
       if (!Number.isSafeInteger(now) || now < 0) return result('claimed_clock_invalid');
+      const unmintedRunnerConflict = (rows, entry, entries, key) => {
+        const allowedNames = allowedSiblingRunners(entries, key, entry);
+        const expectedName = typeof entry.runnerName === 'string' && entry.runnerName ? entry.runnerName : entry.name;
+        return rows.some(r => r.name === expectedName || r.name === entry.name ||
+          (r.name.startsWith(entry.name + '-') && !allowedNames.has(r.name)));
+      };
       const eligible = (e, j) => {
         if (!e || !j || !['active', 'retiring'].includes(e.state) ||
-            e.bootstrap?.state !== 'claimed' || e.bootstrap?.mintOutcome !== 'observed' ||
+            e.bootstrap?.state !== 'claimed' ||
             e.runnerIdentity || e.actualJob || e.actualCompletion || e.associationConflict ||
             j.actualJob || j.actualCompletion || j.associationConflict) return null;
+        const expired = Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs <= now;
+        const demandClosed = e.demandDone === true || j.done === true || Boolean(j.executedBy);
+        if (e.bootstrap?.mintOutcome === undefined) {
+          if (e.bootstrap.claimId !== request.claimId || e.bootstrap.runnerId !== undefined || !expired) return null;
+          return {receipt: null, unminted: true, expired, demandClosed};
+        }
+        if (e.bootstrap?.mintOutcome !== 'observed') return null;
         const receipt = knownReceipt({key: request.key, entry: e, job: j}, {allowClaimed: true});
         if (!receipt || receipt.claimId !== request.claimId) return null;
-        const expired = Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs <= now;
         const releaseElapsed = Number.isSafeInteger(e.bootstrap.releaseBeforeMs) && e.bootstrap.releaseBeforeMs <= now;
-        const demandClosed = e.demandDone === true || j.done === true || Boolean(j.executedBy);
         if (!expired && !(demandClosed && releaseElapsed)) return null;
-        return {receipt, expired, demandClosed};
+        return {receipt, unminted: false, expired, demandClosed};
       };
       const state = await readState(request.key);
       const entry = state.entry;
@@ -902,9 +947,10 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       if (!initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED'], repo))
         return result('claimed_instance_mismatch');
       const rows = await inventory(repo);
-      if (expectedRunnerConflict(rows, entry, receipt, state.entries, request.key))
+      if (first.unminted ? unmintedRunnerConflict(rows, entry, state.entries, request.key)
+          : expectedRunnerConflict(rows, entry, receipt, state.entries, request.key))
         return result('claimed_runner_ambiguous_or_busy');
-      const exact = rows.find(r => r.id === receipt.runnerId);
+      const exact = receipt ? rows.find(r => r.id === receipt.runnerId) : null;
       if (exact && !labelsMatch(exact, receipt)) return result('claimed_runner_labels_changed');
       const fenced = await firestore.runTransaction(async tx => {
         const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
@@ -917,12 +963,15 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         return true;
       });
       if (!fenced) return result('claimed_allocation_changed');
-      const deregistration = await runnerAdapter.deregisterOwnedRunner({
-        runnerId: receipt.runnerId, expectedName: receipt.runnerName, expectedLabels: receipt.labels,
-        ...(allowedRepositories ? repo : {})});
-      if (deregistration?.status !== 'absent') return result('claimed_runner_absence_unconfirmed');
+      if (!first.unminted) {
+        const deregistration = await runnerAdapter.deregisterOwnedRunner({
+          runnerId: receipt.runnerId, expectedName: receipt.runnerName, expectedLabels: receipt.labels,
+          ...(allowedRepositories ? repo : {})});
+        if (deregistration?.status !== 'absent') return result('claimed_runner_absence_unconfirmed');
+      }
       const after = await inventory(repo);
-      if (registrationRemains(after, entry, {id: receipt.runnerId, name: receipt.runnerName}, state.entries, request.key))
+      if (first.unminted ? unmintedRunnerConflict(after, entry, state.entries, request.key)
+          : registrationRemains(after, entry, {id: receipt.runnerId, name: receipt.runnerName}, state.entries, request.key))
         return result('claimed_registration_remains');
       const currentState = await readState(request.key);
       if (!same(currentState.entry, entry) || !eligible(currentState.entry, currentState.job))
@@ -937,7 +986,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           await compute.delete({project: projectId, zone: entry.zone, instance: entry.name});
         }
         if (!(await inspectVm(entry)).absent) return result('claimed_delete_in_progress');
-        if (registrationRemains(await inventory(repo), entry, {id: receipt.runnerId, name: receipt.runnerName}, currentState.entries, request.key))
+        const postRows = await inventory(repo);
+        if (first.unminted ? unmintedRunnerConflict(postRows, entry, currentState.entries, request.key)
+            : registrationRemains(postRows, entry, {id: receipt.runnerId, name: receipt.runnerName}, currentState.entries, request.key))
           return result('claimed_registration_remains');
       }
       return firestore.runTransaction(async tx => {
