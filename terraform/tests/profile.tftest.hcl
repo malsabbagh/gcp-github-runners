@@ -182,6 +182,10 @@ run "default_webhook_min_instance_count_zero" {
     condition     = module.controller.min_instance_count == 0
     error_message = "Webhook controller must default to min_instance_count = 0."
   }
+  assert {
+    condition     = module.controller.max_instance_count == 20 && module.controller.max_instance_request_concurrency == 10 && module.controller.available_cpu == "1"
+    error_message = "Webhook controller must support concurrent burst traffic without dropping GitHub webhooks with HTTP 429/503."
+  }
 }
 run "warm_webhook_min_instance_count_enabled" {
   command = plan
