@@ -120,6 +120,20 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             if (['retired', 'slot_retired'].includes(initialRetirement?.status)) continue;
             if (initialRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
             if (initialRetirement.reason === 'missing_terminal_ownership_proof' &&
+                entry.bootstrap?.state === 'claimed' &&
+                entry.bootstrap?.mintOutcome === 'observed' &&
+                !entry.actualJob &&
+                typeof retirement.retireExpiredClaimed === 'function') {
+              const expiredClaimed = await retirement.retireExpiredClaimed(request);
+              if (!object(expiredClaimed) || !['retired', 'slot_retired', 'preserved'].includes(expiredClaimed.status))
+                throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+              if ((expiredClaimed.status === 'retired' || expiredClaimed.status === 'slot_retired') && typeof logger === 'function') {
+                logger({event: 'stuck_allocation_recovery', allocationId: key,
+                  outcome: expiredClaimed.status === 'slot_retired' ? 'expired_claimed_slot_retired' : 'expired_claimed_retired'});
+              }
+              continue;
+            }
+            if (initialRetirement.reason === 'missing_terminal_ownership_proof' &&
                 entry.actualJob?.state === 'running' &&
                 typeof retirement.reconcileAbsentRunnerCompletion === 'function') {
               const reconciled = await retirement.reconcileAbsentRunnerCompletion(request);
