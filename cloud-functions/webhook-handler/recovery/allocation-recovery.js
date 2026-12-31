@@ -130,6 +130,10 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
            entry.repoName.toLowerCase() !== event.repo_name.toLowerCase())) ||
         !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(routingLabel) ||
         event.labels.some(label => typeof label !== 'string' || !registeredLabels.includes(label))) problem();
+    const scoped = repoScope.find(event.repo_owner, event.repo_name);
+    for (const field of ['repositoryId', 'appId', 'installationId']) {
+      if (entry[field] !== undefined && entry[field] !== scoped?.[field]) problem();
+    }
     const binding = { owner: event.repo_owner, repo: event.repo_name,
       runId: positive(event.run_id), jobId: positive(event.job_id),
       attempt: positive(event.run_attempt === undefined ? '1' : event.run_attempt) };
@@ -184,6 +188,13 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
       'run-attempt': b.attempt, 'vm-id': e.name, 'allocation-broker-url': brokerUrl,
       'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile };
     for (const [key, value] of Object.entries(expected)) if (attrs.get(key) !== value) problem();
+    if (e.reusedVm === true && runnersPerVm > 1) {
+      const vmOwner = attrs.get('repo-owner');
+      const vmRepo = attrs.get('repo-name');
+      if (typeof vmOwner !== 'string' || typeof vmRepo !== 'string' ||
+          vmOwner.toLowerCase() !== b.owner.toLowerCase() ||
+          vmRepo.toLowerCase() !== b.repo.toLowerCase()) problem();
+    }
     const text = attrs.get('bootstrap-expires-at-ms');
     if (typeof text !== 'string' || !/^[1-9][0-9]{0,15}$/.test(text)) problem();
     const expiry = Number(text);

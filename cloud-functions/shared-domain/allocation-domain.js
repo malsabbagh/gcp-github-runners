@@ -41,7 +41,13 @@ function createRepositoryScope(entriesOrOwner, maybeRepo) {
     }
     const key = `${raw.owner.toLowerCase()}/${raw.repo.toLowerCase()}`;
     if (byKey.has(key)) throw new Error('Duplicate repository scope entry');
-    const frozen = Object.freeze({ ...raw });
+    const normalizedEntry = { ...raw };
+    for (const field of ['repositoryId', 'appId', 'installationId', 'runnerGroupId']) {
+      if (isValidRepoId(normalizedEntry[field])) {
+        normalizedEntry[field] = Number(normalizedEntry[field]);
+      }
+    }
+    const frozen = Object.freeze(normalizedEntry);
     byKey.set(key, frozen);
     normalized.push(frozen);
   }

@@ -572,7 +572,7 @@ test('recovery rejects mismatched entry repoOwner/repoName and coordinator suppo
   assert.equal(recRes.status, 'preserved');
   assert.equal(recRes.reason, 'binding-or-state-unverified');
 
-  // Legacy multi-runner anchor without repoOwner/repoName remains eligible for warm reuse.
+  // In single-repo mode, a legacy untagged multi-runner anchor remains eligible for same-repo warm reuse.
   const legacyDb = fakeFirestore({
     'provisioning_pools/global': {
       entries: JSON.stringify({
@@ -590,8 +590,8 @@ test('recovery rejects mismatched entry repoOwner/repoName and coordinator suppo
     [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
   });
   const builds = [];
-  const coord = coordinator({
-    firestore: legacyDb, project: PROJECT, zone: 'us-central1-a', limit: 2, runnersPerVm: 4,
+  const makeCoord = (db, extra = {}) => coordinator({
+    firestore: db, project: PROJECT, zone: 'us-central1-a', limit: 2, runnersPerVm: 4,
     workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
     brokerUrl: BROKER_URL, clock: () => now,
     cloudBuild: { createBuild: async () => [], getBuild: async () => [] },
@@ -602,10 +602,153 @@ test('recovery rejects mismatched entry repoOwner/repoName and coordinator suppo
       get: async () => { const e = new Error('nf'); e.code = 5; throw e; },
     },
     createBuild: async ev => { builds.push(`${ev.repo_owner}/${ev.repo_name}`); return { metadata: { build: { id: 'b-new' } } }; },
+    ...extra,
   });
-  const outcome = await coord.provision(eventB);
-  assert.equal(outcome, 'active');
+  const eventA2 = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: 1, job_id: 101, run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  assert.equal(await makeCoord(legacyDb).provision(eventA2), 'active');
   assert.deepEqual(builds, []);
+
+  // In multi-repo mode, untagged legacy anchors fail closed and launch a fresh VM.
+  const multiUntaggedDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  const allowed = multiRepoList();
+  assert.equal(await makeCoord(multiUntaggedDb, { allowedRepositories: allowed }).provision(eventB), 'pending');
+  assert.deepEqual(builds, ['personal/repo-two']);
+
+  // Partial repo field or missing tenant IDs also fail closed in multi-repo mode.
+  const partialDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          repoOwner: 'org-one',
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  builds.length = 0;
+  assert.equal(await makeCoord(partialDb, { allowedRepositories: allowed }).provision(eventA2), 'pending');
+  assert.deepEqual(builds, ['org-one/repo-one']);
+
+  // Same-repo + same-installation packs and stamps full tenant affinity fields;
+  // mismatched installationId/appId/repositoryId fails closed and launches a fresh VM.
+  const sameTenantDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          repoOwner: 'org-one', repoName: 'repo-one',
+          repositoryId: 333333, appId: 111111, installationId: 222222,
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  builds.length = 0;
+  assert.equal(await makeCoord(sameTenantDb, { allowedRepositories: allowed }).provision(eventA2), 'active');
+  assert.deepEqual(builds, []);
+  const packedEntry = JSON.parse(sameTenantDb.docs.get('provisioning_pools/global').entries)[identity(eventA2).key];
+  assert.equal(packedEntry.repoOwner, 'org-one');
+  assert.equal(packedEntry.repoName, 'repo-one');
+  assert.equal(packedEntry.repositoryId, 333333);
+  assert.equal(packedEntry.appId, 111111);
+  assert.equal(packedEntry.installationId, 222222);
+
+  for (const fieldPatch of [{ installationId: 999999 }, { appId: 999999 }, { repositoryId: 999999 }]) {
+    const driftDb = fakeFirestore({
+      'provisioning_pools/global': {
+        entries: JSON.stringify({
+          [idA.key]: {
+            name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+            repoOwner: 'org-one', repoName: 'repo-one',
+            repositoryId: 333333, appId: 111111, installationId: 222222,
+            ...fieldPatch,
+            slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+            token: '11111111-1111-4111-8111-111111111111',
+            state: 'active', zone: 'us-central1-a', project: PROJECT,
+            instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+            workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+            brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+          },
+        }),
+      },
+      [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    });
+    builds.length = 0;
+    assert.equal(await makeCoord(driftDb, { allowedRepositories: allowed }).provision(eventA2), 'pending');
+    assert.deepEqual(builds, ['org-one/repo-one']);
+  }
+
+  // Asymmetric tenant field (entry has appId, target lacks appId) and missing tenant fields in multi-repo mode fail closed.
+  const missingIdDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          repoOwner: 'org-one', repoName: 'repo-one',
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  builds.length = 0;
+  assert.equal(await makeCoord(missingIdDb, { allowedRepositories: allowed }).provision(eventA2), 'pending');
+  assert.deepEqual(builds, ['org-one/repo-one']);
+
+  const asymDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+          repoOwner: 'org-one', repoName: 'repo-one',
+          appId: 111111,
+          slotIndex: 0, runnersPerVm: 4, runnerName: `${idA.name}-s0`,
+          token: '11111111-1111-4111-8111-111111111111',
+          state: 'active', zone: 'us-central1-a', project: PROJECT,
+          instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+          workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000, creationStarted: true,
+        },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+  });
+  builds.length = 0;
+  assert.equal(await makeCoord(asymDb).provision(eventA2), 'pending');
+  assert.deepEqual(builds, ['org-one/repo-one']);
 });
 
 test('lifecycle dispatcher and retirement controller fail closed when multi-repo event is missing or malformed', async () => {
@@ -676,4 +819,280 @@ test('lifecycle dispatcher and retirement controller fail closed when multi-repo
   const rRes = await retirement.retireAllocation(req);
   assert.equal(rRes.status, 'preserved');
   assert.equal(listCalled, 0);
+});
+
+test('bootstrap store enforces multi-repo and per-installation VM tenant affinity', async () => {
+  const allowed = multiRepoList();
+  const eventA = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: '1', job_id: '100', run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const eventA2 = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: '1', job_id: '101', run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const eventB = { repo_owner: 'personal', repo_name: 'repo-two', run_id: '2', job_id: '200', run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const idA = identity(eventA);
+  const idA2 = identity(eventA2);
+  const idB = identity(eventB);
+  const now = 1700000000000;
+  const tokA = '11111111-1111-4111-8111-111111111111';
+  const tokB = '22222222-2222-4222-8222-222222222222';
+  const common = {
+    name: idA.name, vmName: idA.name, hostAllocationKey: idA.key,
+    runnersPerVm: 4, state: 'active', zone: 'us-central1-a', project: PROJECT,
+    instanceId: '98765', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, bootstrapExpiresAtMs: now + 600000,
+  };
+  const makeStore = db => createAllocationBootstrapStore({
+    firestore: db, project: PROJECT, zone: 'us-central1-a',
+    repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    registeredLabels: LABELS, routingLabel: 'gcp-runner', clock: () => now,
+  });
+
+  // 1. Valid same-repo, same-installation pair succeeds for readSlotAssignment and readBootstrapAllocation.
+  const okDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: { ...common, slotIndex: 0, token: tokA, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  const okStore = makeStore(okDb);
+  const slotOk = await okStore.readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 });
+  assert.equal(slotOk.allocationKey, idA2.key);
+  const readOk = await okStore.readBootstrapAllocation({
+    allocationKey: idA2.key, reservationToken: tokB, repositoryOwner: 'org-one', repositoryName: 'repo-one',
+    runId: '1', jobId: '101', attempt: '1', instanceId: '98765', slotIndex: 1,
+  });
+  assert.equal(readOk.allocationKey, idA2.key);
+
+  // 2. Cross-repo sibling on the same VM is rejected in both readSlotAssignment and claimBootstrap.
+  const crossDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA.key]: { ...common, slotIndex: 0, token: tokA, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+        [idB.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'personal', repoName: 'repo-two', repositoryId: 444444, appId: 555555, installationId: 666666 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    [`job_provisioning/${idB.key}`]: { done: false, state: 'active', event: JSON.stringify(eventB) },
+  });
+  const crossStore = makeStore(crossDb);
+  assert.equal(await crossStore.readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+  await assert.rejects(() => crossStore.claimBootstrap({
+    allocationKey: idB.key, reservationToken: tokB, repositoryOwner: 'personal', repositoryName: 'repo-two',
+    runId: '2', jobId: '200', attempt: '1', instanceId: '98765', slotIndex: 1,
+  }, {
+    project: PROJECT, zone: 'us-central1-a', name: idA.name, instanceId: '98765',
+    incarnation: '2026-01-01T00:00:00.000Z', serviceAccountEmail: WORKER_SA,
+    serviceAccountUniqueId: WORKER_UID, checkedAtMs: now, expiresAtMs: now + 60000,
+  }, '33333333-3333-4333-8333-333333333333'), { code: 'BOOTSTRAP_BINDING_REJECTED' });
+
+  // 3. Mismatched hostAllocationKey job doc repo, missing host doc, untagged entry, and mismatched installationId all reject.
+  const badHostDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventB) },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(badHostDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  const missingHostDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+      }),
+    },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(missingHostDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  const corruptHostDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 222222 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: '{bad-json' },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(corruptHostDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  const untaggedDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(untaggedDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  const wrongInstallDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111, installationId: 999999 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(wrongInstallDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+
+  const missingInstallDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idA2.key]: { ...common, slotIndex: 1, token: tokB, reusedVm: true, repoOwner: 'org-one', repoName: 'repo-one', repositoryId: 333333, appId: 111111 },
+      }),
+    },
+    [`job_provisioning/${idA.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA) },
+    [`job_provisioning/${idA2.key}`]: { done: false, state: 'active', event: JSON.stringify(eventA2) },
+  });
+  assert.equal(await makeStore(missingInstallDb).readSlotAssignment({ vmName: idA.name, instanceId: '98765', slotIndex: 1 }), null);
+});
+
+test('recovery, retirement, and lifecycle dispatcher reject reused multi-runner VMs with mismatched repo metadata or tenant IDs', async () => {
+  const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
+  const { createLifecycleDispatcher } = require('../cloud-functions/cleanup-function/lifecycle-dispatcher');
+  const { createRetirementController } = require('../cloud-functions/cleanup-function/retirement-controller');
+  const allowed = multiRepoList();
+  const eventA = { repo_owner: 'org-one', repo_name: 'repo-one', run_id: '1', job_id: '100', run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const eventB = { repo_owner: 'personal', repo_name: 'repo-two', run_id: '2', job_id: '200', run_attempt: '1', labels: ['self-hosted', 'gcp-runner'] };
+  const idA = identity(eventA);
+  const idB = identity(eventB);
+  const now = 1700000000000;
+  const tokB = '66666666-6666-4666-8666-666666666666';
+  const claimId = '77777777-7777-4777-8777-777777777777';
+  const runnerName = `${idA.name}-s1`;
+  const zoneLink = `https://www.googleapis.com/compute/v1/projects/${PROJECT}/zones/us-central1-a`;
+
+  const mismatchedVm = () => [{
+    id: '12345', name: idA.name, status: 'RUNNING', creationTimestamp: '2026-01-01T00:00:00.000Z',
+    zone: zoneLink, selfLink: `${zoneLink}/instances/${idA.name}`,
+    labels: { purpose: 'github-runner' },
+    scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE', automaticRestart: false },
+    serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+    networkInterfaces: [{ networkIP: '10.0.0.2', network: 'net', subnetwork: 'sub' }],
+    metadata: {
+      items: [
+        { key: 'allocation-key', value: idA.key },
+        { key: 'vm-id', value: idA.name },
+        { key: 'worker-profile', value: 'trusted-private-multi-runner' },
+        { key: 'runner-count', value: '4' },
+        { key: 'repo-owner', value: 'org-one' },
+        { key: 'repo-name', value: 'repo-one' },
+        { key: 'bootstrap-expires-at-ms', value: String(now + 600000) },
+      ],
+    },
+  }];
+
+  // 1. Recovery rejects mismatched tenant IDs and reused VM with wrong repo-owner/repo-name metadata.
+  const recIdDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idB.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key, reusedVm: true,
+          slotIndex: 1, runnersPerVm: 4, runnerName, token: tokB,
+          repoOwner: 'personal', repoName: 'repo-two', installationId: 999999,
+          state: 'pending', zone: 'us-central1-a', project: PROJECT,
+        },
+      }),
+    },
+    [`job_provisioning/${idB.key}`]: { done: false, state: 'pending', event: JSON.stringify(eventB) },
+  });
+  const recId = createAllocationRecovery({
+    firestore: recIdDb, compute: { get: mismatchedVm }, cloudBuild: { getBuild: async () => [] },
+    project: PROJECT, zone: 'us-central1-a', repositoryOwner: 'org-one', repositoryName: 'repo-one',
+    allowedRepositories: allowed, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, bootstrapTTLms: 600000, registeredLabels: LABELS, routingLabel: 'gcp-runner', clock: () => now,
+  });
+  assert.deepEqual(await recId.hydrateAllocation(idB.key), { status: 'preserved', reason: 'binding-or-state-unverified' });
+
+  const recMetaDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idB.key]: {
+          name: idA.name, vmName: idA.name, hostAllocationKey: idA.key, reusedVm: true,
+          slotIndex: 1, runnersPerVm: 4, runnerName, token: tokB,
+          repoOwner: 'personal', repoName: 'repo-two',
+          repositoryId: 444444, appId: 555555, installationId: 666666,
+          state: 'pending', zone: 'us-central1-a', project: PROJECT,
+          bootstrapExpiresAtMs: now + 600000,
+        },
+      }),
+    },
+    [`job_provisioning/${idB.key}`]: { done: false, state: 'pending', event: JSON.stringify(eventB) },
+  });
+  const recMeta = createAllocationRecovery({
+    firestore: recMetaDb, compute: { get: mismatchedVm }, cloudBuild: { getBuild: async () => [] },
+    project: PROJECT, zone: 'us-central1-a', repositoryOwner: 'org-one', repositoryName: 'repo-one',
+    allowedRepositories: allowed, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, bootstrapTTLms: 600000, registeredLabels: LABELS, routingLabel: 'gcp-runner', clock: () => now,
+  });
+  assert.deepEqual(await recMeta.hydrateAllocation(idB.key), { status: 'preserved', reason: 'binding-or-state-unverified' });
+
+  // 2. Retirement and lifecycle dispatcher reject reused multi-runner VM whose metadata repo disagrees.
+  const bound = {
+    key: idB.key, token: tokB, name: idA.name, zone: 'us-central1-a', project: PROJECT,
+    instanceId: '12345', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    claimId, runnerId: 88, runnerName, labels: LABELS,
+  };
+  const bootstrap = { version: 1, state: 'issued', claimId, runnerId: 88, runnerName, runnerLabels: LABELS, expiresAtMs: now + 60000 };
+  const completion = {
+    verifiedWebhook: true, runnerId: 88, runnerName, jobId: '200', runId: '2', runAttempt: '1',
+    repositoryOwner: 'personal', repositoryName: 'repo-two',
+  };
+  const lifecycle = {
+    drain: { version: 1, state: 'requested', sideEffectsEnabled: false, binding: bound, actualCompletion: JSON.stringify(completion) },
+  };
+  const lifeDb = fakeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [idB.key]: {
+          ...bound, vmName: idA.name, hostAllocationKey: idA.key, reusedVm: true,
+          slotIndex: 1, runnersPerVm: 4, runnerName,
+          repoOwner: 'personal', repoName: 'repo-two',
+          state: 'active', demandDone: true, bootstrap, runnerIdentity: { id: 88, name: runnerName, labels: LABELS },
+          lifecycle,
+        },
+      }),
+    },
+    [`job_provisioning/${idB.key}`]: {
+      done: true, state: 'completed', event: JSON.stringify(eventB),
+      bootstrap: JSON.stringify(bootstrap), completion: JSON.stringify(completion),
+      lifecycle: JSON.stringify(lifecycle),
+    },
+  });
+  let listCalls = 0;
+  const runnerAdapter = {
+    listRunnerPage: async () => { listCalls++; return { total_count: 0, runners: [] }; },
+    inspectOwnedRunner: async () => ({ status: 'absent' }),
+    deregisterOwnedRunner: async () => ({ status: 'absent' }),
+  };
+  const req = {
+    key: idB.key, token: tokB, name: idA.name, zone: 'us-central1-a', project: PROJECT,
+    instanceId: '12345', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z', claimId,
+  };
+  const dispatcher = createLifecycleDispatcher({
+    firestore: lifeDb, compute: { get: mismatchedVm }, runnerAdapter, workerControl: async () => {},
+    projectId: PROJECT, repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    dispatchEnabled: true, workerDrainQualified: true, workerStopQualified: true, approvedQuiescence: true, clock: () => now,
+  });
+  const dRes = await dispatcher.dispatchIntent({ ...req, phase: 'drain' });
+  assert.equal(dRes.status, 'preserved');
+  assert.equal(listCalls, 0);
+
+  const retirement = createRetirementController({
+    firestore: lifeDb, compute: { get: mismatchedVm, stop: async () => {}, delete: async () => {} }, runnerAdapter,
+    projectId: PROJECT, repositoryOwner: 'org-one', repositoryName: 'repo-one', allowedRepositories: allowed,
+    approvedQuiescence: true, workerStopQualified: true,
+  });
+  const rRes = await retirement.requestDrain(req);
+  assert.equal(rRes.status, 'preserved');
+  assert.equal(rRes.reason, 'instance_changed_or_starting');
+  assert.equal(listCalls, 0);
 });

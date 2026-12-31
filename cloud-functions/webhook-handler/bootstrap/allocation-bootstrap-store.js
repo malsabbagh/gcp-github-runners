@@ -89,6 +89,44 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
   workerServiceAccountUniqueId, registeredLabels, routingLabel, clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
+  const isMultiRepo = repoScope.entries.length > 1;
+  function tenantAffinityMatches(entry, owner, repo, strict) {
+    const scoped = repoScope.find(owner, repo);
+    if (!scoped) return false;
+    if (entry.repoOwner !== undefined || entry.repoName !== undefined || strict) {
+      if (typeof entry.repoOwner !== 'string' || typeof entry.repoName !== 'string' ||
+          entry.repoOwner.toLowerCase() !== owner.toLowerCase() ||
+          entry.repoName.toLowerCase() !== repo.toLowerCase()) return false;
+    }
+    for (const field of ['repositoryId', 'appId', 'installationId']) {
+      if (entry[field] !== undefined) {
+        if (entry[field] !== scoped[field]) return false;
+      } else if (strict && scoped[field] !== undefined) {
+        return false;
+      }
+    }
+    return true;
+  }
+  async function vmTenantConsistent(tx, entries, allocationKey, entry, binding) {
+    if (!tenantAffinityMatches(entry, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
+    for (const [otherKey, other] of Object.entries(entries)) {
+      if (otherKey !== allocationKey && object(other) && other.zone === entry.zone && other.name === entry.name &&
+          !tenantAffinityMatches(other, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
+    }
+    if (typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey) &&
+        entry.hostAllocationKey !== allocationKey) {
+      const hostSnap = await tx.get(firestore.collection('job_provisioning').doc(entry.hostAllocationKey));
+      if (!hostSnap.exists) return false;
+      try {
+        const hostBinding = eventBinding(decode(hostSnap.data().event));
+        if (hostBinding.repositoryOwner.toLowerCase() !== binding.repositoryOwner.toLowerCase() ||
+            hostBinding.repositoryName.toLowerCase() !== binding.repositoryName.toLowerCase()) return false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       typeof project !== 'string' || typeof zone !== 'string' ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
@@ -126,6 +164,8 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
       if (request.slotIndex !== entry.slotIndex ||
           !Number.isSafeInteger(entry.slotIndex) || entry.slotIndex < 0 || entry.slotIndex >= entry.runnersPerVm ||
           typeof expectedRunnerName !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(expectedRunnerName))
+        deny('BOOTSTRAP_BINDING_REJECTED');
+      if (!evidenceOnly && !(await vmTenantConsistent(tx, entries, request.allocationKey, entry, binding)))
         deny('BOOTSTRAP_BINDING_REJECTED');
     } else if (Object.hasOwn(request, 'slotIndex')) {
       deny('BOOTSTRAP_BINDING_REJECTED');
@@ -206,6 +246,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
             !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
             binding.labels.some(label => !registeredLabels.includes(label))) return null;
+        if (!(await vmTenantConsistent(tx, entries, allocationKey, entry, binding))) return null;
         return { ...binding, allocationKey, reservationToken: entry.token,
           name: entry.name, runnerName: entry.runnerName || entry.name,
           slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
