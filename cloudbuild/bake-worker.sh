@@ -52,6 +52,25 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   install -m 0755 -o root -g root /tmp/docker/docker /usr/local/bin/docker
   /usr/local/bin/docker --version
   rm -rf /tmp/docker-cli.tgz /tmp/docker
+  # Install pinned SHA-256-verified Docker CLI plugins (compose + buildx)
+  # matching GitHub-hosted ubuntu-latest parity.
+  install -d -m 0755 -o root -g root /usr/local/lib/docker/cli-plugins
+  DOCKER_COMPOSE_VERSION="v5.8.1"
+  DOCKER_COMPOSE_URL="https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64"
+  DOCKER_COMPOSE_SHA256="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-compose "$DOCKER_COMPOSE_URL"
+  printf '%s  %s\n' "$DOCKER_COMPOSE_SHA256" /tmp/docker-compose | sha256sum -c -
+  install -m 0755 -o root -g root /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+  /usr/local/bin/docker compose version
+  rm -f /tmp/docker-compose
+  DOCKER_BUILDX_VERSION="v0.39.1"
+  DOCKER_BUILDX_URL="https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64"
+  DOCKER_BUILDX_SHA256="903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-buildx "$DOCKER_BUILDX_URL"
+  printf '%s  %s\n' "$DOCKER_BUILDX_SHA256" /tmp/docker-buildx | sha256sum -c -
+  install -m 0755 -o root -g root /tmp/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
+  /usr/local/bin/docker buildx version
+  rm -f /tmp/docker-buildx
   # Enable Docker socket access for trusted ci-docker workloads via a drop-in
   # without weakening the minimal profile's one-job-worker.service unit.
   install -d -m 0755 /etc/systemd/system/one-job-worker.service.d
@@ -121,6 +140,14 @@ if [ -x /usr/local/bin/docker ]; then
   {
     printf 'docker-cli 28.5.2  sha256:ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d\n'
     /usr/local/bin/docker --version
+    if [ -x /usr/local/lib/docker/cli-plugins/docker-compose ]; then
+      printf 'docker-compose v5.8.1  sha256:cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359\n'
+      /usr/local/bin/docker compose version
+    fi
+    if [ -x /usr/local/lib/docker/cli-plugins/docker-buildx ]; then
+      printf 'docker-buildx v0.39.1  sha256:903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4\n'
+      /usr/local/bin/docker buildx version
+    fi
   } > /usr/share/one-job-worker/docker-cli.txt
 fi
 if [ -x /var/lib/ephemeral-runner/.cargo/bin/rustup ]; then
