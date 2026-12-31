@@ -36,3 +36,7 @@ PR43 and PR44 were open with failing qualification at this observation. Their lo
 `python3 scripts/qualify-source-profile.py` now first invokes `scripts/qualify-standalone.py`, then qualifies both reference closures. The standalone helper stages only controller inputs outside the repository, runs `npm ci --ignore-scripts --engine-strict`, verifies the lock is unchanged, and checks SDK APIs, Functions Framework registration and disabled routes. Every runtime dependency must resolve inside that fresh installation; `NODE_PATH`/`NODE_OPTIONS` are removed. A refusal test proves populated root modules cannot satisfy a missing standalone install.
 
 These checks establish source/install contracts with no provider calls. They do not establish live IAM, ingress behavior, private networking, App/JIT lifetime, an image boot or a vulnerability-free installation. Reassess the dated API conclusions when owners, APIs, trust boundaries or advisories change.
+
+## Planned dependency retirement (`v0.2.0`)
+
+As tracked in the [legacy deprecation roadmap](MIGRATION.md#legacy-deprecation-and-retirement-roadmap), removing `cloud_build_legacy` and the offline `source-compatible/` tree in `v0.2.0` will drop `@google-cloud/cloudbuild` from `package.json`, `deployment/deployment-package.json`, `cloud-functions/webhook-handler/package.json`, and their locks, and retire the two legacy `source-compatible/templates/` reference locks (along with reference-only Dependabot alerts `#94`, `#155`, `#234`, and `#235`).
