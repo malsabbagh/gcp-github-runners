@@ -93,6 +93,8 @@ Terraform owns all cloud deployment; setup scripts generate ignored local inputs
 
 The [compatibility reference](source-compatible/README.md) retains older handlers, worker variants, and operator tools for inspection and isolated offline regression qualification. It is **not** a supported deployment profile. Privileged, shared-host, and worker-credential variants must never run public PRs or hostile jobs.
 
+The deprecated `cloud_build_legacy` transport (`@google-cloud/cloudbuild`) and `source-compatible/` tree are planned for removal in `v0.2.0`; see the [legacy deprecation roadmap](docs/MIGRATION.md#legacy-deprecation-and-retirement-roadmap).
+
 ## License and notices
 
 Copyright (c) 2026 Mohamad Alsabbagh. Licensed under the [MIT License](LICENSE); [third-party notices](NOTICE.md) continue to apply. Review the [dated dependency assessment](docs/DEPENDENCIES.md) before installation; pinned versions and passing tests are not advisory clearance.

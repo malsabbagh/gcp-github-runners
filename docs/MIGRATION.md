@@ -30,3 +30,19 @@ The management CLI now prints the controller-reported status and a fixed explana
 Core CI now owns the supported Node 24 reference qualification. The redundant `source-compatible-ci.yml` workflow, its historical Node 20 validation lane and automatic coverage-report publication are retired. All reference regression and coverage checks remain in `scripts/qualify-source-profile.py`; Node 24 results do not establish Node 20 compatibility. The report index, artifact transfer and branch publication are intentionally removed outputs, not replaced by a new publisher. Existing branches/sites and repository activation settings are unchanged. Historical startup failures remain dated observations. Restoring the old workflow would require separately reviewing its runtime and write-publication behavior.
 
 The optional `pilot_worker_max_runtime_seconds` input bounds a single short worker (30–1800 whole seconds). Omitted/null preserves the earlier worker duration. See [the first-job guide](FIRST_JOB.md). Existing images, deployments and evidence do not change automatically.
+
+## Legacy deprecation and retirement roadmap
+
+The root controller already defaults to the private Cloud Run v2 direct provisioner (`provisioning_transport = "cloud_run_direct"`). The remaining Cloud Build provisioning fallback and offline compatibility template tree follow a two-phase retirement schedule:
+
+| Release window | `cloud_build_legacy` (`@google-cloud/cloudbuild`, `provision-runner.py`) | `source-compatible/` reference tree and locks |
+| --- | --- | --- |
+| **`v0.1.x` (current transition)** | **Deprecated opt-in fallback.** Retained so existing transition deployments can switch to `cloud_run_direct` without forced cutover. Not recommended for new installs. | **Offline regression reference only.** Retained for `scripts/qualify-source-profile.py` and historical inspection; never a supported deployment path. |
+| **`v0.2.0` (planned breaking removal)** | Remove the `cloud_build_legacy` transport option, `cloud-functions/webhook-handler/provisioning/provision-runner.py`, and `@google-cloud/cloudbuild` from `package.json`, `deployment/deployment-package.json`, `cloud-functions/webhook-handler/package.json`, and their lockfiles. Drop `cloudbuild.googleapis.com` from controller runtime service requirements (Cloud Build remains optional only for operator-initiated worker-image builds). | Remove `source-compatible/` templates and legacy reference locks (also retiring reference-only Dependabot alerts `#94`, `#155`, `#234`, and `#235`). |
+
+### Pre-upgrade operator checklist for `v0.2.0`
+
+1. Set `provisioning_transport = "cloud_run_direct"` in `terraform/terraform.tfvars` and apply the reviewed Terraform plan.
+2. Pause new webhook admission briefly and confirm via `scripts/management.py` / Firestore reconciliation that no active or uncertain non-`direct:` allocations remain in `provisioning_pools/global`.
+3. Confirm no external tooling relies on `source-compatible/` materialization or legacy template locks.
+
