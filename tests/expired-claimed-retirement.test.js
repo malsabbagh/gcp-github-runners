@@ -21,6 +21,8 @@ function makeFixture({
   vmStatus = 'RUNNING',
   omitRunnerId = false,
   omitMintOutcome = false,
+  entryState = 'active',
+  vmPresent = true,
 } = {}) {
   const ownerEvent = {repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '10', job_id: '20', run_attempt: '1'};
   const {key, name} = identity(ownerEvent);
@@ -36,7 +38,7 @@ function makeFixture({
   };
   const entry = {
     name, token, zone: 'us-central1-a', project: 'example-project', instanceId: '12345',
-    instanceCreationTimestamp: '2026-12-30T23:48:25.187-08:00', state: 'active',
+    instanceCreationTimestamp: '2026-12-30T23:48:25.187-08:00', state: entryState,
     demandDone, bootstrapExpiresAtMs: expiresAtMs, bootstrap,
     ...(includeActualJob ? {actualJob: {state: 'running'}} : {}),
     ...(multiRunner ? {
@@ -91,7 +93,7 @@ function makeFixture({
       return res;
     },
   };
-  let vm = {
+  let vm = vmPresent ? {
     id: '12345', name, status: vmStatus, creationTimestamp: entry.instanceCreationTimestamp,
     zone: 'https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a',
     labels: {purpose: 'github-runner'},
@@ -110,7 +112,7 @@ function makeFixture({
             {key: 'reservation-token', value: token},
           ],
     },
-  };
+  } : undefined;
   let runners = runnerPresent ? [{id: 9342, name: runnerName, busy, labels: labels.map(n => ({name: n}))}] : [];
   const calls = [];
   const compute = {
@@ -236,4 +238,14 @@ test('retireExpiredClaimed handles unminted expired claimed slots fail-closed', 
   assert.equal(fFinal.poolEntry(), undefined);
   assert.equal(JSON.parse(fFinal.jobDoc().cleanup).state, 'retired');
   assert.equal(JSON.parse(fFinal.jobDoc().cleanup).mode, 'expired_claimed');
+});
+
+test('retireExpiredClaimed retires state=unknown unminted expired slot with absent VM', async () => {
+  const f = makeFixture({omitMintOutcome: true, omitRunnerId: true, runnerPresent: false, entryState: 'unknown', vmPresent: false});
+  const res = await f.controller.retireExpiredClaimed(f.request);
+  assert.deepEqual(res, {status: 'retired', mode: 'expired_claimed'});
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.poolEntry(), undefined);
+  assert.equal(f.jobDoc().bootstrap, undefined);
+  assert.equal(JSON.parse(f.jobDoc().bootstrapHistory).length, 1);
 });

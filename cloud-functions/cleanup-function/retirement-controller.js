@@ -916,7 +916,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           (r.name.startsWith(entry.name + '-') && !allowedNames.has(r.name)));
       };
       const eligible = (e, j) => {
-        if (!e || !j || !['active', 'retiring'].includes(e.state) ||
+        if (!e || !j || !['active', 'retiring', 'unknown'].includes(e.state) ||
             e.bootstrap?.state !== 'claimed' ||
             e.runnerIdentity || e.actualJob || e.actualCompletion || e.associationConflict ||
             j.actualJob || j.actualCompletion || j.associationConflict) return null;
