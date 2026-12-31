@@ -865,7 +865,127 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return result('reconciliation_verification_failed');
     }
   }
-  return {retireAllocation, retireUnbootstrapped, inventory, requestDrain, prepareStop, reconcileOrphan,
+  // An unissued bootstrap claim whose mint succeeded (mintOutcome='observed')
+  // can strand a live VM forever if /bootstrap fails before marking state='issued'.
+  // Once expired (or demand-closed past releaseBeforeMs), confirm the exact runner
+  // is not busy, deregister it, delete the VM if it is the last slot, and archive.
+  async function retireExpiredClaimed(request) {
+    if (!requestShape(request) || typeof request.claimId !== 'string') return result('invalid_request');
+    if (approvedQuiescence !== true) return result('claimed_quiescence_unapproved');
+    try {
+      const now = clock();
+      if (!Number.isSafeInteger(now) || now < 0) return result('claimed_clock_invalid');
+      const eligible = (e, j) => {
+        if (!e || !j || !['active', 'retiring'].includes(e.state) ||
+            e.bootstrap?.state !== 'claimed' || e.bootstrap?.mintOutcome !== 'observed' ||
+            e.runnerIdentity || e.actualJob || e.actualCompletion || e.associationConflict ||
+            j.actualJob || j.actualCompletion || j.associationConflict) return null;
+        const receipt = knownReceipt({key: request.key, entry: e, job: j}, {allowClaimed: true});
+        if (!receipt || receipt.claimId !== request.claimId) return null;
+        const expired = Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs <= now;
+        const releaseElapsed = Number.isSafeInteger(e.bootstrap.releaseBeforeMs) && e.bootstrap.releaseBeforeMs <= now;
+        const demandClosed = e.demandDone === true || j.done === true || Boolean(j.executedBy);
+        if (!expired && !(demandClosed && releaseElapsed)) return null;
+        return {receipt, expired, demandClosed};
+      };
+      const state = await readState(request.key);
+      const entry = state.entry;
+      if (!same(entry, request)) return result('claimed_allocation_changed');
+      const first = eligible(entry, state.job);
+      if (!first) return result('claimed_slot_still_eligible');
+      const receipt = first.receipt;
+      const repo = repoTarget(state);
+      if (!repo) return result('repository_target_unknown');
+      const siblings = siblingSlots(state.entries, request.key, entry);
+      const sharedVmHasSiblings = siblings.length > 0;
+      const initial = await inspectVm(entry);
+      if (!initial.absent && !ownedVm(initial.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED'], repo))
+        return result('claimed_instance_mismatch');
+      const rows = await inventory(repo);
+      if (expectedRunnerConflict(rows, entry, receipt, state.entries, request.key))
+        return result('claimed_runner_ambiguous_or_busy');
+      const exact = rows.find(r => r.id === receipt.runnerId);
+      if (exact && !labelsMatch(exact, receipt)) return result('claimed_runner_labels_changed');
+      const fenced = await firestore.runTransaction(async tx => {
+        const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+        const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
+        if (!same(current, entry) || !eligible(current, currentJob)) return false;
+        if (current.state !== 'retiring') {
+          entries[request.key] = {...current, state: 'retiring'};
+          tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+        }
+        return true;
+      });
+      if (!fenced) return result('claimed_allocation_changed');
+      const deregistration = await runnerAdapter.deregisterOwnedRunner({
+        runnerId: receipt.runnerId, expectedName: receipt.runnerName, expectedLabels: receipt.labels,
+        ...(allowedRepositories ? repo : {})});
+      if (deregistration?.status !== 'absent') return result('claimed_runner_absence_unconfirmed');
+      const after = await inventory(repo);
+      if (registrationRemains(after, entry, {id: receipt.runnerId, name: receipt.runnerName}, state.entries, request.key))
+        return result('claimed_registration_remains');
+      const currentState = await readState(request.key);
+      if (!same(currentState.entry, entry) || !eligible(currentState.entry, currentState.job))
+        return result('claimed_allocation_changed');
+      const txHasSiblings = siblingSlots(currentState.entries, request.key, currentState.entry).length > 0;
+      if (sharedVmHasSiblings && !txHasSiblings) return result('claimed_allocation_changed');
+      if (!txHasSiblings && !initial.absent) {
+        const fresh = await inspectVm(entry);
+        if (!fresh.absent) {
+          if (!ownedVm(fresh.vm, entry, request.key, ['RUNNING', 'STOPPING', 'TERMINATED'], repo))
+            return result('claimed_instance_mismatch');
+          await compute.delete({project: projectId, zone: entry.zone, instance: entry.name});
+        }
+        if (!(await inspectVm(entry)).absent) return result('claimed_delete_in_progress');
+        if (registrationRemains(await inventory(repo), entry, {id: receipt.runnerId, name: receipt.runnerName}, currentState.entries, request.key))
+          return result('claimed_registration_remains');
+      }
+      return firestore.runTransaction(async tx => {
+        const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+        const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
+        const finalCheck = current?.state === 'retiring' ? eligible(current, currentJob) : null;
+        if (!same(current, entry) || !finalCheck) return result('claimed_allocation_changed');
+        const finalSiblings = siblingSlots(entries, request.key, current);
+        if (finalSiblings.length > 0 !== txHasSiblings) return result('claimed_allocation_changed');
+        const history = currentJob.bootstrapHistory ? JSON.parse(currentJob.bootstrapHistory) : [];
+        if (!Array.isArray(history) || history.length >= 100 || typeof currentJob.bootstrap !== 'string' || !currentJob.bootstrap)
+          return result('bootstrap_archive_unavailable');
+        history.push({instanceId: current.instanceId, instanceCreationTimestamp: current.instanceCreationTimestamp,
+          reservationToken: current.token, bootstrap: JSON.parse(currentJob.bootstrap), archivedAtMs: now});
+        const terminalJob = {...currentJob, bootstrapHistory: JSON.stringify(history)};
+        delete terminalJob.bootstrap;
+        terminalJob.cleanup = JSON.stringify({
+          state: txHasSiblings ? 'slot_retired' : 'retired',
+          mode: 'expired_claimed',
+          runnerAbsent: true,
+          instanceAbsent: !txHasSiblings || initial.absent,
+          ...(txHasSiblings ? {sharedVmRetained: true, slotIndex: current.slotIndex} : {}),
+          reason: finalCheck.demandClosed ? 'claimed_demand_done' : 'claimed_bootstrap_expired',
+          allocation: current,
+          retiredAtMs: now,
+        });
+        terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
+        if (txHasSiblings && Number.isSafeInteger(current.slotIndex)) {
+          for (const [sibKey, sibEntry] of finalSiblings) {
+            const consumed = new Set(Array.isArray(sibEntry.consumedSlotIndices) ? sibEntry.consumedSlotIndices : []);
+            if (Array.isArray(current.consumedSlotIndices)) {
+              for (const idx of current.consumedSlotIndices) consumed.add(idx);
+            }
+            consumed.add(current.slotIndex);
+            entries[sibKey] = {...sibEntry, consumedSlotIndices: [...consumed].sort((a, b) => a - b)};
+          }
+        }
+        delete entries[request.key];
+        tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+        tx.set(jobRef(request.key), terminalJob);
+        return txHasSiblings ? {status: 'slot_retired', mode: 'expired_claimed', sharedVmRetained: true} :
+          {status: 'retired', mode: 'expired_claimed'};
+      });
+    } catch (_) {
+      return result('claimed_verification_failed');
+    }
+  }
+  return {retireAllocation, retireUnbootstrapped, retireExpiredClaimed, inventory, requestDrain, prepareStop, reconcileOrphan,
     reconcileAbsentRunnerCompletion};
 }
 module.exports = {createRetirementController};
