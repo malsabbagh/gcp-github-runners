@@ -121,7 +121,7 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             if (initialRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
             if (initialRetirement.reason === 'missing_terminal_ownership_proof' &&
                 entry.bootstrap?.state === 'claimed' &&
-                entry.bootstrap?.mintOutcome === 'observed' &&
+                (entry.bootstrap?.mintOutcome === 'observed' || entry.bootstrap?.mintOutcome === undefined) &&
                 !entry.actualJob &&
                 typeof retirement.retireExpiredClaimed === 'function') {
               const expiredClaimed = await retirement.retireExpiredClaimed(request);

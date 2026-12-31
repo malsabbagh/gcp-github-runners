@@ -19,6 +19,8 @@ function makeFixture({
   includeActualJob = false,
   runnerPresent = true,
   vmStatus = 'RUNNING',
+  omitRunnerId = false,
+  omitMintOutcome = false,
 } = {}) {
   const ownerEvent = {repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '10', job_id: '20', run_attempt: '1'};
   const {key, name} = identity(ownerEvent);
@@ -27,8 +29,10 @@ function makeFixture({
   const labels = ['self-hosted', 'gcp-runner'];
   const runnerName = multiRunner ? `${name}-s4` : name;
   const bootstrap = {
-    version: 1, state: bootstrapState, claimId, runnerId: 9342, runnerName, runnerLabels: labels,
-    mintOutcome, releaseBeforeMs, expiresAtMs, claimedAtMs: 100000, providerExpiresAtMs: null,
+    version: 1, state: bootstrapState, claimId,
+    ...(omitRunnerId ? {} : {runnerId: 9342, runnerName, runnerLabels: labels}),
+    ...(omitMintOutcome ? {} : {mintOutcome}),
+    releaseBeforeMs, expiresAtMs, claimedAtMs: 100000, providerExpiresAtMs: null,
   };
   const entry = {
     name, token, zone: 'us-central1-a', project: 'example-project', instanceId: '12345',
@@ -190,4 +194,46 @@ test('scheduled-recovery retires final expired claimed slot and deletes idle VM'
   assert.equal(JSON.parse(f.jobDoc().cleanup).mode, 'expired_claimed');
   assert.equal(f.jobDoc().bootstrap, undefined);
   assert.equal(JSON.parse(f.jobDoc().bootstrapHistory).length, 1);
+});
+
+test('retireExpiredClaimed handles unminted expired claimed slots fail-closed', async () => {
+  // Unexpired unminted claim must stay preserved even when demandDone is true.
+  const fFresh = makeFixture({omitMintOutcome: true, omitRunnerId: true, runnerPresent: false, nowMs: 200000, expiresAtMs: 1000000});
+  assert.equal((await fFresh.controller.retireExpiredClaimed(fFresh.request)).reason, 'claimed_slot_still_eligible');
+
+  // Unexpected runnerId on unminted claim fails closed.
+  const fWithId = makeFixture({omitMintOutcome: true, omitRunnerId: false, runnerPresent: false});
+  assert.equal((await fWithId.controller.retireExpiredClaimed(fWithId.request)).reason, 'claimed_slot_still_eligible');
+
+  // Unknown matching runner in GitHub inventory fails closed.
+  const fUnexpected = makeFixture({omitMintOutcome: true, omitRunnerId: true, runnerPresent: true});
+  assert.equal((await fUnexpected.controller.retireExpiredClaimed(fUnexpected.request)).reason, 'claimed_runner_ambiguous_or_busy');
+  assert.deepEqual(fUnexpected.calls, []);
+
+  // Secondary unminted expired slot retires without calling runner.delete and preserves sibling VM.
+  const fSib = makeFixture({omitMintOutcome: true, omitRunnerId: true, runnerPresent: false, withSibling: true});
+  const resSib = await fSib.controller.retireExpiredClaimed(fSib.request);
+  assert.deepEqual(resSib, {status: 'slot_retired', mode: 'expired_claimed', sharedVmRetained: true});
+  assert.deepEqual(fSib.calls, []);
+  assert.equal(fSib.poolEntry(fSib.key), undefined);
+  assert.deepEqual(fSib.poolEntry(fSib.sibKey).consumedSlotIndices, [0, 1, 2, 3, 4, 5, 6, 7]);
+
+  // Final unminted expired slot retires via scheduled-recovery and deletes idle VM.
+  const fFinal = makeFixture({omitMintOutcome: true, omitRunnerId: true, runnerPresent: false, withSibling: false});
+  const authority = {expectedAudience: 'https://mgmt.invalid', adminSubject: 'admin', schedulerSubject: 'sched'};
+  const logs = [];
+  const recovery = {hydrateAllocation: async () => ({status: 'hydrated'}), recoverAbsentAllocation: async () => ({status: 'preserved'})};
+  const scheduler = createScheduledRecovery({
+    ...authority, firestore: fFinal.firestore, recovery, retirement: fFinal.controller, dispatcher: null,
+    enabled: true, batchSize: 10,
+    authenticateInvocation: async () => ({verified: true, audience: authority.expectedAudience, subject: authority.schedulerSubject, role: 'scheduler'}),
+    logger: e => logs.push(e),
+  });
+  const out = await scheduler.runScheduled({});
+  assert.deepEqual(out, {status: 'completed', processed: 1, failures: 0});
+  assert.ok(logs.some(e => e.outcome === 'expired_claimed_retired'));
+  assert.deepEqual(fFinal.calls, ['compute.delete']);
+  assert.equal(fFinal.poolEntry(), undefined);
+  assert.equal(JSON.parse(fFinal.jobDoc().cleanup).state, 'retired');
+  assert.equal(JSON.parse(fFinal.jobDoc().cleanup).mode, 'expired_claimed');
 });
