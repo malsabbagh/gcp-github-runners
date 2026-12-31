@@ -4,7 +4,7 @@
   "locks": [
     {
       "path": "package-lock.json",
-      "sha256": "ee8dec27c6580eafff17f20679065e9c86f2119ba9d826427f96c1df7346fefd",
+      "sha256": "fba2669470f6ceeaa329b8d43ddaad1373fab46b98cd410f8bb5d227e04c598a",
       "role": "maintainer-and-runtime",
       "directRuntimeDeclarations": [
         {
@@ -162,7 +162,7 @@
               "@tootallnate/once@2.0.1"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/cloudbuild@4.8.1",
               "google-gax@4.6.1",
               "retry-request@7.0.2",
@@ -195,7 +195,7 @@
               "body-parser@2.4.0"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/functions-framework@5.0.5",
               "body-parser@2.4.0"
             ]
@@ -233,7 +233,7 @@
               "fast-uri@3.1.9"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/functions-framework@5.0.5",
               "cloudevents@10.0.0",
               "ajv@8.20.0",
@@ -267,7 +267,7 @@
               "form-data@2.5.6"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/cloudbuild@4.8.1",
               "google-gax@4.6.1",
               "retry-request@7.0.2",
@@ -300,7 +300,7 @@
               "uuid@9.0.1"
             ],
             "workspace-compatibility": [
-              "cloud-functions/cleanup-function@0.1.0-rc.1",
+              "cloud-functions/cleanup-function@0.1.0-rc.2",
               "google-auth-library@9.15.1",
               "gaxios@6.7.1",
               "uuid@9.0.1"
@@ -331,7 +331,7 @@
               "uuid@9.0.1"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/cloudbuild@4.8.1",
               "google-gax@4.6.1",
               "uuid@9.0.1"
@@ -370,7 +370,7 @@
               "once@1.4.0"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/functions-framework@5.0.5",
               "express@5.2.1",
               "once@1.4.0"
@@ -431,7 +431,7 @@
               "uuid@9.0.1"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/cloudbuild@4.8.1",
               "google-gax@4.6.1",
               "retry-request@7.0.2",
@@ -464,7 +464,7 @@
               "uuid@8.3.2"
             ],
             "workspace-compatibility": [
-              "cloud-functions/webhook-handler@0.1.0-rc.1",
+              "cloud-functions/webhook-handler@0.1.0-rc.2",
               "@google-cloud/functions-framework@5.0.5",
               "cloudevents@10.0.0",
               "uuid@8.3.2"
@@ -484,7 +484,7 @@
     },
     {
       "path": "deployment/deployment-package-lock.json",
-      "sha256": "a6b3e644a50759b81065d25434acd7d51147785c2844095cc0aa749fbb618517",
+      "sha256": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169",
       "role": "standalone-production",
       "directRuntimeDeclarations": [
         {

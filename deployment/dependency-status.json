@@ -5,8 +5,8 @@
   "observedSourceCommit": "79e61e3875708b7b61145c2c520ba5f38cf914c0",
   "sourceInventory": "deployment/dependency-inventory.json",
   "lockSha256": {
-    "package-lock.json": "ee8dec27c6580eafff17f20679065e9c86f2119ba9d826427f96c1df7346fefd",
-    "deployment/deployment-package-lock.json": "a6b3e644a50759b81065d25434acd7d51147785c2844095cc0aa749fbb618517",
+    "package-lock.json": "fba2669470f6ceeaa329b8d43ddaad1373fab46b98cd410f8bb5d227e04c598a",
+    "deployment/deployment-package-lock.json": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169",
     "source-compatible/templates/package-lock.json": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
     "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3"
   },
@@ -461,6 +461,85 @@
               "GHSA-w5hq-g745-h8pq"
             ],
             "note": "Legacy source-compatible template locks are not deployed; root/standalone uuid@8.3.2 and 9.0.1 remain affected-versions-locked under #48."
+          }
+        },
+        "preservedHolds": [
+          "body_parser_boundary"
+        ],
+        "stateChangesPerformed": false
+      }
+    },
+    {
+      "versionAlignment": "0.1.0-rc.2",
+      "observedAt": "2026-12-30",
+      "scope": "Metadata-only version alignment to 0.1.0-rc.2 across package.json, workspace packages, deployment/deployment-package.json, package-lock.json, and deployment/deployment-package-lock.json for the experimental source-only prerelease (#56). Zero dependency versions or integrity hashes changed. Historical advisory/API observations retain their original dates; this record is not a new advisory clearance.",
+      "direct_dependencies_changed": false,
+      "lockSha256": {
+        "package-lock.json": "fba2669470f6ceeaa329b8d43ddaad1373fab46b98cd410f8bb5d227e04c598a",
+        "deployment/deployment-package-lock.json": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169",
+        "source-compatible/templates/package-lock.json": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
+        "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3"
+      },
+      "dependabotSnapshot": {
+        "observedAt": "2026-12-30",
+        "source": "Read-only GitHub Dependabot API snapshot (state=open)",
+        "openRecordCount": 8,
+        "criticalOrHighCount": 0,
+        "openByPackage": {
+          "minimatch": {
+            "count": 2,
+            "severity": "medium",
+            "scope": "development",
+            "manifests": [
+              "package-lock.json"
+            ],
+            "alerts": [
+              215,
+              216
+            ],
+            "ghsas": [
+              "GHSA-g3hv-75wg-m249",
+              "GHSA-c859-jr93-m5j4"
+            ],
+            "deployedInController": false
+          },
+          "uuid": {
+            "count": 3,
+            "severity": "medium",
+            "scope": "runtime",
+            "manifests": [
+              "package-lock.json",
+              "source-compatible/templates/package-lock.json",
+              "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json"
+            ],
+            "alerts": [
+              24,
+              94,
+              155
+            ],
+            "ghsas": [
+              "GHSA-w5hq-g745-h8pq"
+            ],
+            "note": "Legacy source-compatible template locks are not deployed; root/standalone uuid@8.3.2 and 9.0.1 remain affected-versions-locked under #48."
+          },
+          "@grpc/grpc-js": {
+            "count": 3,
+            "severity": "low",
+            "scope": "runtime",
+            "manifests": [
+              "package-lock.json",
+              "source-compatible/templates/package-lock.json",
+              "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json"
+            ],
+            "alerts": [
+              233,
+              234,
+              235
+            ],
+            "ghsas": [
+              "GHSA-f596-whhp-79r4"
+            ],
+            "note": "Low-severity transitive runtime alert. Legacy source-compatible locks (#234, #235) are scheduled for removal in v0.2.0; root/standalone occurrence (#233) remains tracked under #48."
           }
         },
         "preservedHolds": [
