@@ -2,7 +2,7 @@
 
 This packet prepares a bounded trusted-private, native Linux x64 runner trial. It records inputs, evidence, stop conditions and unresolved work; it does not perform a build, deployment, registration, job, cancellation or cleanup. Completing [issue #54](https://github.com/malsabbagh/gcp-github-runners/issues/54) does not complete #48 or #49, authorize #55, or establish production readiness.
 
-The checked-in [plan and worksheet](../deployment/qualification-plan.json) and [case inventory](../tests/qualification-cases.json) select the `v0.1.0-rc.1` experimental source-only prerelease candidate `2ced5a1d7435656ee238b0b078bf3448cff986d8`, tree `24326dbbc5d86b47151273f11e91f22386664e73`. All six source bindings were compared with the selected Git objects. This packet does not qualify the source or any live operation. The previous batchGet remedy snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4` and earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) remain historical, not proof for this candidate. Retain the existing local composite diagnostic (19 passes and three deliberately retained legacy GET failures); no real Firestore, image, VM or billing result is asserted.
+The checked-in [plan and worksheet](../deployment/qualification-plan.json) and [case inventory](../tests/qualification-cases.json) select the `v0.1.0-rc.2` experimental source-only prerelease candidate `98da2b30b11bd40048728b66776152422622699b`, tree `81e9fbcad1bec5b249e33f01505cea6ad98d48cb`. All six source bindings were compared with the selected Git objects. This packet does not qualify the source or any live operation. The previous batchGet remedy snapshot `c13f04ee22f41a613fd5136b685e997321cc00c4` and earlier [main CI 41378237185](https://github.com/malsabbagh/gcp-github-runners/actions/runs/41378237185) remain historical, not proof for this candidate. Retain the existing local composite diagnostic (19 passes and three deliberately retained legacy GET failures); no real Firestore, image, VM or billing result is asserted.
 
 ## Preparation and readiness reports
 
@@ -12,8 +12,8 @@ From the repository root, check structural preparation against the independently
 
 ```sh
 python3 -B tests/qualification/packet.py \
-  --source-commit 2ced5a1d7435656ee238b0b078bf3448cff986d8 \
-  --source-tree 24326dbbc5d86b47151273f11e91f22386664e73 \
+  --source-commit 98da2b30b11bd40048728b66776152422622699b \
+  --source-tree 81e9fbcad1bec5b249e33f01505cea6ad98d48cb \
   --mode preparation
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "webhook-handler",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "description": "Offline tests and compatibility wrapper for the root controller; not an independent deployment package",
   "private": true,
   "type": "commonjs",

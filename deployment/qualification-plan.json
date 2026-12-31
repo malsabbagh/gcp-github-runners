@@ -26,17 +26,17 @@
   },
   "schema_version": 2,
   "selected_source": {
-    "commit": "2ced5a1d7435656ee238b0b078bf3448cff986d8",
-    "tree": "24326dbbc5d86b47151273f11e91f22386664e73",
+    "commit": "98da2b30b11bd40048728b66776152422622699b",
+    "tree": "81e9fbcad1bec5b249e33f01505cea6ad98d48cb",
     "sha256": {
-      "deployment/archive-manifest.json": "825273c70e02c3cc1249e5b45c428acee383db558d1272f17fb53a52b5899c17",
+      "deployment/archive-manifest.json": "02f005d765ff2589388fdb5954216ffd0348ab4d5e6820da660194c725c28961",
       "deployment/archive-source-map.json": "fb43caf1f2b5eba694d0567723d9bbda402768f63ee1c8c35cc0075e893e0b71",
-      "deployment/dependency-inventory.json": "c5103df8a84e2f88429f0122a0844201382272aeb25c05ac9fd87994185cd1fb",
+      "deployment/dependency-inventory.json": "adcb122e95c73eeed69f4fd19e9ac818eca795ffa8e7acadd2c8757cca7147fe",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",
       "cloud-functions/webhook-handler/runtime/deployment-runtime.js": "310a89489a63c397738bdc789e34a0e514cea11c2ac66e76955a6fbe0b6494de"
     },
-    "selection_context": "v0.1.0-rc.1 experimental source-only prerelease candidate (metadata-only version alignment across root/workspace/standalone manifests and locks plus regenerated static inventories on top of PRs #88-#93). All eight readiness flags remain false and all live GCP prerequisites remain pending. Do not borrow live or prior-build evidence."
+    "selection_context": "v0.1.0-rc.2 experimental source-only prerelease candidate (metadata-only version alignment across root/workspace/standalone manifests and locks plus regenerated static inventories on top of PRs #95-#105, including ci-docker parity, multi-repo support, unbootstrapped VM retirement, strict per-repo/per-installation VM tenant isolation, and the v0.2.0 legacy deprecation roadmap). All eight readiness flags remain false and all live GCP prerequisites remain pending. Do not borrow live or prior-build evidence."
   },
   "flag_requirements": {
     "WEBHOOK_ENABLED": [
