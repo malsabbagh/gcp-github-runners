@@ -977,6 +977,115 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             self.assertEqual(captured[0]['CARGO_HOME'], str(slot_state / '.cargo'))
             self.assertEqual(captured[0]['RUSTUP_HOME'], str(slot_state / '.rustup'))
             self.assertTrue(captured[0]['PATH'].startswith(str(slot_state / '.cargo' / 'bin') + ':'))
+            self.assertEqual(captured[0]['TMPDIR'], str(slot_state / 'tmp'))
+            self.assertNotIn('RUNNER_TOOL_CACHE', captured[0])
+
+    def test_multi_runner_isolates_toolcache_and_tmpdir_per_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state = base / 'state'
+            state.mkdir(mode=0o700)
+            base_tc = base / 'toolcache'
+            py_bin = base_tc / 'Python' / '3.12.16' / 'x64' / 'bin' / 'python'
+            py_bin.parent.mkdir(parents=True, mode=0o755)
+            base_tc.chmod(0o755)
+            py_bin.write_text('python-bin')
+            (base_tc / 'Python' / '3.12.16' / 'x64.complete').write_text('')
+
+            slot0 = state / 'slots' / 'slot-0'
+            slot1 = state / 'slots' / 'slot-1'
+            slot0.mkdir(parents=True, mode=0o700)
+            slot1.mkdir(parents=True, mode=0o700)
+
+            tc0 = worker_module.prepare_slot_toolcache(slot0, base_tc)
+            tc1 = worker_module.prepare_slot_toolcache(slot1, base_tc)
+            self.assertEqual(tc0, slot0 / 'toolcache')
+            self.assertEqual(tc1, slot1 / 'toolcache')
+            self.assertEqual(
+                (tc0 / 'Python' / '3.12.16' / 'x64' / 'bin' / 'python').stat().st_ino,
+                py_bin.stat().st_ino,
+            )
+            # Independent per-slot tool installs (e.g. actions/setup-node) do not collide
+            node0 = tc0 / 'node' / '20.20.2' / 'x64' / 'bin' / 'node'
+            node0.parent.mkdir(parents=True, mode=0o755)
+            node0.write_text('slot0-node')
+            self.assertFalse((tc1 / 'node').exists())
+            self.assertFalse((base_tc / 'node').exists())
+
+            tmp0 = worker_module.prepare_slot_tmp_dir(slot0)
+            self.assertEqual(tmp0, slot0 / 'tmp')
+            self.assertEqual(tmp0.stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(RuntimeError):
+                worker_module.prepare_slot_tmp_dir(slot0)
+
+            slot2 = state / 'slots' / 'slot-2'
+            slot2.mkdir(parents=True, mode=0o700)
+            (slot2 / 'toolcache').symlink_to(base_tc)
+            with self.assertRaises(RuntimeError):
+                worker_module.prepare_slot_toolcache(slot2, base_tc)
+            (slot2 / 'tmp').symlink_to(base)
+            with self.assertRaises(RuntimeError):
+                worker_module.prepare_slot_tmp_dir(slot2)
+
+    def test_multi_runner_run_slot_exports_isolated_toolcache_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state = base / 'state'
+            runner = state / 'runner' / 'run.sh'
+            runner.parent.mkdir(parents=True, mode=0o700)
+            state.chmod(0o700)
+            runner.write_text('#!/bin/sh\n')
+            base_tc = base / 'toolcache'
+            (base_tc / 'Python' / '3.12.16' / 'x64').mkdir(parents=True, mode=0o755)
+            base_tc.chmod(0o755)
+
+            captured = []
+            class Done(Exception):
+                pass
+            def metadata(path):
+                return {
+                    'instance/name': 'vm-multi',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://example.invalid/bootstrap',
+                    'instance/attributes/allocation-key': 'a' * 64,
+                    'instance/attributes/reservation-token': 't' * 24,
+                    'instance/attributes/repo-owner': 'owner',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/run-id': '10',
+                    'instance/attributes/job-id': '20',
+                    'instance/attributes/run-attempt': '1',
+                    'instance/attributes/bootstrap-expires-at-ms': '900000',
+                }.get(path, 'assertion')
+            result = {
+                'ok': True, 'allocationKey': 'a' * 64, 'instanceId': '12345',
+                'encodedJitConfig': 'ZmFrZQ==', 'runnerId': 9, 'runnerName': 'vm-multi-s0',
+                'incarnation': 'inc-1', 'releaseBeforeMs': 800000,
+            }
+            def bounded(opener, request, limit=worker_module.MAX_RESPONSE):
+                op = request.get_header('X-bootstrap-operation')
+                return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+            child = types.SimpleNamespace(wait=lambda: 0, poll=lambda: 0, pid=999999)
+            def popen(argv, **kwargs):
+                captured.append(kwargs['env'])
+                return child
+            def supervise(*args, **kwargs):
+                raise Done()
+            control_module = types.SimpleNamespace(supervise=supervise)
+            spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'TOOL_CACHE', base_tc), \
+                    patch.object(worker_module, 'CARGO_HOME', base / 'no-cargo'), \
+                    patch.object(worker_module, 'RUSTUP_HOME', base / 'no-rustup'), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), \
+                    patch.object(worker_module.subprocess, 'Popen', popen), \
+                    patch.object(worker_module.importlib.util, 'spec_from_file_location', lambda *args: spec), \
+                    patch.object(worker_module.importlib.util, 'module_from_spec', lambda *args: control_module):
+                with self.assertRaises(Done):
+                    worker_module.run_slot(0, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+            slot_state = state / 'slots' / 'slot-0'
+            self.assertEqual(captured[0]['RUNNER_TOOL_CACHE'], str(slot_state / 'toolcache'))
+            self.assertEqual(captured[0]['TMPDIR'], str(slot_state / 'tmp'))
 
 
 if __name__ == '__main__':
