@@ -214,6 +214,22 @@ test('scheduler invokes retireUnbootstrapped when ownershipRequest is null and l
   assert.deepEqual(f.calls,[['hydrate',f.keys[0]],['unbootstrapped',{key:f.keys[0],token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project}]]);
   assert.deepEqual(logs,[{event:'stuck_allocation_recovery',allocationId:f.keys[0],outcome:'unbootstrapped_retired'}]);
 });
+test('scheduler invokes retireUnbootstrapped for slot_retired multi-runner slot and logs outcome',async()=>{
+  const logs=[];
+  const f=fixture();
+  const unbootstrapped={state:'active',token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project,reusedVm:true,runnersPerVm:8,slotIndex:7};
+  const scheduler=createScheduledRecovery({...authority,firestore:{collection:name=>({doc:id=>({key:name+'/'+id})}),
+    runTransaction:async body=>{
+      const writes=[];
+      const result=await body({get:async ref=>{const data=f.docs.get(ref.key);return{exists:data!==undefined,data:()=>structuredClone(data)};},
+        set:(ref,data)=>{writes.push([ref.key,structuredClone(data)]);}});
+      for(const [k,d] of writes)f.docs.set(k,d);return result;
+    }},recovery:f.recovery,retirement:{...f.retirement,retireUnbootstrapped:async req=>{f.calls.push(['unbootstrapped',req]);return{status:'slot_retired',mode:'unbootstrapped',sharedVmRetained:true};}},
+    dispatcher:f.dispatcher,enabled:true,batchSize:2,authenticateInvocation:async()=>principal,logger:entry=>logs.push(entry)});
+  f.setEntries({[f.keys[0]]:unbootstrapped});
+  assert.deepEqual(await scheduler.runScheduled({}),{status:'completed',processed:1,failures:0});
+  assert.deepEqual(logs,[{event:'stuck_allocation_recovery',allocationId:f.keys[0],outcome:'unbootstrapped_slot_retired'}]);
+});
 test('scheduler increments failures when retireUnbootstrapped returns unexpected status',async()=>{
   const f=fixture();
   f.setEntries({[f.keys[0]]:{state:'pending',token:f.entry.token,name:f.entry.name,zone:f.entry.zone,project:f.entry.project}});

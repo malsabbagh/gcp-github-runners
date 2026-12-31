@@ -870,6 +870,114 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
         with patch.object(shutdown.urllib.request, 'build_opener', return_value=FakeOpener(exc=OSError('down'))):
             self.assertFalse(shutdown.is_preempted())
 
+    def test_multi_runner_isolates_cargo_and_rustup_per_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state = base / 'state'
+            state.mkdir(mode=0o700)
+            base_cargo = base / '.cargo'
+            (base_cargo / 'bin').mkdir(parents=True, mode=0o755)
+            base_cargo.chmod(0o755)
+            (base_cargo / 'bin' / 'cargo').write_text('#!/bin/sh\n')
+            base_rustup = base / '.rustup'
+            tc_file = base_rustup / 'toolchains' / 'stable' / 'bin' / 'rustc'
+            tc_file.parent.mkdir(parents=True, mode=0o755)
+            base_rustup.chmod(0o755)
+            tc_file.write_text('binary')
+            settings = base_rustup / 'settings.toml'
+            settings.write_text('default_toolchain = "stable"\n')
+
+            slot0 = state / 'slots' / 'slot-0'
+            slot1 = state / 'slots' / 'slot-1'
+            slot0.mkdir(parents=True, mode=0o700)
+            slot1.mkdir(parents=True, mode=0o700)
+
+            c0, r0 = worker_module.prepare_slot_rust_dirs(slot0, base_cargo, base_rustup)
+            c1, r1 = worker_module.prepare_slot_rust_dirs(slot1, base_cargo, base_rustup)
+            self.assertEqual(c0, slot0 / '.cargo')
+            self.assertEqual(r0, slot0 / '.rustup')
+            self.assertNotEqual(r0, r1)
+            # Mutable settings.toml must be distinct inodes (copied, not hardlinked)
+            self.assertNotEqual((r0 / 'settings.toml').stat().st_ino, settings.stat().st_ino)
+            self.assertNotEqual((r0 / 'settings.toml').stat().st_ino, (r1 / 'settings.toml').stat().st_ino)
+            (r0 / 'settings.toml').write_text('default_toolchain = "1.88.0"\n')
+            self.assertEqual((r1 / 'settings.toml').read_text(), 'default_toolchain = "stable"\n')
+            # Immutable toolchain binary is hardlinked to avoid 8x disk duplication
+            self.assertEqual(
+                (r0 / 'toolchains' / 'stable' / 'bin' / 'rustc').stat().st_ino,
+                tc_file.stat().st_ino,
+            )
+            # Symlink or pre-existing dir in slot_state fails closed
+            slot2 = state / 'slots' / 'slot-2'
+            slot2.mkdir(parents=True, mode=0o700)
+            (slot2 / '.rustup').symlink_to(base_rustup)
+            with self.assertRaises(RuntimeError):
+                worker_module.prepare_slot_rust_dirs(slot2, base_cargo, base_rustup)
+
+    def test_multi_runner_run_slot_exports_isolated_cargo_and_rustup_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state = base / 'state'
+            runner = state / 'runner' / 'run.sh'
+            runner.parent.mkdir(parents=True, mode=0o700)
+            state.chmod(0o700)
+            runner.write_text('#!/bin/sh\n')
+            cargo_home = base / '.cargo'
+            (cargo_home / 'bin').mkdir(parents=True, mode=0o755)
+            cargo_home.chmod(0o755)
+            rustup_home = base / '.rustup'
+            rustup_home.mkdir(mode=0o755)
+            (rustup_home / 'settings.toml').write_text('default_toolchain = "stable"\n')
+
+            captured = []
+            class Done(Exception):
+                pass
+            def metadata(path):
+                return {
+                    'instance/name': 'vm-multi',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://example.invalid/bootstrap',
+                    'instance/attributes/allocation-key': 'a' * 64,
+                    'instance/attributes/reservation-token': 't' * 24,
+                    'instance/attributes/repo-owner': 'owner',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/run-id': '10',
+                    'instance/attributes/job-id': '20',
+                    'instance/attributes/run-attempt': '1',
+                    'instance/attributes/bootstrap-expires-at-ms': '900000',
+                }.get(path, 'assertion')
+            result = {
+                'ok': True, 'allocationKey': 'a' * 64, 'instanceId': '12345',
+                'encodedJitConfig': 'ZmFrZQ==', 'runnerId': 9, 'runnerName': 'vm-multi-s0',
+                'incarnation': 'inc-1', 'releaseBeforeMs': 800000,
+            }
+            def bounded(opener, request, limit=worker_module.MAX_RESPONSE):
+                op = request.get_header('X-bootstrap-operation')
+                return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+            child = types.SimpleNamespace(wait=lambda: 0, poll=lambda: 0, pid=999999)
+            def popen(argv, **kwargs):
+                captured.append(kwargs['env'])
+                return child
+            def supervise(*args, **kwargs):
+                raise Done()
+            control_module = types.SimpleNamespace(supervise=supervise)
+            spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'TOOL_CACHE', base / 'no-toolcache'), \
+                    patch.object(worker_module, 'CARGO_HOME', cargo_home), \
+                    patch.object(worker_module, 'RUSTUP_HOME', rustup_home), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), \
+                    patch.object(worker_module.subprocess, 'Popen', popen), \
+                    patch.object(worker_module.importlib.util, 'spec_from_file_location', lambda *args: spec), \
+                    patch.object(worker_module.importlib.util, 'module_from_spec', lambda *args: control_module):
+                with self.assertRaises(Done):
+                    worker_module.run_slot(0, 2, None, [], worker_module.threading.Lock(), register_signals=False)
+            slot_state = state / 'slots' / 'slot-0'
+            self.assertEqual(captured[0]['CARGO_HOME'], str(slot_state / '.cargo'))
+            self.assertEqual(captured[0]['RUSTUP_HOME'], str(slot_state / '.rustup'))
+            self.assertTrue(captured[0]['PATH'].startswith(str(slot_state / '.cargo' / 'bin') + ':'))
+
 
 if __name__ == '__main__':
     unittest.main()

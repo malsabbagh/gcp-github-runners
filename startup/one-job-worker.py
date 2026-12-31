@@ -140,6 +140,31 @@ def prepare_slot_dirs(base_state, base_runner, slot_index):
     return slot_state, slot_runner
 
 
+def _copy_rustup_file(src, dst):
+    # Hardlink immutable toolchain binaries/libs to avoid duplicating disk usage across
+    # slots while copying mutable metadata (settings.toml, update-hashes, tmp) per slot.
+    parts = Path(src).parts
+    if 'toolchains' in parts:
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
+def prepare_slot_rust_dirs(slot_state, base_cargo, base_rustup):
+    slot_cargo = slot_state / '.cargo'
+    slot_rustup = slot_state / '.rustup'
+    if slot_cargo.is_symlink() or slot_cargo.exists() or slot_rustup.is_symlink() or slot_rustup.exists():
+        fail()
+    shutil.copytree(base_cargo, slot_cargo, symlinks=False)
+    shutil.copytree(base_rustup, slot_rustup, symlinks=False, copy_function=_copy_rustup_file)
+    if not (_safe_owned_dir(slot_cargo) and _safe_owned_dir(slot_rustup) and _safe_owned_dir(slot_cargo / 'bin')):
+        fail()
+    return slot_cargo, slot_rustup
+
+
 def validate_base_dirs():
     if os.geteuid() == 0 or len(sys.argv) != 1 or STATE.is_symlink() or RUNNER.is_symlink():
         fail()
@@ -307,9 +332,13 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     path_entries = ['/usr/local/bin', '/usr/bin', '/bin']
     child_env = {'HOME': str(slot_state), 'LANG': 'C.UTF-8'}
     if _safe_owned_dir(CARGO_HOME) and _safe_owned_dir(RUSTUP_HOME) and _safe_owned_dir(CARGO_HOME / 'bin'):
-        path_entries.insert(0, str(CARGO_HOME / 'bin'))
-        child_env['CARGO_HOME'] = str(CARGO_HOME)
-        child_env['RUSTUP_HOME'] = str(RUSTUP_HOME)
+        if is_multi:
+            slot_cargo, slot_rustup = prepare_slot_rust_dirs(slot_state, CARGO_HOME, RUSTUP_HOME)
+        else:
+            slot_cargo, slot_rustup = CARGO_HOME, RUSTUP_HOME
+        path_entries.insert(0, str(slot_cargo / 'bin'))
+        child_env['CARGO_HOME'] = str(slot_cargo)
+        child_env['RUSTUP_HOME'] = str(slot_rustup)
     child_env['PATH'] = ':'.join(path_entries)
     if _safe_owned_dir(TOOL_CACHE):
         child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)

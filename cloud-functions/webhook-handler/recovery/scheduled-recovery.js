@@ -96,10 +96,11 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
               if (retirement && typeof retirement.retireUnbootstrapped === 'function') {
                 const unbootstrapped = await retirement.retireUnbootstrapped({
                   key, token: entry.token, name: entry.name, zone: entry.zone, project: entry.project});
-                if (!object(unbootstrapped) || !['retired', 'preserved'].includes(unbootstrapped.status))
+                if (!object(unbootstrapped) || !['retired', 'slot_retired', 'preserved'].includes(unbootstrapped.status))
                   throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
-                if (unbootstrapped.status === 'retired' && typeof logger === 'function') {
-                  logger({event: 'stuck_allocation_recovery', allocationId: key, outcome: 'unbootstrapped_retired'});
+                if ((unbootstrapped.status === 'retired' || unbootstrapped.status === 'slot_retired') && typeof logger === 'function') {
+                  logger({event: 'stuck_allocation_recovery', allocationId: key,
+                    outcome: unbootstrapped.status === 'slot_retired' ? 'unbootstrapped_slot_retired' : 'unbootstrapped_retired'});
                 }
               }
               continue;

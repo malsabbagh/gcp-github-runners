@@ -100,12 +100,42 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     }
     return true;
   }
-  function ownedUnbootstrappedVm(vm, entry, key) {
+  function validMultiRunnerSlot(e) {
+    if (!isMultiRunner(e) || !Number.isSafeInteger(e.slotIndex) ||
+        e.slotIndex < 0 || e.slotIndex >= e.runnersPerVm) return false;
+    if (e.reusedVm === true) {
+      return typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
+        typeof e.instanceId === 'string' && e.instanceId.length > 0 &&
+        typeof e.instanceCreationTimestamp === 'string' && e.instanceCreationTimestamp.length > 0;
+    }
+    return true;
+  }
+  function ownedUnbootstrappedVm(vm, entry, key, repo = null) {
     if (!vm || typeof vm !== 'object' || Array.isArray(vm)) return false;
     const rows = vm.metadata?.items;
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row.key !== 'string' || typeof row.value !== 'string') ||
         new Set(rows.map(row => row.key)).size !== rows.length) return false;
     const metadata = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    if (entry.reusedVm === true) {
+      if (!validMultiRunnerSlot(entry)) return false;
+      if (String(vm.id) !== entry.instanceId || vm.creationTimestamp !== entry.instanceCreationTimestamp) return false;
+      const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
+        ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}
+        : null);
+      const repoMatch = !effectiveRepo ||
+        (typeof metadata['repo-owner'] === 'string' && typeof metadata['repo-name'] === 'string' &&
+         metadata['repo-owner'].toLowerCase() === effectiveRepo.repositoryOwner.toLowerCase() &&
+         metadata['repo-name'].toLowerCase() === effectiveRepo.repositoryName.toLowerCase());
+      return vm.name === entry.name &&
+        ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'TERMINATED'].includes(vm.status) &&
+        vm.zone?.split('/').pop() === entry.zone &&
+        vm.labels?.purpose === 'github-runner' &&
+        metadata['allocation-key'] === entry.hostAllocationKey &&
+        metadata['vm-id'] === entry.name &&
+        metadata['worker-profile'] === 'trusted-private-multi-runner' &&
+        metadata['runner-count'] === String(entry.runnersPerVm) &&
+        repoMatch;
+    }
     if (entry.instanceId !== undefined &&
         (String(vm.id) !== entry.instanceId || vm.creationTimestamp !== entry.instanceCreationTimestamp)) return false;
     return vm.name === entry.name &&
@@ -620,7 +650,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         if (!e || !j || e.token !== request.token || e.name !== request.name ||
             e.zone !== request.zone || e.project !== projectId ||
             !['submitting', 'pending', 'active', 'unknown', 'retiring'].includes(e.state) ||
-            e.reusedVm === true || !unbootstrappedPriorArchiveSafe(e, j)) return null;
+            (e.reusedVm === true && !validMultiRunnerSlot(e)) || !unbootstrappedPriorArchiveSafe(e, j)) return null;
         const expired = Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs <= now;
         const demandClosed = e.demandDone === true || j.done === true || Boolean(j.executedBy);
         if (!expired && !(demandClosed && e.state !== 'submitting')) return null;
@@ -632,13 +662,81 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           entry.zone !== request.zone || entry.project !== projectId ||
           !['submitting', 'pending', 'active', 'unknown', 'retiring'].includes(entry.state))
         return result('unbootstrapped_allocation_changed');
-      if (entry.reusedVm === true || siblingSlotsByName(state.entries, request.key, entry).length > 0)
+      if (entry.reusedVm === true && !validMultiRunnerSlot(entry))
         return result('unbootstrapped_shared_vm_preserved');
+      const siblings = siblingSlotsByName(state.entries, request.key, entry);
+      if (siblings.length > 0 && (!validMultiRunnerSlot(entry) ||
+          siblings.some(([, other]) => other.runnersPerVm !== entry.runnersPerVm)))
+        return result('unbootstrapped_shared_vm_preserved');
+      const sharedVmHasSiblings = siblings.length > 0;
       if (!unbootstrappedPriorArchiveSafe(entry, job)) return result('unbootstrapped_proof_present');
       const eligibility = eligible(entry, job);
       if (!eligibility) return result('unbootstrapped_still_eligible');
       const repo = repoTarget(state);
       if (!repo) return result('repository_target_unknown');
+      const expectedName = typeof entry.runnerName === 'string' && entry.runnerName ? entry.runnerName : entry.name;
+      const allowedSiblingNames = sharedVmHasSiblings
+        ? new Set(siblings.map(([, other]) => other.runnerName || other.name).filter(n => typeof n === 'string' && n))
+        : new Set();
+      const hasMatchingRunner = rows => rows.some(r =>
+        r.name === expectedName || r.name === entry.name ||
+        (r.name.startsWith(entry.name + '-') && !(sharedVmHasSiblings && allowedSiblingNames.has(r.name))));
+      if (sharedVmHasSiblings) {
+        const fenced = await firestore.runTransaction(async tx => {
+          const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+          const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
+          const txSiblings = current ? siblingSlotsByName(entries, request.key, current) : [];
+          if (!eligible(current, currentJob) || !validMultiRunnerSlot(current) || !txSiblings.length ||
+              txSiblings.some(([, other]) => other.runnersPerVm !== current.runnersPerVm)) return false;
+          if (current.state !== 'retiring') {
+            entries[request.key] = {...current, state: 'retiring'};
+            tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+          }
+          return true;
+        });
+        if (!fenced) return result('unbootstrapped_allocation_changed');
+        if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
+        const inspection = await inspectVm(entry);
+        if (!inspection.absent && !ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo))
+          return result('unbootstrapped_instance_mismatch');
+        if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
+        return firestore.runTransaction(async tx => {
+          const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
+          const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
+          const finalEligibility = current?.state === 'retiring' ? eligible(current, currentJob) : null;
+          const txSiblings = current ? siblingSlotsByName(entries, request.key, current) : [];
+          if (!finalEligibility || !validMultiRunnerSlot(current) || !txSiblings.length ||
+              txSiblings.some(([, other]) => other.runnersPerVm !== current.runnersPerVm))
+            return result('unbootstrapped_allocation_changed');
+          const terminalJob = {...currentJob};
+          terminalJob.cleanup = JSON.stringify({
+            state: 'slot_retired',
+            mode: 'unbootstrapped',
+            runnerAbsent: true,
+            instanceAbsent: inspection.absent,
+            sharedVmRetained: true,
+            slotIndex: current.slotIndex,
+            reason: finalEligibility.demandClosed ? 'unbootstrapped_demand_done' : 'unbootstrapped_bootstrap_expired',
+            allocation: current,
+            retiredAtMs: now,
+          });
+          terminalJob.state = terminalJob.done ? 'completed' : terminalJob.executedBy ? 'associated' : 'waiting';
+          if (Number.isSafeInteger(current.slotIndex)) {
+            for (const [sibKey, sibEntry] of txSiblings) {
+              const consumed = new Set(Array.isArray(sibEntry.consumedSlotIndices) ? sibEntry.consumedSlotIndices : []);
+              if (Array.isArray(current.consumedSlotIndices)) {
+                for (const idx of current.consumedSlotIndices) consumed.add(idx);
+              }
+              consumed.add(current.slotIndex);
+              entries[sibKey] = {...sibEntry, consumedSlotIndices: [...consumed].sort((a, b) => a - b)};
+            }
+          }
+          delete entries[request.key];
+          tx.set(poolRef, {...data, entries: JSON.stringify(entries)});
+          tx.set(jobRef(request.key), terminalJob);
+          return {status: 'slot_retired', mode: 'unbootstrapped', sharedVmRetained: true};
+        });
+      }
       const fenced = await firestore.runTransaction(async tx => {
         const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
         const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
@@ -650,13 +748,10 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         return true;
       });
       if (!fenced) return result('unbootstrapped_allocation_changed');
-      const expectedName = typeof entry.runnerName === 'string' && entry.runnerName ? entry.runnerName : entry.name;
-      const hasMatchingRunner = rows => rows.some(r =>
-        r.name === expectedName || r.name === entry.name || r.name.startsWith(entry.name + '-'));
       if (hasMatchingRunner(await inventory(repo))) return result('unbootstrapped_runner_unexpectedly_present');
       const inspection = await inspectVm(entry);
       if (!inspection.absent) {
-        if (!ownedUnbootstrappedVm(inspection.vm, entry, request.key)) return result('unbootstrapped_instance_mismatch');
+        if (!ownedUnbootstrappedVm(inspection.vm, entry, request.key, repo)) return result('unbootstrapped_instance_mismatch');
         const deleteMarked = await firestore.runTransaction(async tx => {
           const [pool, jobSnap] = await Promise.all([tx.get(poolRef), tx.get(jobRef(request.key))]);
           const data = pool.data(), entries = entriesFrom(data), current = entries[request.key], currentJob = jobSnap.data();
@@ -673,7 +768,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         const afterDelete = await inspectVm(entry);
         if (!afterDelete.absent) return result('unbootstrapped_delete_in_progress');
       } else {
-        if (!Number.isSafeInteger(entry.unbootstrappedDeleteRequestedAtMs) && !eligibility.expired)
+        if (!Number.isSafeInteger(entry.unbootstrappedDeleteRequestedAtMs) && !eligibility.expired && entry.reusedVm !== true)
           return result('unbootstrapped_creation_in_flight');
         if (!(await inspectVm(entry)).absent) return result('unbootstrapped_absence_unconfirmed');
       }
