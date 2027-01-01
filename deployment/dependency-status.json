@@ -5,7 +5,7 @@
   "observedSourceCommit": "79e61e3875708b7b61145c2c520ba5f38cf914c0",
   "sourceInventory": "deployment/dependency-inventory.json",
   "lockSha256": {
-    "package-lock.json": "49c94320abc11ca8bbbd63506c12479c264a0d801dea1a94bc1120d7e75bde4d",
+    "package-lock.json": "3d78d6fba3c9243f4b56c97ba6b0bb3b5dd26626a4a4cb508c24bfbdd19bad61",
     "deployment/deployment-package-lock.json": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
   },
   "ownership": {
@@ -562,6 +562,46 @@
         "package-lock.json": "49c94320abc11ca8bbbd63506c12479c264a0d801dea1a94bc1120d7e75bde4d",
         "deployment/deployment-package-lock.json": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
       }
+    },
+    {
+      "pullRequest": 108,
+      "head": "670d0b0f2297f791161f4c95f2b64a6640b326cd",
+      "scope": "Dependabot npm_and_yarn group update across root, source-compatible/templates, and source-compatible/templates/cloud-functions/hybrid-cleanup-handler (@grpc/grpc-js 1.14.5 -> 1.14.7, js-yaml 3.15.2 -> 3.15.3). deployment/deployment-package-lock.json is unchanged. Historical advisory/API observations retain their original date; this maintenance record is not a new advisory clearance.",
+      "lockSha256": {
+        "package-lock.json": "7d21f134e6535a86bc0f7bcd4e3722c866f3d79fefa1ec4d51786e29f3298a7b",
+        "deployment/deployment-package-lock.json": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169",
+        "source-compatible/templates/package-lock.json": "a5c38a95108fac2955d24807d80de6fe314bd8f7fb84f69c15eaeb36daee91e9",
+        "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json": "8cd5bbae549c9a4062039df09b545aa797c99d3924420cdc3688080965437523"
+      },
+      "changedPackages": {
+        "package-lock.json": {
+          "node_modules/@grpc/grpc-js": {
+            "from": "1.14.5",
+            "to": "1.14.7"
+          },
+          "node_modules/js-yaml": {
+            "from": "3.15.2",
+            "to": "3.15.3"
+          }
+        },
+        "source-compatible/templates/package-lock.json": {
+          "node_modules/@grpc/grpc-js": {
+            "from": "1.14.5",
+            "to": "1.14.7"
+          },
+          "node_modules/js-yaml": {
+            "from": "3.15.2",
+            "to": "3.15.3"
+          }
+        },
+        "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json": {
+          "node_modules/@grpc/grpc-js": {
+            "from": "1.14.5",
+            "to": "1.14.7"
+          }
+        }
+      },
+      "direct_dependencies_changed": false
     }
   ]
 }

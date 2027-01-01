@@ -4,7 +4,7 @@
   "locks": [
     {
       "path": "package-lock.json",
-      "sha256": "49c94320abc11ca8bbbd63506c12479c264a0d801dea1a94bc1120d7e75bde4d",
+      "sha256": "3d78d6fba3c9243f4b56c97ba6b0bb3b5dd26626a4a4cb508c24bfbdd19bad61",
       "role": "maintainer-and-runtime",
       "directRuntimeDeclarations": [
         {
