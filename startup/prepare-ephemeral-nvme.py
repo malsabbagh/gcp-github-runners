@@ -97,6 +97,20 @@ def _ensure_safe_dir(path, mode, owner_ids=None, chown_fn=os.chown, chmod_fn=os.
     chmod_fn(path, mode)
 
 
+def _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn):
+    for slot_index in range(MAX_DOCKER_SLOTS):
+        slot_ids = docker_slot_id_lookup_fn(slot_index)
+        if slot_ids is None:
+            continue
+        _ensure_safe_dir(
+            docker_state / f'slot-{slot_index}',
+            0o700,
+            owner_ids=slot_ids,
+            chown_fn=chown_fn,
+            chmod_fn=chmod_fn,
+        )
+
+
 def prepare_ephemeral_nvme(
     *,
     by_id_dir=NVME_BY_ID_DIR,
@@ -143,6 +157,10 @@ def prepare_ephemeral_nvme(
     nvme_mounted = is_mounted(nvme_mount, proc_mounts=proc_mounts)
     mounted_map = {target: is_mounted(target, proc_mounts=proc_mounts) for target in active_targets}
     if nvme_mounted and all(mounted_map.values()):
+        if include_docker:
+            if euid_fn() != 0:
+                raise RuntimeError('NVME_PREP_REQUIRES_ROOT')
+            _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn)
         return 0
 
     if euid_fn() != 0:
@@ -295,18 +313,8 @@ def prepare_ephemeral_nvme(
         chown_fn(target, owner_ids[0], owner_ids[1])
         chmod_fn(target, mode)
 
-    if include_docker and not mounted_map.get(docker_state):
-        for slot_index in range(MAX_DOCKER_SLOTS):
-            slot_ids = docker_slot_id_lookup_fn(slot_index)
-            if slot_ids is None:
-                continue
-            _ensure_safe_dir(
-                docker_state / f'slot-{slot_index}',
-                0o700,
-                owner_ids=slot_ids,
-                chown_fn=chown_fn,
-                chmod_fn=chmod_fn,
-            )
+    if include_docker:
+        _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn)
     return 0
 
 

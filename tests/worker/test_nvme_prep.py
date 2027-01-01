@@ -226,9 +226,18 @@ class EphemeralNvmePrepTests(unittest.TestCase):
             f'/dev/mapper/ephemeral-runner-nvme {self.base_state / "tmp"} ext4 rw,noatime 0 0\n'
             f'/dev/mapper/ephemeral-runner-nvme {self.docker_state} ext4 rw,noatime 0 0\n'
         )
-        rc, calls, _, _, _ = self._run_prep(['google-local-nvme-ssd-0'], mounts_text=mounts)
+        rc, calls, chowns, chmods, _ = self._run_prep(['google-local-nvme-ssd-0'], mounts_text=mounts)
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [])
+        # RS-C33A36 / RS-120438: per-slot Docker dir invariants are enforced even on idempotent re-run.
+        for i in (0, 1):
+            slot_dir = self.docker_state / f'slot-{i}'
+            self.assertTrue(slot_dir.is_dir())
+            self.assertIn((slot_dir, 2000 + i, 2000 + i), chowns)
+            self.assertIn((slot_dir, 0o700), chmods)
+        # Non-root fails closed when docker_state is included on an already-mounted re-run.
+        with self.assertRaisesRegex(RuntimeError, 'NVME_PREP_REQUIRES_ROOT'):
+            self._run_prep(['google-local-nvme-ssd-0'], mounts_text=mounts, euid=1000)
 
     def test_recovers_stale_mapper_and_partial_nvme_mount(self):
         # Unmounted stale mapper is closed before formatting instead of failing permanently.
