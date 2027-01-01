@@ -145,6 +145,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
   const retirement = createRetirementController({ firestore, compute, runnerAdapter,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries,
+    brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
     approvedQuiescence,workerStopQualified });
   const association = createActualJobAssociation({ firestore, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries });

@@ -9,6 +9,7 @@ const { BuildNotSubmitted } = require('../provisioning/provisioning-state');
 
 const WEEKDAY_MAP = Object.freeze({ Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 });
 const DEFINITIVE_REJECTION_CODES = new Set([3, 7, 8, 9, 16]);
+const GCE_NAME_RE = /^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const MAX_POOL_BYTES = 1048576;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positiveInt = value => {
@@ -141,7 +142,15 @@ function buildWarmAnchorId({ repositoryId, installationId, profileName, instance
 }
 
 function buildWarmVmName(profileName, warmAnchorId) {
-  return `warm-${profileName}-${warmAnchorId.slice(0, 16)}`;
+  if (typeof profileName !== 'string' || !/^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])?$/.test(profileName) ||
+      typeof warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(warmAnchorId)) {
+    throw new Error('WARM_VM_NAME_INVALID');
+  }
+  const name = `warm-${profileName}-${warmAnchorId.slice(0, 16)}`;
+  if (name.length > 63 || !GCE_NAME_RE.test(name)) {
+    throw new Error('WARM_VM_NAME_INVALID');
+  }
+  return name;
 }
 
 function readPool(doc) {
@@ -212,6 +221,9 @@ function countProfileChargedVms(entries, liveKeysByProfile, profileName) {
   for (const entry of Object.values(entries)) {
     if (!object(entry)) continue;
     const p = normalizeProfileName(entry.profileName);
+    // Count invalid/undetermined profile identities conservatively against every
+    // profile so malformed entries cannot under-count max_runner_vms capacity
+    // (mirrors provisioning-state.js).
     if (!p || p === profileName) charged.add(`${entry.zone}/${entry.name}`);
   }
   return charged.size;
@@ -382,7 +394,12 @@ function createWarmPoolReconciler({
       nowMs: now,
       nonce,
     });
-    const name = buildWarmVmName(profileName, warmAnchorId);
+    let name;
+    try {
+      name = buildWarmVmName(profileName, warmAnchorId);
+    } catch (_) {
+      return { status: 'failed' };
+    }
     const reserved = await firestore.runTransaction(async tx => {
       const entries = readPool(await tx.get(poolRef()));
       const currentWarm = countWarmVmsWithFreeSlots(entries, {

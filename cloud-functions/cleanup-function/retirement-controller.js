@@ -8,7 +8,7 @@ const {isMultiRunnerEntry, DEFAULT_PROFILE_NAME, normalizeProfileName} = require
 // Cleanup/worker identities cannot supply their own provider or state objects.
 // All durable writes use the existing allocation pool and job record.
 function createRetirementController({firestore, compute, runnerAdapter, projectId, repositoryOwner, repositoryName,
-                                     allowedRepositories,
+                                     allowedRepositories, brokerUrl,
                                      poolDocument = 'provisioning_pools/global', approvedQuiescence = false,
                                      workerStopQualified = false, absentRunnerGraceMs = 60000,
                                      unresponsiveDrainGraceMs = 5 * 60 * 1000, clock = Date.now}) {
@@ -136,6 +136,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (entry.warmStandby !== true ||
         typeof entry.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(entry.warmAnchorId) ||
         typeof entry.name !== 'string' || !entry.name.startsWith('warm-')) return false;
+    const expectedBrokerUrl = brokerUrl || entry.brokerUrl;
+    if (typeof expectedBrokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(expectedBrokerUrl) ||
+        (brokerUrl && entry.brokerUrl !== undefined && entry.brokerUrl !== brokerUrl)) return false;
     const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
       ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}
       : null);
@@ -151,6 +154,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       metadata['warm-standby'] === 'true' &&
       metadata['warm-anchor-id'] === entry.warmAnchorId &&
       metadata['vm-id'] === entry.name &&
+      metadata['allocation-broker-url'] === expectedBrokerUrl &&
       metadata['worker-profile'] === expectedWorkerProfile &&
       metadata['runner-count'] === String(effectiveRunners);
   }
