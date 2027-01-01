@@ -17,6 +17,7 @@ const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct"]);
+const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
 const ORG_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
 const POSITIVE_ID_RE = /^[1-9][0-9]{0,15}$/;
 const ORG_ADMISSION_MODES = new Set(["explicit_allowlist"]);
@@ -91,6 +92,9 @@ function readInfrastructureConfiguration(env = process.env) {
     ? (cloudTasksQueuePath ? required(env, "CONTROLLER_SERVICE_ACCOUNT", SA_EMAIL_RE) : undefined)
     : required(env, "CONTROLLER_SERVICE_ACCOUNT", SA_EMAIL_RE);
   const runnerProfiles = env.RUNNER_PROFILES_JSON !== undefined ? parseRunnerProfiles(env, { mode: "controller" }) : undefined;
+  const gcsBuildCacheBucket = env.GCS_BUILD_CACHE_BUCKET === undefined
+    ? undefined
+    : required(env, "GCS_BUILD_CACHE_BUCKET", GCS_BUCKET_RE);
   if (runnerProfiles && runnerProfiles.length > 0 && provisioningTransport !== "cloud_run_direct") {
     throw new Error("Non-empty RUNNER_PROFILES_JSON requires cloud_run_direct transport");
   }
@@ -123,6 +127,7 @@ function readInfrastructureConfiguration(env = process.env) {
         ? { ALLOWED_REPOSITORIES: Object.freeze([Object.freeze({ owner: env.GITHUB_REPO_OWNER, repo: env.GITHUB_REPO_NAME })]) }
         : {})),
     ...(runnerProfiles !== undefined ? { RUNNER_PROFILES: runnerProfiles } : {}),
+    ...(gcsBuildCacheBucket !== undefined ? { GCS_BUILD_CACHE_BUCKET: gcsBuildCacheBucket } : {}),
     ...parseOrgConfiguration(env),
   });
 }

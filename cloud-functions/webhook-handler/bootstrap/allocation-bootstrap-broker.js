@@ -2,12 +2,80 @@
 const { randomUUID } = require('node:crypto');
 const { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequest, assertSlotRequest, saneNow } = require('./allocation-bootstrap-store');
 
+const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
+const REPO_ID_RE = /^[1-9][0-9]{0,15}$/;
+
+function buildGcsCacheBoundary(bucket, repositoryId) {
+  if (typeof bucket !== 'string' || !GCS_BUCKET_RE.test(bucket)) {
+    throw new BootstrapDenied('BOOTSTRAP_INVALID');
+  }
+  const repoId = typeof repositoryId === 'number'
+    ? (Number.isSafeInteger(repositoryId) && repositoryId > 0 ? String(repositoryId) : '')
+    : (typeof repositoryId === 'string' ? repositoryId : '');
+  if (!REPO_ID_RE.test(repoId) || !Number.isSafeInteger(Number(repoId))) {
+    throw new BootstrapDenied('BOOTSTRAP_BINDING_REJECTED');
+  }
+  const objectPrefix = `repos/${repoId}/`;
+  const resourcePrefix = `projects/_/buckets/${bucket}/objects/${objectPrefix}`;
+  return {
+    bucket,
+    objectPrefix,
+    resourcePrefix,
+    credentialAccessBoundary: {
+      accessBoundary: {
+        accessBoundaryRules: [{
+          availableResource: `//storage.googleapis.com/projects/_/buckets/${bucket}`,
+          availablePermissions: ['inRole:roles/storage.objectUser'],
+          availabilityCondition: {
+            title: 'Repository-scoped GCS build cache',
+            expression: `resource.name.startsWith("${resourcePrefix}")`,
+          },
+        }],
+      },
+    },
+  };
+}
+
+async function defaultMintGcsCacheToken({ boundary }) {
+  const { GoogleAuth, DownscopedClient } = require('google-auth-library');
+  const auth = new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+  const sourceClient = await auth.getClient();
+  const downscoped = new DownscopedClient(sourceClient, boundary.credentialAccessBoundary);
+  const response = await downscoped.getAccessToken();
+  return {
+    accessToken: response?.token,
+    expiresAtMs: response?.expirationTime,
+  };
+}
+
 function createAllocationBootstrapBroker({ store, verifyIdentity, github,
   clock = Date.now, newClaimId = randomUUID, jitProviderLifetimeQualified = false,
-  logger = entry => console.log(JSON.stringify(entry)) }) {
+  logger = entry => console.log(JSON.stringify(entry)),
+  gcsCacheBucket = null, runnerProfiles = [], allowedRepositories = [],
+  gcsCacheTokenMinter = defaultMintGcsCacheToken }) {
   if (!store || !['readBootstrapAllocation', 'claimBootstrap', 'recordBootstrapMintEvidence', 'commitBootstrapReceipt']
     .every(k => typeof store[k] === 'function') || typeof verifyIdentity !== 'function' ||
-    !github || typeof github.mintJit !== 'function') throw new BootstrapDenied('BOOTSTRAP_INVALID');
+    !github || typeof github.mintJit !== 'function' ||
+    typeof gcsCacheTokenMinter !== 'function') throw new BootstrapDenied('BOOTSTRAP_INVALID');
+  if (gcsCacheBucket !== null && gcsCacheBucket !== undefined &&
+      (typeof gcsCacheBucket !== 'string' || !GCS_BUCKET_RE.test(gcsCacheBucket))) {
+    throw new BootstrapDenied('BOOTSTRAP_INVALID');
+  }
+  const profileMap = new Map();
+  if (Array.isArray(runnerProfiles)) {
+    for (const profile of runnerProfiles) {
+      if (profile && typeof profile.name === 'string') profileMap.set(profile.name, profile);
+    }
+  }
+  const repoIdMap = new Map();
+  if (Array.isArray(allowedRepositories)) {
+    for (const repo of allowedRepositories) {
+      if (repo && typeof repo.owner === 'string' && typeof repo.repo === 'string' &&
+          repo.repositoryId !== undefined && repo.repositoryId !== null) {
+        repoIdMap.set(`${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}`, repo.repositoryId);
+      }
+    }
+  }
   return {
     async inspect(request, assertion) {
       try {
@@ -84,6 +152,43 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         const freshIdentity = await verifyIdentity(assertion, claimed);
         const receipt = await store.commitBootstrapReceipt(request, freshIdentity, claimId,
           material, mintedAt);
+        let gcsCache;
+        if (gcsCacheBucket) {
+          const profileName = claimed.profileName || 'default';
+          const profile = profileMap.get(profileName);
+          if (profile?.enableGcsCache === true) {
+            try {
+              const repoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null
+                ? claimed.repositoryId
+                : repoIdMap.get(`${claimed.repositoryOwner.toLowerCase()}/${claimed.repositoryName.toLowerCase()}`);
+              const boundary = buildGcsCacheBoundary(gcsCacheBucket, repoId);
+              const tokenResult = await gcsCacheTokenMinter({ boundary, allocation: claimed });
+              const accessToken = tokenResult?.accessToken;
+              const rawExpiry = tokenResult?.expiresAtMs;
+              if (typeof accessToken === 'string' && accessToken.length > 0 &&
+                  accessToken.length <= 16384 && !/\s/.test(accessToken) &&
+                  Number.isSafeInteger(rawExpiry)) {
+                const expiresAtMs = Math.min(rawExpiry, material.releaseBeforeMs);
+                if (expiresAtMs > mintedAt) {
+                  gcsCache = {
+                    bucket: boundary.bucket,
+                    objectPrefix: boundary.objectPrefix,
+                    accessToken,
+                    expiresAtMs,
+                  };
+                }
+              }
+            } catch (_) {
+              if (typeof logger === 'function') {
+                logger({
+                  event: 'gcs_cache_token_unavailable',
+                  allocationId: request.allocationKey,
+                  profileName,
+                });
+              }
+            }
+          }
+        }
         if (typeof logger === 'function') {
           const issuedAtMs = saneNow(clock);
           const originMs = Number.isSafeInteger(claimed.createdAtMs)
@@ -103,11 +208,12 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           incarnation: receipt.incarnation, runnerId: material.runnerId,
           runnerName: material.runnerName, encodedJitConfig: material.encodedJitConfig,
           releaseBeforeMs: material.releaseBeforeMs,
-          providerExpiresAtMs: material.providerExpiresAtMs };
+          providerExpiresAtMs: material.providerExpiresAtMs,
+          ...(gcsCache ? { gcsCache } : {}) };
       } catch (error) {
         return { ok: false, code: redactedBootstrapCode(error) };
       }
     }
   };
 }
-module.exports = { createAllocationBootstrapBroker };
+module.exports = { createAllocationBootstrapBroker, buildGcsCacheBoundary };

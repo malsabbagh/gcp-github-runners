@@ -37,6 +37,7 @@ output "infrastructure_config" {
     runner_profiles                       = local.controller_runner_profiles
     runtime_environment                   = local.runtime_environment
     scheduler_paused                      = var.scheduler_paused
+    gcs_build_cache_bucket                = var.enable_gcs_build_cache ? google_storage_bucket.build_cache[0].name : null
 
   }
 }

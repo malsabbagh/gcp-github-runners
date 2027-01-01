@@ -24,3 +24,13 @@ variable "service_accounts" {
 
   }
 }
+
+variable "gcs_build_cache_bucket" {
+  type        = string
+  default     = null
+  description = "Optional regional GCS build cache bucket name; when set, grants controller_sa scoped bucket IAM only (worker_sa holds zero bucket IAM)."
+  validation {
+    condition     = var.gcs_build_cache_bucket == null ? true : can(regex("^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$", var.gcs_build_cache_bucket))
+    error_message = "Supply a valid GCS bucket name or null."
+  }
+}

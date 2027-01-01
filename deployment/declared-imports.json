@@ -165,6 +165,11 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
+    "specifier": "google-auth-library",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
     "specifier": "../admission/runner-labels",
     "kind": "static"

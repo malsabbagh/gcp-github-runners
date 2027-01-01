@@ -1,0 +1,16 @@
+[Unit]
+Description=Prepare encrypted ephemeral local NVMe scratch for runner slots
+After=local-fs.target systemd-udevd.service
+Before=one-job-worker.service docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/prepare-ephemeral-nvme.py
+UMask=0077
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
