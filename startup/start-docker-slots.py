@@ -78,7 +78,7 @@ def ensure_traverse_dir(path, group_name=TRAVERSE_GROUP, grnam_fn=grp.getgrnam,
     return True
 
 
-def is_valid_unix_socket(docker_root, slot_index):
+def is_valid_unix_socket(docker_root, slot_index, grnam_fn=grp.getgrnam):
     if docker_root.is_symlink():
         return False
     slot_dir = docker_root / f'slot-{slot_index}'
@@ -87,7 +87,13 @@ def is_valid_unix_socket(docker_root, slot_index):
         return False
     try:
         info = sock_path.lstat()
-        return stat.S_ISSOCK(info.st_mode) and (info.st_mode & 0o660) == 0o660
+        if not stat.S_ISSOCK(info.st_mode) or (info.st_mode & 0o660) != 0o660:
+            return False
+        try:
+            expected_gid = grnam_fn(f'runner-docker-{slot_index}').gr_gid
+        except KeyError:
+            return True
+        return info.st_gid == expected_gid
     except OSError:
         return False
 
@@ -133,7 +139,7 @@ def start_docker_slots(
     deadline = clock_fn() + timeout_seconds
     pending = set(range(count))
     while pending:
-        ready = {i for i in pending if is_valid_unix_socket(docker_root, i)}
+        ready = {i for i in pending if is_valid_unix_socket(docker_root, i, grnam_fn=grnam_fn)}
         pending -= ready
         if not pending:
             return 0
