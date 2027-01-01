@@ -430,7 +430,7 @@ run "valid_multi_profile_fast_heavy_arm64" {
     error_message = "Distinct profile worker images must grant roles/compute.imageUser and keep hardened Spot/no-IP/no-scope settings."
   }
   assert {
-    condition     = length(jsondecode(local.runtime_environment.RUNNER_PROFILES_JSON)) == 3 && length(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)) == 3 && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "routingLabel") && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "registeredRunnerLabels") && !contains(keys(jsondecode(local.provisioner_environment.RUNNER_PROFILES_JSON)[0]), "maxRunnerVms")
+    condition     = contains(keys(local.runtime_environment), "RUNNER_PROFILES_JSON") && contains(keys(local.provisioner_environment), "RUNNER_PROFILES_JSON") && length(local.controller_runner_profiles) == 3 && length(local.provisioner_runner_profiles) == 3 && !contains(keys(local.provisioner_runner_profiles[0]), "routingLabel") && !contains(keys(local.provisioner_runner_profiles[0]), "registeredRunnerLabels") && !contains(keys(local.provisioner_runner_profiles[0]), "maxRunnerVms")
     error_message = "Provisioner RUNNER_PROFILES_JSON must expose only secret-free template/zone/runtime/architecture fields."
   }
 }
