@@ -312,18 +312,30 @@ class LoopbackManifestServer:
             def do_POST(self) -> None:  # noqa: N802
                 self._send(405, 'Method not allowed.\n')
 
-        # Strictly bind to loopback IPv4 on an ephemeral port (0).
-        self._httpd = http.server.HTTPServer(('127.0.0.1', 0), _Handler)
-        self.host, self.port = self._httpd.server_address[:2]
-        self.start_url = f'http://127.0.0.1:{self.port}/'
-        encoded_state = urllib.parse.quote(self.state, safe='')
-        self.redirect_url = f'http://127.0.0.1:{self.port}/callback?state={encoded_state}'
-        self.manifest = build_manifest(
+        # Validate manifest inputs before binding the loopback socket so invalid
+        # CLI arguments never leak an open port, and close on any post-bind error.
+        build_manifest(
             app_name=app_name,
             app_url=app_url,
             webhook_url=webhook_url,
-            redirect_url=self.redirect_url,
+            redirect_url='http://127.0.0.1:1/callback?state=preflight',
         )
+        # Strictly bind to loopback IPv4 on an ephemeral port (0).
+        self._httpd = http.server.HTTPServer(('127.0.0.1', 0), _Handler)
+        try:
+            self.host, self.port = self._httpd.server_address[:2]
+            self.start_url = f'http://127.0.0.1:{self.port}/'
+            encoded_state = urllib.parse.quote(self.state, safe='')
+            self.redirect_url = f'http://127.0.0.1:{self.port}/callback?state={encoded_state}'
+            self.manifest = build_manifest(
+                app_name=app_name,
+                app_url=app_url,
+                webhook_url=webhook_url,
+                redirect_url=self.redirect_url,
+            )
+        except Exception:
+            self._httpd.server_close()
+            raise
 
     def serve_in_thread(self) -> threading.Thread:
         if self._thread is None:
