@@ -11,9 +11,10 @@ import sys
 import tarfile
 
 
-# The official Linux x64 tarball includes these six relative Node CLI aliases.
+# Official Linux x64/arm64 tarballs include these six relative Node CLI aliases.
 # Never extract archive links. Generate ordinary launchers using fixed paths so
 # the CLI scripts still resolve their modules relative to the original script.
+SUPPORTED_ARCHITECTURES = ('linux-x64', 'linux-arm64')
 NODE_CLI = {
     f'externals/{runtime}/bin/{command}': f'../lib/node_modules/{script}'
     for runtime in ('node20', 'node24')
@@ -27,13 +28,16 @@ NODE_CLI = {
 
 def release(lock):
     value = json.loads(Path(lock).read_text())
-    if set(value) != {'version', 'architecture', 'url', 'sha256', 'provenance'} or \
+    keys = {'version', 'architecture', 'url', 'sha256', 'provenance'}
+    if not isinstance(value, dict) or set(value) != keys or \
+            not all(isinstance(value[k], str) for k in keys) or \
             not re.fullmatch(r'2\.[0-9]+\.[0-9]+', value['version']) or \
-            value['architecture'] != 'linux-x64' or \
+            value['architecture'] not in SUPPORTED_ARCHITECTURES or \
             not re.fullmatch(r'[a-f0-9]{64}', value['sha256']):
         raise ValueError('RUNNER_RELEASE_INVALID')
     base = 'https://github.com/actions/runner/releases/'
-    if value['url'] != base + 'download/v' + value['version'] + '/actions-runner-linux-x64-' + value['version'] + '.tar.gz' or \
+    arch = value['architecture']
+    if value['url'] != base + 'download/v' + value['version'] + '/actions-runner-' + arch + '-' + value['version'] + '.tar.gz' or \
             value['provenance'] != base + 'tag/v' + value['version']:
         raise ValueError('RUNNER_RELEASE_INVALID')
     return value

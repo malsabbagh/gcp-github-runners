@@ -13,7 +13,8 @@ service account and image-build permissions. Packer plugin version is fixed.
 No private project, subnet, service account, registry or credential is embedded.
 
 Runner version, architecture, download URL and SHA-256 are in
-`runner-release.json`, checked against the checksum in the
+`runner-release.json` (`linux-x64`) and `runner-release-arm64.json`
+(`linux-arm64`), checked against the checksums in the
 [official release](https://github.com/actions/runner/releases/tag/v2.338.2).
 `install-runner.py` rejects checksum mismatches, traversal, devices,
 privileged modes and preconfigured credentials before extracting. It extracts
