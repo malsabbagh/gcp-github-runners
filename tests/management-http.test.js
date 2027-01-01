@@ -89,13 +89,6 @@ test('response exposes fixed status only and never provider details or exception
   f.controller.requestDrain=async()=>({status:'private-status',material:'secret'});
   assert.equal((await f.invoke()).answer.status,503);
 });
-test('non-final multi-runner slot_retired returns HTTP 200 without leaking private fields', async () => {
-  const f=fixture();
-  f.controller.retireAllocation=async()=>({status:'slot_retired',sharedVmRetained:true,reason:'private-detail'});
-  const {answer}=await f.invoke('retire');
-  assert.equal(answer.status,200);
-  assert.deepEqual(answer.body,{ok:true,code:'MANAGEMENT_HANDLED',status:'slot_retired'});
-});
 test('repeat dispatch delegates identical binding without creating a new replay authority', async () => {
   const f=fixture();let dispatches=0;
   f.controller.dispatchIntent=async input=>{dispatches++;assert.deepEqual(input,{...ownership,phase:'drain'});return{status:'acknowledged',dispatchId:'private-detail'};};

@@ -38,7 +38,7 @@ function principalRole(principal, configuration) {
 const operations = Object.freeze({requestDrain: 'requestDrain', prepareStop: 'prepareStop',
   dispatchDrain: 'dispatchIntent', dispatchStop: 'dispatchIntent', retire: 'retireAllocation',
   reconcileOrphan: 'reconcileOrphan', recover: 'recover', scheduled: 'runScheduled'});
-const safeStatuses = new Set(['preserved', 'intent_recorded', 'retired', 'slot_retired', 'orphan_reconciled', 'hydrated',
+const safeStatuses = new Set(['preserved', 'intent_recorded', 'retired', 'orphan_reconciled', 'hydrated',
   'released', 'absent', 'dispatched', 'acknowledged', 'completed', 'reconciled', 'disabled', 'denied']);
 function createManagementHttpHandler({authenticateInvocation = async () => null, controller, enabled = false,
                                      ...authority}) {

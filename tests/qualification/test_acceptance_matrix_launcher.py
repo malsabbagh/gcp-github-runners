@@ -39,18 +39,15 @@ class AcceptanceMatrixLauncherTests(unittest.TestCase):
         )
         self.assertEqual(LAUNCHER.select_backend('in-memory', {'LOCAL_FIRESTORE_JAVA': '/java'}), 'in-memory')
 
-    def test_parse_tap_requires_eleven_passes_and_zero_skips(self):
-        lines = [f'ok {i} - scenario {i}' for i in range(1, 12)]
-        tap = '\n'.join(lines) + '\n# tests 11\n# pass 11\n# fail 0\n# skipped 0\n# cancelled 0\n'
+    def test_parse_tap_requires_ten_passes_and_zero_skips(self):
+        lines = [f'ok {i} - scenario {i}' for i in range(1, 11)]
+        tap = '\n'.join(lines) + '\n# tests 10\n# pass 10\n# fail 0\n# skipped 0\n# cancelled 0\n'
         summary, cases = LAUNCHER.parse_tap(tap, 0)
         self.assertTrue(summary['complete'])
-        self.assertEqual(len(cases), 11)
+        self.assertEqual(len(cases), 10)
 
-        skipped_tap = '\n'.join(lines) + '\n# tests 11\n# pass 10\n# fail 0\n# skipped 1\n# cancelled 0\n'
+        skipped_tap = '\n'.join(lines) + '\n# tests 10\n# pass 9\n# fail 0\n# skipped 1\n# cancelled 0\n'
         self.assertFalse(LAUNCHER.parse_tap(skipped_tap, 0)[0]['complete'])
-
-        ten_tap = '\n'.join(lines[:-1]) + '\n# tests 10\n# pass 10\n# fail 0\n# skipped 0\n# cancelled 0\n'
-        self.assertFalse(LAUNCHER.parse_tap(ten_tap, 0)[0]['complete'])
 
         short_tap = 'ok 1 - only one\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n'
         self.assertFalse(LAUNCHER.parse_tap(short_tap, 0)[0]['complete'])
