@@ -73,11 +73,12 @@ function entryMatchesTenant(entry, target, strictMultiRepo) {
   return true;
 }
 function entryProfileName(entry) {
-  return normalizeProfileName(entry?.profileName) || DEFAULT_PROFILE_NAME;
+  return normalizeProfileName(entry?.profileName);
 }
 function entryMatchesProfile(entry, targetProfile, strictMultiProfile = false) {
-  const expectedName = normalizeProfileName(targetProfile?.name) || DEFAULT_PROFILE_NAME;
-  if (entryProfileName(entry) !== expectedName) return false;
+  const expectedName = normalizeProfileName(targetProfile?.name);
+  const actualName = entryProfileName(entry);
+  if (!expectedName || !actualName || actualName !== expectedName) return false;
   const expectedTemplate = targetProfile?.instanceTemplateName;
   if (expectedTemplate) {
     if (entry.instanceTemplateName !== undefined) {
@@ -172,7 +173,7 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           id: instance.id ? String(instance.id) : null,
           creationTimestamp: typeof instance.creationTimestamp === "string" && instance.creationTimestamp ? instance.creationTimestamp : null,
           status: typeof instance.status === "string" ? instance.status : null,
-          workerPool: normalizeProfileName(instance.labels?.["worker-pool"]) || DEFAULT_PROFILE_NAME,
+          workerPool: normalizeProfileName(instance.labels?.["worker-pool"]),
         });
       }
       if (scope.warning && scope.warning.code !== "NO_RESULTS_ON_PAGE") throw new Error("Incomplete VM inventory");
@@ -309,11 +310,20 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
           return "active";
         }
       }
+      // Count undetermined/invalid profile identities conservatively against every
+      // profile so malformed worker-pool labels or entries cannot under-count capacity.
       const profileLiveKeys = hasProfiles
-        ? [...live.entries()].filter(([, info]) => (info.workerPool || DEFAULT_PROFILE_NAME) === profileName).map(([k]) => k)
+        ? [...live.entries()]
+            .filter(([, info]) => info.workerPool === null || info.workerPool === profileName)
+            .map(([k]) => k)
         : [...live.keys()];
       const profileEntryKeys = hasProfiles
-        ? Object.values(entries).filter(e => entryProfileName(e) === profileName).map(e => `${e.zone}/${e.name}`)
+        ? Object.values(entries)
+            .filter(e => {
+              const p = entryProfileName(e);
+              return p === null || p === profileName;
+            })
+            .map(e => `${e.zone}/${e.name}`)
         : Object.values(entries).map(e => `${e.zone}/${e.name}`);
       const charged = new Set([...profileLiveKeys, ...profileEntryKeys]);
       if (charged.size >= profileLimit) {

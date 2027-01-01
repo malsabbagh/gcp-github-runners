@@ -814,3 +814,209 @@ test('allocation-recovery and retirement-controller enforce profileName and work
   assert.equal(cleanup.profileName, 'fast');
   assert.equal(cleanup.allocation.profileName, 'fast');
 });
+
+test('fail-closed profile identity guards across retirement, capacity accounting, and provisioner job.event binding', async () => {
+  const now = 3000000;
+  const ev = makeJobEvent(91, ['self-hosted', 'gcp-fast']);
+  const alloc = identity(ev);
+  const sibEv = makeJobEvent(92, ['self-hosted', 'gcp-fast']);
+  const sibAlloc = identity(sibEv);
+  const inc = '2026-10-05T00:00:00.000Z';
+  const token = '77777777-7777-4777-8777-777777777777';
+  const claimId = '88888888-8888-4888-8888-888888888888';
+
+  // RS-269543: named profiles without explicit instanceTemplateName must NOT be treated as sibling slots.
+  const expiredBootstrap = { version: 1, state: 'claimed', claimId, claimedAtMs: now - 10000, expiresAtMs: now - 1 };
+  const retDb = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [alloc.key]: {
+          name: alloc.name, token, state: 'active', zone: ZONE, project: PROJECT,
+          instanceId: '901', instanceCreationTimestamp: inc,
+          runnersPerVm: 4, slotIndex: 0, profileName: 'fast',
+          bootstrapExpiresAtMs: now - 1, bootstrap: expiredBootstrap,
+        },
+        [sibAlloc.key]: {
+          name: alloc.name, token: '99999999-9999-4999-8999-999999999999', state: 'active', zone: ZONE, project: PROJECT,
+          instanceId: '901', instanceCreationTimestamp: inc,
+          runnersPerVm: 4, slotIndex: 1, profileName: 'fast',
+          bootstrapExpiresAtMs: now + 60000,
+        },
+      }),
+    },
+    [`job_provisioning/${alloc.key}`]: { done: false, state: 'active', event: JSON.stringify(ev), bootstrap: JSON.stringify(expiredBootstrap) },
+    [`job_provisioning/${sibAlloc.key}`]: { done: false, state: 'active', event: JSON.stringify(sibEv) },
+  });
+  const retirement = createRetirementController({
+    firestore: retDb,
+    compute: { async get() { throw { code: 5 }; }, async delete() {} },
+    runnerAdapter: { async listRunnerPage() { return { total_count: 0, runners: [] }; } },
+    projectId: PROJECT,
+    repositoryOwner: OWNER,
+    repositoryName: REPO,
+    approvedQuiescence: true,
+    clock: () => now,
+  });
+  const retNamedNoTpl = await retirement.retireExpiredClaimed({
+    key: alloc.key, token, name: alloc.name, zone: ZONE, project: PROJECT, instanceId: '901', instanceCreationTimestamp: inc, claimId,
+  });
+  // Because sameProfile refuses to match two named 'fast' entries lacking instanceTemplateName,
+  // it retires alloc cleanly as 'retired' (not 'slot_retired').
+  assert.equal(retNamedNoTpl.status, 'retired');
+
+  // RS-269543: invalid profileName on both entries also fails closed.
+  const badProfDb = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [alloc.key]: {
+          name: alloc.name, token, state: 'active', zone: ZONE, project: PROJECT,
+          instanceId: '902', instanceCreationTimestamp: inc,
+          runnersPerVm: 4, slotIndex: 0, profileName: 'INVALID!', instanceTemplateName: FAST_TPL,
+          bootstrapExpiresAtMs: now - 1, bootstrap: expiredBootstrap,
+        },
+        [sibAlloc.key]: {
+          name: alloc.name, token: '99999999-9999-4999-8999-999999999999', state: 'active', zone: ZONE, project: PROJECT,
+          instanceId: '902', instanceCreationTimestamp: inc,
+          runnersPerVm: 4, slotIndex: 1, profileName: 'INVALID!', instanceTemplateName: FAST_TPL,
+          bootstrapExpiresAtMs: now + 60000,
+        },
+      }),
+    },
+    [`job_provisioning/${alloc.key}`]: { done: false, state: 'active', event: JSON.stringify(ev), bootstrap: JSON.stringify(expiredBootstrap) },
+    [`job_provisioning/${sibAlloc.key}`]: { done: false, state: 'active', event: JSON.stringify(sibEv) },
+  });
+  const retBadProf = await createRetirementController({
+    firestore: badProfDb,
+    compute: { async get() { throw { code: 5 }; }, async delete() {} },
+    runnerAdapter: { async listRunnerPage() { return { total_count: 0, runners: [] }; } },
+    projectId: PROJECT,
+    repositoryOwner: OWNER,
+    repositoryName: REPO,
+    approvedQuiescence: true,
+    clock: () => now,
+  }).retireExpiredClaimed({
+    key: alloc.key, token, name: alloc.name, zone: ZONE, project: PROJECT, instanceId: '902', instanceCreationTimestamp: inc, claimId,
+  });
+  assert.equal(retBadProf.status, 'retired');
+
+  // RS-2A55AC: invalid live worker-pool label or invalid entry profileName conservatively charges capacity.
+  const badEntryDb = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [sibAlloc.key]: {
+          name: 'bad-entry-vm', token: '99999999-9999-4999-8999-999999999999',
+          state: 'active', zone: ZONE, project: PROJECT, profileName: 'INVALID!',
+        },
+      }),
+    },
+  });
+  const provBadEntry = coordinator({
+    firestore: badEntryDb,
+    compute: { async *aggregatedListAsync() { yield [`zones/${ZONE}`, { instances: [] }]; } },
+    project: PROJECT,
+    zone: ZONE,
+    limit: 1,
+    runnersPerVm: 1,
+    instanceTemplateName: DEFAULT_TPL,
+    runnerProfiles: [{ ...FAST_PROFILE, maxRunnerVms: 1 }],
+    resolveProfile: () => ({ ...FAST_PROFILE, maxRunnerVms: 1 }),
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_SA_ID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    createBuild: async () => { throw new Error('must not build'); },
+  });
+  assert.equal(await provBadEntry.provision(ev), 'capacity');
+
+  const badLiveDb = makeFirestore({});
+  const provBadLive = coordinator({
+    firestore: badLiveDb,
+    compute: {
+      async *aggregatedListAsync() {
+        yield [`zones/${ZONE}`, {
+          instances: [{ name: 'bad-label-vm', id: '777', creationTimestamp: inc, status: 'RUNNING', labels: { 'worker-pool': 'INVALID!' } }],
+        }];
+      },
+    },
+    project: PROJECT,
+    zone: ZONE,
+    limit: 1,
+    runnersPerVm: 1,
+    instanceTemplateName: DEFAULT_TPL,
+    runnerProfiles: [{ ...FAST_PROFILE, maxRunnerVms: 1 }],
+    resolveProfile: () => ({ ...FAST_PROFILE, maxRunnerVms: 1 }),
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_SA_ID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    createBuild: async () => { throw new Error('must not build'); },
+  });
+  assert.equal(await provBadLive.provision(ev), 'capacity');
+
+  // RS-B896C5: direct-provisioner verifies job.event identity when present (rejects malformed or mismatched).
+  const makeProv = (jobDoc) => {
+    const db = makeFirestore({
+      'provisioning_pools/global': {
+        entries: JSON.stringify({
+          [alloc.key]: {
+            name: alloc.name, token, state: 'submitting', zone: ZONE, project: PROJECT,
+            profileName: 'fast', instanceTemplateName: FAST_TPL,
+            bootstrapExpiresAtMs: now + 60000, creationStarted: false,
+          },
+        }),
+      },
+      [`job_provisioning/${alloc.key}`]: jobDoc,
+    });
+    return createDirectProvisioner({
+      firestore: db,
+      compute: { async insert() { return [{ latestResponse: { targetId: '1' } }]; }, async get() { return [{ id: '1', creationTimestamp: inc, status: 'RUNNING' }]; } },
+      instanceTemplates: {
+        async get({ instanceTemplate }) {
+          return [{
+            name: instanceTemplate,
+            selfLink: `https://compute.googleapis.com/compute/v1/projects/${PROJECT}/regions/us-central1/instanceTemplates/${instanceTemplate}`,
+            properties: {
+              machineType: 'n2d-standard-8',
+              disks: [{ boot: true, autoDelete: true, initializeParams: { sourceImage: 'projects/example-project/global/images/w' } }],
+              networkInterfaces: [{ subnetwork: `projects/${PROJECT}/regions/us-central1/subnetworks/workers` }],
+              serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+              scheduling: { provisioningModel: 'SPOT', preemptible: true, automaticRestart: false, onHostMaintenance: 'TERMINATE', instanceTerminationAction: 'DELETE' },
+              shieldedInstanceConfig: { enableSecureBoot: true, enableVtpm: true, enableIntegrityMonitoring: true },
+              metadata: { items: [{ key: 'runner-count', value: '4' }, { key: 'worker-profile', value: 'trusted-private-multi-runner' }, { key: 'worker-pool', value: 'fast' }, { key: 'block-project-ssh-keys', value: 'true' }, { key: 'enable-oslogin', value: 'true' }, { key: 'serial-port-enable', value: 'false' }] },
+            },
+          }];
+        },
+      },
+      project: PROJECT,
+      instanceTemplateName: DEFAULT_TPL,
+      workerServiceAccount: WORKER_SA,
+      workerServiceAccountUniqueId: WORKER_SA_ID,
+      brokerUrl: BROKER_URL,
+      repositoryOwner: OWNER,
+      repositoryName: REPO,
+      runnerZones: [ZONE],
+      runnerProfiles: [FAST_PROFILE],
+      authenticate: async () => ({ verified: true }),
+      clock: () => now,
+    });
+  };
+  const invokeProv = async (handler) => {
+    const body = {
+      project: PROJECT, repoOwner: OWNER, repoName: REPO,
+      allocationKey: alloc.key, token, name: alloc.name, zone: ZONE,
+      runId: '100', jobId: '91', runAttempt: '1', attempt: '1',
+      runnersPerVm: 4, bootstrapExpiresAtMs: now + 60000,
+      profileName: 'fast', instanceTemplateName: FAST_TPL,
+    };
+    let status; let payload;
+    const res = { set() { return this; }, status(s) { status = s; return this; }, json(p) { payload = p; return this; } };
+    await handler.handle({ method: 'POST', rawBody: Buffer.from(JSON.stringify(body)), body }, res);
+    return { status, payload };
+  };
+  const badJsonRes = await invokeProv(makeProv({ done: false, state: 'pending', event: '{bad' }));
+  assert.equal(badJsonRes.status, 409);
+  const mismatchRes = await invokeProv(makeProv({ done: false, state: 'pending', event: JSON.stringify(makeJobEvent(999, ['self-hosted', 'gcp-fast'])) }));
+  assert.equal(mismatchRes.status, 409);
+  const matchRes = await invokeProv(makeProv({ done: false, state: 'pending', event: JSON.stringify(ev) }));
+  assert.equal(matchRes.status, 200);
+});

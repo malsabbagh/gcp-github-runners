@@ -324,6 +324,18 @@ function createDirectProvisioner({
       if (!currentProfile || currentProfile !== allowedProfile.name) return 'rejected';
       if (current.instanceTemplateName !== undefined && current.instanceTemplateName !== requestedTemplate) return 'rejected';
       if (current.instanceTemplateName === undefined && allowedProfile.name !== DEFAULT_PROFILE_NAME) return 'rejected';
+      if (job.event !== undefined) {
+        let ev;
+        try { ev = JSON.parse(job.event); } catch (_) { return 'rejected'; }
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev) ||
+            String(ev.repo_owner || '').toLowerCase() !== input.repoOwner.toLowerCase() ||
+            String(ev.repo_name || '').toLowerCase() !== input.repoName.toLowerCase() ||
+            String(ev.run_id || '') !== input.runId ||
+            String(ev.job_id || '') !== input.jobId ||
+            String(ev.run_attempt || '1') !== input.runAttempt) {
+          return 'rejected';
+        }
+      }
       if (!['submitting', 'pending'].includes(current.state)) return 'rejected';
       if (current.creationStarted === true) {
         return current.provisionerRequestId === requestId ? 'idempotent' : 'rejected';

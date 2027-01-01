@@ -63,9 +63,12 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     const pb = normalizeProfileName(b.profileName);
     if (!pa || !pb || pa !== pb) return false;
     if (a.instanceTemplateName !== undefined || b.instanceTemplateName !== undefined) {
-      return a.instanceTemplateName === b.instanceTemplateName;
+      return typeof a.instanceTemplateName === 'string' && a.instanceTemplateName.length > 0 &&
+        a.instanceTemplateName === b.instanceTemplateName;
     }
-    return true;
+    // Named profiles must carry an explicit matching instanceTemplateName;
+    // only legacy single-profile default entries may omit both template fields.
+    return pa === DEFAULT_PROFILE_NAME;
   }
   function sameVm(a, b) {
     return a && b && a.zone === b.zone && a.name === b.name &&

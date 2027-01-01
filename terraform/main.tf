@@ -68,29 +68,35 @@ locals {
     if p.worker_image != null && p.worker_image != var.worker_image
   ])
   controller_runner_profiles = [
-    for name in sort(keys(var.runner_profiles)) : merge({
-      name                   = name
-      instanceTemplateName   = google_compute_instance_template.worker_profile[name].name
-      routingLabel           = var.runner_profiles[name].runner_routing_label
-      requiredRunnerLabels   = var.runner_profiles[name].required_runner_labels
-      registeredRunnerLabels = var.runner_profiles[name].registered_runner_labels
-      maxRunnerVms           = var.runner_profiles[name].max_runner_vms
-      runnersPerVm           = var.runner_profiles[name].runners_per_vm
-      zones                  = local.effective_profile_zones[name]
-      architecture           = var.runner_profiles[name].architecture
-    }, local.effective_profile_max_runtime[name] == null ? {} : {
-      pilotWorkerMaxRuntimeSeconds = local.effective_profile_max_runtime[name]
-    })
+    for name in sort(keys(var.runner_profiles)) : merge(
+      {
+        name                   = name
+        instanceTemplateName   = google_compute_instance_template.worker_profile[name].name
+        routingLabel           = var.runner_profiles[name].runner_routing_label
+        requiredRunnerLabels   = var.runner_profiles[name].required_runner_labels
+        registeredRunnerLabels = var.runner_profiles[name].registered_runner_labels
+        maxRunnerVms           = var.runner_profiles[name].max_runner_vms
+        runnersPerVm           = var.runner_profiles[name].runners_per_vm
+        zones                  = local.effective_profile_zones[name]
+        architecture           = var.runner_profiles[name].architecture
+      },
+      local.effective_profile_max_runtime[name] == null ? {} : {
+        pilotWorkerMaxRuntimeSeconds = local.effective_profile_max_runtime[name]
+      }
+    )
   ]
   provisioner_runner_profiles = [
-    for p in local.controller_runner_profiles : merge({
-      name                 = p.name
-      instanceTemplateName = p.instanceTemplateName
-      zones                = p.zones
-      architecture         = p.architecture
-    }, contains(keys(p), "pilotWorkerMaxRuntimeSeconds") ? {
-      pilotWorkerMaxRuntimeSeconds = p.pilotWorkerMaxRuntimeSeconds
-    } : {})
+    for p in local.controller_runner_profiles : merge(
+      {
+        name                 = p.name
+        instanceTemplateName = p.instanceTemplateName
+        zones                = p.zones
+        architecture         = p.architecture
+      },
+      contains(keys(p), "pilotWorkerMaxRuntimeSeconds") ? {
+        pilotWorkerMaxRuntimeSeconds = p.pilotWorkerMaxRuntimeSeconds
+      } : {}
+    )
   ]
   runtime_environment = merge({
     GOOGLE_CLOUD_PROJECT                = var.project_id
