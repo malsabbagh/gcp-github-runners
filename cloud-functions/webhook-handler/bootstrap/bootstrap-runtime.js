@@ -28,7 +28,7 @@ function readBootstrapConfiguration(env) {
 // validated canonical labels and repository inputs; no second database/store.
 // Creating the exported handler does not load SDKs, retrieve secrets or call APIs.
 function createBootstrapRuntime({ infrastructureConfig, firestore,
-  repositoryOwner, repositoryName, allowedRepositories, registeredLabels, routingLabel, appConfig,
+  repositoryOwner, repositoryName, allowedRepositories, registeredLabels, routingLabel, requiredLabels, appConfig,
   transportGuard = () => false, jitProviderLifetimeQualified = false }) {
   let initialized;
   async function build() {
@@ -47,7 +47,7 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
         allowedRepositories: repoScope.entries,
         workerServiceAccountEmail: cfg.WORKER_SERVICE_ACCOUNT,
         workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
-        registeredLabels, routingLabel, runnerProfiles: cfg.RUNNER_PROFILES });
+        registeredLabels, routingLabel, requiredLabels, runnerProfiles: cfg.RUNNER_PROFILES });
       const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
       const apps = new Map();
       const getApp = (owner, repo) => {

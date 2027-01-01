@@ -284,6 +284,9 @@ test('normalizeProfileName and parseRunnerProfiles validate controller and provi
     [JSON.stringify([{ ...FAST_PROFILE, routingLabel: 'self-hosted', registeredRunnerLabels: ['self-hosted', 'x64'], requiredRunnerLabels: ['self-hosted'] }]), 'controller'],
     [JSON.stringify([{ ...FAST_PROFILE, routingLabel: 'gcp-one-job', registeredRunnerLabels: ['self-hosted', 'gcp-one-job'], requiredRunnerLabels: ['self-hosted', 'gcp-one-job'] }]), 'controller'],
     [JSON.stringify([{ ...FAST_PROFILE, requiredRunnerLabels: ['self-hosted', 'gcp-fast', 'missing'] }]), 'controller'],
+    [JSON.stringify([{ ...FAST_PROFILE, requiredRunnerLabels: [] }]), 'controller'],
+    [JSON.stringify([{ ...FAST_PROFILE, requiredRunnerLabels: ['self-hosted'] }]), 'controller'],
+    [JSON.stringify([{ ...FAST_PROFILE, requiredRunnerLabels: ['linux'] }]), 'controller'],
     [JSON.stringify([{ ...FAST_PROFILE, registeredRunnerLabels: ['self-hosted'] }]), 'controller'],
     [JSON.stringify([{ ...ARM_PROFILE, registeredRunnerLabels: ['self-hosted', 'x64', 'gcp-arm64'] }]), 'controller'],
     [JSON.stringify([{ ...FAST_PROFILE, registeredRunnerLabels: ['self-hosted', 'arm64', 'gcp-fast'] }]), 'controller'],
@@ -314,6 +317,12 @@ test('resolveRunnerProfile fails closed on zero matches and ambiguity', () => {
   assert.equal(resolveRunnerProfile(['self-hosted', 'gcp-fast'], [FAST_PROFILE, HEAVY_PROFILE], DEFAULT_PROFILE).name, 'fast');
   assert.equal(resolveRunnerProfile(['self-hosted', 'gcp-heavy'], [FAST_PROFILE, HEAVY_PROFILE], DEFAULT_PROFILE).name, 'heavy');
   assert.equal(resolveRunnerProfile(['self-hosted', 'gcp-one-job'], [FAST_PROFILE], DEFAULT_PROFILE).name, 'default');
+  const singleLabelFast = { ...FAST_PROFILE, requiredRunnerLabels: ['gcp-fast'] };
+  const parsedSingle = parseRunnerProfiles(baseEnv({ RUNNER_PROFILES_JSON: JSON.stringify([singleLabelFast]) }), { mode: 'controller' });
+  assert.deepEqual(parsedSingle[0].requiredRunnerLabels, ['gcp-fast']);
+  assert.equal(resolveRunnerProfile(['gcp-fast'], parsedSingle, DEFAULT_PROFILE).name, 'fast');
+  assert.equal(resolveRunnerProfile(['self-hosted', 'linux', 'x64', 'gcp-fast'], parsedSingle, DEFAULT_PROFILE).name, 'fast');
+  assert.equal(resolveRunnerProfile(['self-hosted'], parsedSingle, DEFAULT_PROFILE), null);
   assert.throws(
     () => resolveRunnerProfile(['self-hosted', 'gcp-fast'], [FAST_PROFILE, { ...HEAVY_PROFILE, name: 'fast-b', routingLabel: 'gcp-fast', requiredRunnerLabels: ['self-hosted', 'gcp-fast'], registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-fast'] }], DEFAULT_PROFILE),
     err => err.code === 'RUNNER_PROFILE_AMBIGUOUS'

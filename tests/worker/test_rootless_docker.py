@@ -171,10 +171,10 @@ class RootlessDockerUnitTests(unittest.TestCase):
         self.assertNotIn('SupplementaryGroups=docker', bake)
         self.assertNotIn('systemctl enable docker.socket docker.service', bake)
 
-        ci_prefix, rest = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)
+        ci_prefix, rest = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)
         ci_block, ci_suffix = rest.split('\nfi\n', 1)
-        # Strip the later ci-docker-only docker-cli.txt provenance block before checking outside_ci.
-        prov_marker = 'if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /usr/local/bin/docker ]; then'
+        # Strip the later docker-cli.txt provenance block before checking outside_ci.
+        prov_marker = 'if { [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; } && [ -x /usr/local/bin/docker ]; then'
         prov_prefix, prov_rest = ci_suffix.split(prov_marker, 1)
         _, prov_suffix = prov_rest.split('\nfi\n', 1)
         outside_ci = ci_prefix + prov_prefix + prov_suffix

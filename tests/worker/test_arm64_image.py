@@ -227,7 +227,22 @@ class MultiArchPipelineConfigTests(unittest.TestCase):
                         template
                         .replace('${_PACKER_BUILDER_IMAGE}', digest_img)
                         .replace('${_WORKER_ARCH}', arch)
+                        .replace('${_WORKER_OS}', 'debian-12')
                         .replace('${_IMAGE_BUILDER_PROFILE}', profile)
+                    )
+                    res = subprocess.run(['sh', '-ec', script], env=env, text=True, capture_output=True)
+                    if ok:
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                    else:
+                        self.assertNotEqual(res.returncode, 0)
+            for worker_os, ok in (('debian-12', True), ('ubuntu-24.04', True), ('unsupported-os', False)):
+                with self.subTest(worker_os=worker_os):
+                    script = (
+                        template
+                        .replace('${_PACKER_BUILDER_IMAGE}', digest_img)
+                        .replace('${_WORKER_ARCH}', 'amd64')
+                        .replace('${_WORKER_OS}', worker_os)
+                        .replace('${_IMAGE_BUILDER_PROFILE}', 'bounded-on-demand-e2-1h')
                     )
                     res = subprocess.run(['sh', '-ec', script], env=env, text=True, capture_output=True)
                     if ok:

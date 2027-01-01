@@ -216,54 +216,63 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('variable "worker_arch"', pkr)
         self.assertIn('contains(["amd64", "arm64"], var.worker_arch)', pkr)
         self.assertIn("WORKER_ARCH='${var.worker_arch}'", pkr)
+        self.assertIn('variable "worker_os"', pkr)
+        self.assertIn('contains(["debian-12", "ubuntu-24.04"], var.worker_os)', pkr)
+        self.assertIn("WORKER_OS='${var.worker_os}'", pkr)
+        self.assertIn('worker-os        = replace(var.worker_os, ".", "-")', pkr)
         self.assertIn('variable "worker_toolchain_profile"', pkr)
-        self.assertIn('contains(["minimal", "ci-docker"], var.worker_toolchain_profile)', pkr)
+        self.assertIn('contains(["minimal", "base-docker", "ci-docker"], var.worker_toolchain_profile)', pkr)
         self.assertIn("WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}'", pkr)
 
         cb = (self.stage / 'cloudbuild/cloudbuild-worker-image.yaml').read_text()
         self.assertIn('_WORKER_ARCH: amd64', cb)
         self.assertIn('PKR_VAR_worker_arch=${_WORKER_ARCH}', cb)
+        self.assertIn('_WORKER_OS: debian-12', cb)
+        self.assertIn('PKR_VAR_worker_os=${_WORKER_OS}', cb)
+        self.assertIn("case '${_WORKER_OS}' in debian-12|ubuntu-24.04)", cb)
         self.assertIn('_WORKER_TOOLCHAIN_PROFILE: minimal', cb)
         self.assertIn('PKR_VAR_worker_toolchain_profile=${_WORKER_TOOLCHAIN_PROFILE}', cb)
 
         bake = (self.stage / 'cloudbuild/bake-worker.sh').read_text()
         self.assertIn('WORKER_ARCH="${WORKER_ARCH:-amd64}"', bake)
+        self.assertIn('WORKER_OS="${WORKER_OS:-debian-12}"', bake)
         self.assertIn('WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"', bake)
-        self.assertIn('minimal|ci-docker) ;;', bake)
+        self.assertIn('minimal|base-docker|ci-docker) ;;', bake)
+        self.assertIn('test -r /etc/os-release', bake)
+        self.assertIn('https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/ noble main universe', bake)
+        self.assertIn('ubuntu-archive-keyring.gpg', bake)
+        self.assertIn('libicu74 libssl3t64 zlib1g libkrb5-3 liblttng-ust1t64 cryptsetup mdadm', bake)
+        self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
         self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
+        base_docker_block = bake.split(
+            'if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1
+        )[1].split('\nfi\n', 1)[0]
         ci_block = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)[1].split('\nfi\n', 1)[0]
         for pkg in (
+            'docker.io',
             'uidmap',
             'slirp4netns',
             'dbus-user-session',
-            'python3-yaml',
-            'protobuf-compiler',
-            'libprotobuf-dev',
-            'libsodium-dev',
-            'libsecp256k1-dev',
-            'libusb-1.0-0-dev',
-            'skopeo',
-            'llvm',
-            'librocksdb-dev',
+            'jq',
             'gh',
             'wget',
             'python-is-python3',
-            'cmake',
-            'shellcheck',
         ):
-            self.assertIn(pkg, ci_block)
+            self.assertIn(pkg, base_docker_block)
+        # Generic base-docker must not pull in native compilers, C headers, or Rust.
+        for extra_pkg in (
+            'build-essential',
+            'protobuf-compiler',
+            'librocksdb-dev',
+            'libsecp256k1-dev',
+            'libsodium-dev',
+            'rustup-init',
+            'skopeo',
+        ):
+            self.assertNotIn(extra_pkg, base_docker_block)
         for token in (
-            'PYTHON_TOOLCACHE_VERSION="3.12.16"',
-            '482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad',
-            'sha256sum -c -',
-            '/var/lib/ephemeral-runner/toolcache/Python/',
-            '${PYTHON_TOOLCACHE_ARCH}.complete',
-            '377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20',
-            'chown -R runner:runner /var/lib/ephemeral-runner/toolcache',
-            'RUSTUP_INIT_VERSION="1.29.4"',
-            'dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13',
-            '62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125',
-            'CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup',
+            '/etc/apparmor.d/usr.local.bin.rootlesskit',
+            'userns,',
             'one-job-worker.service.d/ci-docker.conf',
             'InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock',
             'ReadWritePaths=/var/lib/ephemeral-runner -/run/ephemeral-docker',
@@ -272,7 +281,6 @@ class ImageSourceTests(unittest.TestCase):
             '0db2681d8825cfc0295033f282849b9aa4cfcc9178293061447ab5d1d8956fab',
             '9cd2f32f303fc8b1de8efe5956bff3f649a66c79068a19e0b4cc4978373e1104',
             'docker-rootless-extras',
-            'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
             'DOCKER_CLI_VERSION="28.5.2"',
             'ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d',
             '9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d',
@@ -285,12 +293,43 @@ class ImageSourceTests(unittest.TestCase):
             '/usr/local/bin/docker compose version',
             'DOCKER_BUILDX_VERSION="v0.39.1"',
             '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4',
-            '05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8',
+            'DOCKER_BUILDX_SHA256="05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8"',
             '/usr/local/lib/docker/cli-plugins/docker-buildx',
             '/usr/local/bin/docker buildx version',
+            '482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad',
+            '377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20',
+            'dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13',
+            '62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125',
+        ):
+            self.assertIn(token, base_docker_block)
+        for pkg in (
+            'python3-yaml',
+            'protobuf-compiler',
+            'libprotobuf-dev',
+            'libsodium-dev',
+            'libsecp256k1-dev',
+            'libusb-1.0-0-dev',
+            'skopeo',
+            'llvm',
+            'librocksdb-dev',
+            'cmake',
+            'shellcheck',
+        ):
+            self.assertIn(pkg, ci_block)
+        for token in (
+            'if [ "$WORKER_OS" = "debian-12" ]; then',
+            'PYTHON_TOOLCACHE_VERSION="3.12.16"',
+            'sha256sum -c -',
+            '/var/lib/ephemeral-runner/toolcache/Python/',
+            '${PYTHON_TOOLCACHE_ARCH}.complete',
+            'chown -R runner:runner /var/lib/ephemeral-runner/toolcache',
+            'RUSTUP_INIT_VERSION="1.29.4"',
+            'CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup',
+            'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
         ):
             self.assertIn(token, ci_block)
         self.assertNotIn('usermod -aG docker runner', bake)
+        self.assertNotIn('SupplementaryGroups=docker', base_docker_block)
         self.assertNotIn('SupplementaryGroups=docker', ci_block)
         self.assertNotIn('systemctl enable docker.socket docker.service', bake)
         self.assertIn('cryptsetup mdadm', bake)
@@ -298,6 +337,7 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('rm -rf /var/lib/docker/*', bake)
         self.assertNotIn('download.docker.com/linux/debian', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
+        self.assertIn('worker-os.txt', bake)
         self.assertIn('toolchain-profile.txt', bake)
         self.assertIn('python-toolcache.txt', bake)
         self.assertIn('rustup-toolchain.txt', bake)

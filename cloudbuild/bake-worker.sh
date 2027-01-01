@@ -1,5 +1,5 @@
 #!/bin/bash
-# Invoked inside an explicitly authorized disposable Debian 12 image-build VM.
+# Invoked inside an explicitly authorized disposable Debian 12 or Ubuntu 24.04 image-build VM.
 set -euo pipefail
 umask 077
 test "$(id -u)" = 0
@@ -18,37 +18,66 @@ esac
 test "$(uname -m)" = "$EXPECTED_UNAME_M"
 test -f "$RUNNER_LOCKFILE"
 test ! -e /var/lib/ephemeral-runner
-case "${APT_SNAPSHOT:?fixed Debian snapshot timestamp required}" in
+WORKER_OS="${WORKER_OS:-debian-12}"
+case "$WORKER_OS" in
+  debian-12|ubuntu-24.04) ;;
+  *) echo "Invalid WORKER_OS: $WORKER_OS" >&2; exit 1 ;;
+esac
+test -r /etc/os-release
+# shellcheck disable=SC1091
+. /etc/os-release
+case "$WORKER_OS" in
+  debian-12)
+    test "${ID:-}" = "debian" && test "${VERSION_ID:-}" = "12"
+    ;;
+  ubuntu-24.04)
+    test "${ID:-}" = "ubuntu" && test "${VERSION_ID:-}" = "24.04"
+    ;;
+esac
+case "${APT_SNAPSHOT:?fixed APT snapshot timestamp required}" in
   [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
   *) exit 1 ;;
 esac
 WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"
 case "$WORKER_TOOLCHAIN_PROFILE" in
-  minimal|ci-docker) ;;
+  minimal|base-docker|ci-docker) ;;
   *) echo "Invalid WORKER_TOOLCHAIN_PROFILE: $WORKER_TOOLCHAIN_PROFILE" >&2; exit 1 ;;
 esac
 # No floating apt repository inputs. Authenticate Release metadata with the
-# Debian archive keyring supplied by the explicitly pinned GCE base image.
+# distribution archive keyring supplied by the explicitly pinned GCE base image.
 rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
-cat > /etc/apt/sources.list <<EOF
+if [ "$WORKER_OS" = "debian-12" ]; then
+  cat > /etc/apt/sources.list <<EOF
 deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/${APT_SNAPSHOT}/ bookworm main
 deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${APT_SNAPSHOT}/ bookworm-security main
 EOF
+  BASE_PACKAGES=(ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1 cryptsetup mdadm)
+else
+  cat > /etc/apt/sources.list <<EOF
+deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/ noble main universe
+deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/ noble-updates main universe
+deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/ noble-security main universe
+EOF
+  BASE_PACKAGES=(ca-certificates curl python3 git libicu74 libssl3t64 zlib1g libkrb5-3 liblttng-ust1t64 cryptsetup mdadm)
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1 cryptsetup mdadm
+apt-get install -y --no-install-recommends "${BASE_PACKAGES[@]}"
 getent passwd runner >/dev/null && exit 1
 useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/sbin/nologin runner
 install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
-if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
-  # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
+if [ "$WORKER_OS" = "ubuntu-24.04" ]; then
+  # Pre-create RUNNER_TOOL_CACHE inside ReadWritePaths=/var/lib/ephemeral-runner so
+  # actions/setup-python, setup-node, and setup-go download Ubuntu tool tarballs natively.
+  install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner/toolcache
+fi
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
+  # Generic rootless Docker and everyday CI CLI utilities using only the pinned snapshot.
   apt-get install -y --no-install-recommends \
-    docker.io uidmap slirp4netns dbus-user-session jq build-essential pkg-config libssl-dev clang lld llvm \
+    docker.io uidmap slirp4netns dbus-user-session jq \
     unzip zip xz-utils zstd bzip2 gnupg \
-    python3-yaml python3-venv python3-pip python-is-python3 \
-    protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev \
-    librocksdb-dev libclang-dev libsqlite3-dev sqlite3 libudev-dev libcurl4-openssl-dev zlib1g-dev \
-    skopeo gh cmake rsync patch file lsb-release openssh-client procps iproute2 dnsutils netcat-openbsd shellcheck wget
+    python3-venv python3-pip python-is-python3 \
+    gh rsync patch file lsb-release openssh-client procps iproute2 dnsutils netcat-openbsd wget
   # Keep host rootful docker.service/docker.socket disabled and runner out of the
   # host docker group; per-slot rootless docker-slot@.service provides isolation.
   if id -nG runner | tr ' ' '\n' | grep -qx docker; then
@@ -88,8 +117,8 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
       RUSTUP_INIT_SHA256="62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125"
       ;;
   esac
-  # Install pinned SHA-256-verified Docker CLI 28.5.2 (Debian 12 ships 20.10, which
-  # rejects relative bind mounts such as `docker run -v .:/tmp` used by actions like trufflehog).
+  # Install pinned SHA-256-verified Docker CLI 28.5.2 (supports relative bind mounts
+  # such as `docker run -v .:/tmp` consistently across distributions).
   DOCKER_CLI_VERSION="28.5.2"
   DOCKER_CLI_URL="https://download.docker.com/linux/static/stable/${DOCKER_CLI_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-cli.tgz "$DOCKER_CLI_URL"
@@ -107,6 +136,19 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
     install -m 0755 -o root -g root "/tmp/docker-rootless-extras/${bin}" "/usr/local/bin/${bin}"
   done
   rm -rf /tmp/docker-rootless-extras.tgz /tmp/docker-rootless-extras
+  if [ "$WORKER_OS" = "ubuntu-24.04" ]; then
+    # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor unless allowed.
+    install -d -m 0755 /etc/apparmor.d
+    cat > /etc/apparmor.d/usr.local.bin.rootlesskit <<'APPARMOR'
+abi <abi/4.0>,
+include <tunables/global>
+
+/usr/local/bin/rootlesskit flags=(unconfined) {
+  userns,
+}
+APPARMOR
+    chmod 0644 /etc/apparmor.d/usr.local.bin.rootlesskit
+  fi
   # Pre-create 16 isolated unprivileged system accounts (runner-docker-0..15) with
   # disjoint /etc/subuid and /etc/subgid ranges (100000 + i * 65536 : 65536).
   install -d -m 0755 /var/lib/ephemeral-docker
@@ -157,21 +199,31 @@ InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
 ReadWritePaths=/var/lib/ephemeral-runner -/run/ephemeral-docker
 DROPIN
   chmod 0644 /etc/systemd/system/one-job-worker.service.d/ci-docker.conf
-  # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
-  # because actions/python-versions does not publish Debian 12 tarballs.
-  PYTHON_TOOLCACHE_VERSION="3.12.16"
-  PYTHON_TOOLCACHE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-${PYTHON_TOOLCACHE_VERSION}%2B20261215-${PYTHON_TRIPLE}-install_only_stripped.tar.gz"
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/python-3.12.tar.gz "$PYTHON_TOOLCACHE_URL"
-  printf '%s  %s\n' "$PYTHON_TOOLCACHE_SHA256" /tmp/python-3.12.tar.gz | sha256sum -c -
   install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner/toolcache
-  install -d -m 0755 "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
-  tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
-  : > "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete"
-  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python" --version
-  "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python3" --version
-  chown -R runner:runner /var/lib/ephemeral-runner/toolcache
-  chmod -R go-w /var/lib/ephemeral-runner/toolcache
-  rm -f /tmp/python-3.12.tar.gz
+fi
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
+  # Opt-in extended native CI toolchain using only the pinned snapshot.
+  apt-get install -y --no-install-recommends \
+    build-essential pkg-config libssl-dev clang lld llvm \
+    python3-yaml protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev \
+    librocksdb-dev libclang-dev libsqlite3-dev sqlite3 libudev-dev libcurl4-openssl-dev zlib1g-dev \
+    skopeo cmake shellcheck
+  if [ "$WORKER_OS" = "debian-12" ]; then
+    # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
+    # because actions/python-versions does not publish Debian 12 tarballs.
+    PYTHON_TOOLCACHE_VERSION="3.12.16"
+    PYTHON_TOOLCACHE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-${PYTHON_TOOLCACHE_VERSION}%2B20261215-${PYTHON_TRIPLE}-install_only_stripped.tar.gz"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/python-3.12.tar.gz "$PYTHON_TOOLCACHE_URL"
+    printf '%s  %s\n' "$PYTHON_TOOLCACHE_SHA256" /tmp/python-3.12.tar.gz | sha256sum -c -
+    install -d -m 0755 "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
+    tar --no-same-owner --no-same-permissions -xzf /tmp/python-3.12.tar.gz --strip-components=1 -C "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}"
+    : > "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete"
+    "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python" --version
+    "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}/bin/python3" --version
+    chown -R runner:runner /var/lib/ephemeral-runner/toolcache
+    chmod -R go-w /var/lib/ephemeral-runner/toolcache
+    rm -f /tmp/python-3.12.tar.gz
+  fi
   # Pre-install pinned SHA-256-verified rustup + stable Rust toolchain inside ReadWritePaths.
   RUSTUP_INIT_VERSION="1.29.4"
   RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/${RUST_TRIPLE}/rustup-init"
@@ -205,11 +257,12 @@ cp "$RUNNER_LOCKFILE" /usr/share/one-job-worker/runner-release.json
 dpkg-query -W -f='${Package}\t${Version}\n' > /usr/share/one-job-worker/packages.tsv
 printf '%s\n' "$APT_SNAPSHOT" > /usr/share/one-job-worker/apt-snapshot.txt
 printf '%s\n' "$WORKER_ARCH" > /usr/share/one-job-worker/worker-arch.txt
+printf '%s\n' "$WORKER_OS" > /usr/share/one-job-worker/worker-os.txt
 printf '%s\n' "$WORKER_TOOLCHAIN_PROFILE" > /usr/share/one-job-worker/toolchain-profile.txt
-if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -f "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete" ]; then
+if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ "$WORKER_OS" = "debian-12" ] && [ -f "/var/lib/ephemeral-runner/toolcache/Python/${PYTHON_TOOLCACHE_VERSION}/${PYTHON_TOOLCACHE_ARCH}.complete" ]; then
   printf '%s  sha256:%s\n' "$PYTHON_TOOLCACHE_VERSION" "$PYTHON_TOOLCACHE_SHA256" > /usr/share/one-job-worker/python-toolcache.txt
 fi
-if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /usr/local/bin/docker ]; then
+if { [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; } && [ -x /usr/local/bin/docker ]; then
   {
     printf 'docker-cli %s  sha256:%s\n' "$DOCKER_CLI_VERSION" "$DOCKER_CLI_SHA256"
     /usr/local/bin/docker --version

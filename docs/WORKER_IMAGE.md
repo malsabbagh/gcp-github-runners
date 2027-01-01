@@ -8,14 +8,15 @@ Choose these approved build inputs; none is embedded in the repository:
 |---|---|
 | `PROJECT_ID`, `ZONE` | Authorized image-build project and zone |
 | `BUILD_SUBNETWORK`, `PRIVATE_POOL` | Private Cloud Build connectivity and approved egress |
-| `SOURCE_IMAGE` | Exact Debian 12 `projects/.../global/images/...` resource; no moving family |
+| `SOURCE_IMAGE` | Exact Debian 12 or Ubuntu 24.04 `projects/.../global/images/...` resource; no moving family |
 | `IMAGE_NAME` | New immutable worker image name |
-| `APT_SNAPSHOT` | Fixed authenticated Debian snapshot timestamp (`YYYYMMDDTHHMMSSZ`) |
+| `APT_SNAPSHOT` | Fixed authenticated APT snapshot timestamp (`YYYYMMDDTHHMMSSZ`) |
 | `PACKER_BUILDER_IMAGE` | Approved Packer/tooling image pinned to `@sha256` |
 | `BUILD_SERVICE_ACCOUNT` | Separate authorized image-build identity with reviewed image/VM permissions |
 | `_WORKER_ARCH` | Optional: `amd64` (default, `linux-x64` via `docker/runner-release.json`) or `arm64` (`linux-arm64` via `docker/runner-release-arm64.json`) |
+| `_WORKER_OS` | Optional: `debian-12` (default, `snapshot.debian.org` `bookworm`) or `ubuntu-24.04` (`snapshot.ubuntu.com` `noble`, `noble-updates`, `noble-security` for both `amd64` and `arm64`; enables native dynamic `actions/setup-python` / `setup-node` / `setup-go` downloads into `RUNNER_TOOL_CACHE` without rebaking and installs `/etc/apparmor.d/usr.local.bin.rootlesskit` for rootless Docker user namespaces) |
 | `_IMAGE_BUILDER_PROFILE` | Optional: `repository-default` (`amd64`), `bounded-on-demand-e2-1h` (`amd64`, `e2-standard-2`, `pd-balanced`), `bounded-on-demand-t2a-1h` (`arm64`, `t2a-standard-2`, `pd-balanced`), or `bounded-on-demand-c4a-1h` (`arm64`, `c4a-standard-2`, `hyperdisk-balanced`) |
-| `_WORKER_TOOLCHAIN_PROFILE` | Optional: `minimal` (default, no Docker/compilers) or `ci-docker` (adds pinned Debian snapshot `docker.io`, `uidmap`, `slirp4netns`, `dbus-user-session`, `jq`, `build-essential`, `pkg-config`, `libssl-dev`, `clang`, `lld`, `llvm`, `unzip`, `zip`, `xz-utils`, `zstd`, `bzip2`, `gnupg`, `python3-yaml`, `python3-venv`, `python3-pip`, `python-is-python3`, `protobuf-compiler`, `libprotobuf-dev`, `libsodium-dev`, `libsecp256k1-dev`, `libusb-1.0-0-dev`, `librocksdb-dev`, `libclang-dev`, `libsqlite3-dev`, `sqlite3`, `libudev-dev`, `libcurl4-openssl-dev`, `zlib1g-dev`, `skopeo`, `gh`, `cmake`, `rsync`, `patch`, `file`, `lsb-release`, `openssh-client`, `procps`, `iproute2`, `dnsutils`, `netcat-openbsd`, `shellcheck`, `wget`, per-slot rootless Docker systemd template `docker-slot@.service` with 16 isolated `runner-docker-0`..`runner-docker-15` accounts and disjoint subuid/subgid ranges, hardened drop-in `ci-docker.conf` keeping host `/run/docker.sock` and `/var/run/docker.sock` inaccessible, SHA-256-verified Python `3.12.16` in `/var/lib/ephemeral-runner/toolcache/Python/3.12.16/{x64,arm64}`, pinned SHA-256-verified Docker CLI `28.5.2` at `/usr/local/bin/docker` plus `docker-rootless-extras` `28.5.2` (`rootlesskit`, `dockerd-rootless.sh`, `dockerd-rootless-setuptool.sh`, `vpnkit`) and pinned SHA-256-verified `docker-compose` `v5.8.1` and `docker-buildx` `v0.39.1` under `/usr/local/lib/docker/cli-plugins/`, and SHA-256-verified `rustup-init` `1.29.4` + stable Rust toolchain with `rustfmt` and `clippy` in `/var/lib/ephemeral-runner/.cargo` and `/var/lib/ephemeral-runner/.rustup`) |
+| `_WORKER_TOOLCHAIN_PROFILE` | Optional: `minimal` (default, no Docker/compilers), `base-docker` (generic rootless Docker + CLI utilities: `docker.io`, `uidmap`, `slirp4netns`, `dbus-user-session`, `jq`, `unzip`, `zip`, `xz-utils`, `zstd`, `bzip2`, `gnupg`, `python3-venv`, `python3-pip`, `python-is-python3`, `gh`, `rsync`, `patch`, `file`, `lsb-release`, `openssh-client`, `procps`, `iproute2`, `dnsutils`, `netcat-openbsd`, `wget`, per-slot rootless Docker systemd template `docker-slot@.service` with 16 isolated `runner-docker-0`..`runner-docker-15` accounts and disjoint subuid/subgid ranges, hardened drop-in `ci-docker.conf`, pinned SHA-256-verified Docker CLI `28.5.2`, `docker-rootless-extras` `28.5.2`, `docker-compose` `v5.8.1`, and `docker-buildx` `v0.39.1`, plus Ubuntu 24.04 AppArmor profile when `_WORKER_OS=ubuntu-24.04`), or `ci-docker` (everything in `base-docker` plus native compilers/C headers/Rust and, on `debian-12` only, pre-populated SHA-256-verified Python `3.12.16` in `/var/lib/ephemeral-runner/toolcache/Python/3.12.16/{x64,arm64}`) |
 
 From the repository root, first create and verify a local source stage. These commands do not access GCP or download dependencies:
 
@@ -53,6 +54,15 @@ gcloud builds submit \
 ```
 
 Alternatively, `(cd "$IMAGE_SOURCE" && packer build cloudbuild/worker.pkr.hcl)` performs an authorized direct build from the same verified inputs. Do not use both as competing deployment routes.
+
+### Customizing toolchains without modifying this repository
+
+For external adopters and multi-repo deployments, keep the upstream worker image generic (`_WORKER_OS=ubuntu-24.04`, `_WORKER_TOOLCHAIN_PROFILE=base-docker`). On Ubuntu 24.04, `actions/setup-python`, `actions/setup-node`, and `actions/setup-go` download arbitrary tool versions dynamically into `/var/lib/ephemeral-runner/toolcache` (`RUNNER_TOOL_CACHE`), avoiding base-image rebuilds for runtime version bumps.
+
+To add project-specific compilers, headers, or SDKs without modifying `gcp-github-runners`, choose either:
+
+1. **Workflow `container:` jobs:** run your CI job inside your own container image on a `base-docker` worker.
+2. **Layered child Packer image:** derive an image in your own repository from an exact `gcp-github-runners` base worker image resource — see [`examples/custom-worker-image/`](../examples/custom-worker-image/README.md).
 
 ### Arm64 image baking (`linux-arm64`)
 

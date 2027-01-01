@@ -355,3 +355,35 @@ test('recoverAbsentAllocation still marks evidence when archive matches current 
     assert.equal(f.calls.build.length, 0);
   }
 });
+test('single-label requiredLabels hydrates routing-label-only jobs and rejects invalid configs', async () => {
+  const f = fixture();
+  const project = 'example-project'; const zone = 'example-region1-a';
+  const event = { repo_owner: 'example', repo_name: 'fixture', run_id: '1', job_id: '2', run_attempt: '1',
+    labels: ['fixture-route'] };
+  const allocation = identity(event);
+  f.records['job_provisioning/' + allocation.key].event = JSON.stringify(event);
+  const worker = 'worker@example-project.iam.gserviceaccount.com';
+  const broker = 'https://broker.example.invalid';
+  const firestore = { collection: name => ({ doc: id => name + '/' + id }), async runTransaction(callback) {
+    const writes = [];
+    const value = await callback({ get: async ref => ({ exists: Object.hasOwn(f.records, ref),
+      data: () => structuredClone(f.records[ref]) }), update: (ref, fields) => writes.push([ref, fields]) });
+    for (const [ref, fields] of writes) f.records[ref] = { ...f.records[ref], ...fields };
+    return value;
+  } };
+  const compute = { async get() { return [structuredClone(f.instance)]; } };
+  const cloudBuild = { async getBuild() { return [{ id: f.entry.buildId, projectId: project, status: 'FAILURE' }]; } };
+  const recovery = createAllocationRecovery({ firestore, compute, cloudBuild, project, zone,
+    repositoryOwner: 'example', repositoryName: 'fixture', workerServiceAccountEmail: worker,
+    workerServiceAccountUniqueId: '123456', brokerUrl: broker, bootstrapTTLms: f.ttl,
+    registeredLabels: ['self-hosted', 'linux', 'x64', 'fixture-route'],
+    requiredLabels: ['fixture-route'], routingLabel: 'fixture-route', identity, clock: () => f.createdMs + 10000 });
+  assert.deepEqual(await recovery.hydrateAllocation(allocation.key), { status: 'hydrated', reason: 'authoritative-incarnation-bound' });
+  for (const bad of [[], ['self-hosted'], ['linux'], ['fixture-route', 'missing']]) {
+    assert.throws(() => createAllocationRecovery({ firestore, compute, cloudBuild, project, zone,
+      repositoryOwner: 'example', repositoryName: 'fixture', workerServiceAccountEmail: worker,
+      workerServiceAccountUniqueId: '123456', brokerUrl: broker, bootstrapTTLms: f.ttl,
+      registeredLabels: ['self-hosted', 'linux', 'x64', 'fixture-route'],
+      requiredLabels: bad, routingLabel: 'fixture-route', identity, clock: () => f.createdMs + 10000 }), /RECOVERY_INPUT_INVALID/);
+  }
+});

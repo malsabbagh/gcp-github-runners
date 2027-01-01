@@ -121,9 +121,16 @@ test('public factory refuses label/configuration drift instead of building worke
   assert.equal(f.runtime.eligible({...queued,repo_owner:'EXAMPLE',repo_name:'REPOSITORY'}),true);
   assert.equal(f.runtime.eligible({...queued,labels:null}),false);
   for(const change of [{REQUIRED_RUNNER_LABELS:'null'},{REQUIRED_RUNNER_LABELS:JSON.stringify(['self-hosted','unregistered'])},
-    {REQUIRED_RUNNER_LABELS:JSON.stringify(['gcp-one-job'])},{REQUIRED_RUNNER_LABELS:JSON.stringify(['self-hosted'])}]){
+    {REQUIRED_RUNNER_LABELS:JSON.stringify([])},{REQUIRED_RUNNER_LABELS:JSON.stringify(['linux'])},{REQUIRED_RUNNER_LABELS:JSON.stringify(['self-hosted'])}]){
     const fixture=webhookFixture();Object.assign(fixture.environment,change);assert.throws(()=>fixture.runtime.eligible(queued));
   }
+  const singleLabel=webhookFixture();
+  singleLabel.environment.REQUIRED_RUNNER_LABELS=JSON.stringify(['gcp-one-job']);
+  assert.equal(singleLabel.runtime.eligible({...queued,labels:['gcp-one-job']}),true);
+  assert.equal(singleLabel.runtime.eligible({...queued,labels:['self-hosted','linux','x64','gcp-one-job']}),true);
+  assert.equal(singleLabel.runtime.eligible({...queued,labels:['self-hosted']}),false);
+  assert.equal(singleLabel.runtime.eligible({...queued,labels:['ubuntu-latest']}),false);
+  assert.equal(singleLabel.runtime.eligible({...queued,labels:['gcp-one-job','extra']}),false);
   for(const name of ['GITHUB_REPO_OWNER','GITHUB_REPO_NAME','CLOUDBUILD_SERVICE_ACCOUNT']){const fixture=webhookFixture();delete fixture.environment[name];assert.throws(()=>fixture.runtime.eligible(queued));}
 });
 
