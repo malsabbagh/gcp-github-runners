@@ -224,7 +224,7 @@
       "mode": "100644",
       "source_blob": "2b58ee888d2d68eb229e96507338f562af190551",
       "source_sha256": "96bbc44e882a97f1125e2379b40bb0b7d22f11e9b681dd50b0f88d4d71e58d5a",
-      "template_sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
+      "template_sha256": "8cd5bbae549c9a4062039df09b545aa797c99d3924420cdc3688080965437523",
       "configuration_inputs": [],
       "control_logic_changed": false,
       "relocation_adapter": null,
@@ -583,6 +583,21 @@
             "node_modules/semver": {
               "from": "7.7.2",
               "to": "7.8.6"
+            }
+          },
+          "direct_dependencies_changed": false
+        },
+        {
+          "pr": 108,
+          "pr_head": "670d0b0f2297f791161f4c95f2b64a6640b326cd",
+          "url": "https://github.com/malsabbagh/gcp-github-runners/pull/108",
+          "path": "cloud-functions/hybrid-cleanup-handler/package-lock.json",
+          "before_sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
+          "after_sha256": "8cd5bbae549c9a4062039df09b545aa797c99d3924420cdc3688080965437523",
+          "changed_packages": {
+            "node_modules/@grpc/grpc-js": {
+              "from": "1.14.5",
+              "to": "1.14.7"
             }
           },
           "direct_dependencies_changed": false
@@ -1163,7 +1178,7 @@
       "mode": "100644",
       "source_blob": "b121d7cee1a3dce794f7f15bd32bb329f970cddc",
       "source_sha256": "9d0e2cd29a5704bef0a1f88c13df11f7ab1c9a9b38c2966579152a5c76e81d09",
-      "template_sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
+      "template_sha256": "a5c38a95108fac2955d24807d80de6fe314bd8f7fb84f69c15eaeb36daee91e9",
       "configuration_inputs": [
         "PARITY_INPUT_115"
       ],
@@ -1578,6 +1593,25 @@
             "node_modules/semver": {
               "from": "7.7.2",
               "to": "7.8.6"
+            }
+          },
+          "direct_dependencies_changed": false
+        },
+        {
+          "pr": 108,
+          "pr_head": "670d0b0f2297f791161f4c95f2b64a6640b326cd",
+          "url": "https://github.com/malsabbagh/gcp-github-runners/pull/108",
+          "path": "package-lock.json",
+          "before_sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
+          "after_sha256": "a5c38a95108fac2955d24807d80de6fe314bd8f7fb84f69c15eaeb36daee91e9",
+          "changed_packages": {
+            "node_modules/@grpc/grpc-js": {
+              "from": "1.14.5",
+              "to": "1.14.7"
+            },
+            "node_modules/js-yaml": {
+              "from": "3.15.2",
+              "to": "3.15.3"
             }
           },
           "direct_dependencies_changed": false

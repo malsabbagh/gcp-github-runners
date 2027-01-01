@@ -4,7 +4,7 @@
   "locks": [
     {
       "path": "package-lock.json",
-      "sha256": "fba2669470f6ceeaa329b8d43ddaad1373fab46b98cd410f8bb5d227e04c598a",
+      "sha256": "7d21f134e6535a86bc0f7bcd4e3722c866f3d79fefa1ec4d51786e29f3298a7b",
       "role": "maintainer-and-runtime",
       "directRuntimeDeclarations": [
         {
@@ -809,7 +809,7 @@
     },
     {
       "path": "source-compatible/templates/package-lock.json",
-      "sha256": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
+      "sha256": "a5c38a95108fac2955d24807d80de6fe314bd8f7fb84f69c15eaeb36daee91e9",
       "role": "reference-only",
       "directRuntimeDeclarations": [
         {
@@ -1161,7 +1161,7 @@
     },
     {
       "path": "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json",
-      "sha256": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3",
+      "sha256": "8cd5bbae549c9a4062039df09b545aa797c99d3924420cdc3688080965437523",
       "role": "reference-only",
       "directRuntimeDeclarations": [
         {
