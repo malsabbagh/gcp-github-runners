@@ -82,6 +82,12 @@ output "project_role_members" {
 output "gcs_build_cache_members" {
   value = [for binding in google_storage_bucket_iam_member.controller_build_cache : binding.member]
 }
+output "gcs_build_cache_bindings" {
+  value = [for binding in google_storage_bucket_iam_member.controller_build_cache : {
+    bucket = binding.bucket
+    role   = binding.role
+  }]
+}
 output "role_permissions" {
   value = {
     controller  = tolist(google_project_iam_custom_role.controller_compute.permissions)

@@ -180,12 +180,14 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         // Retain known provider identity before rejecting material or deadlines.
         // The store accepts identity evidence only under the same durable claim.
         await store.recordBootstrapMintEvidence(request, claimId, material);
+        // Settle the bounded parallel cache token mint BEFORE commitBootstrapReceipt
+        // so there is zero async wait after commit that could strand JIT delivery.
+        const cacheOutcome = cacheTokenPromise ? await cacheTokenPromise : null;
         const mintedAt = saneNow(clock);
         if (mintedAt < claimed.claimedAtMs || !material ||
             typeof material.encodedJitConfig !== 'string' || !material.encodedJitConfig ||
             material.encodedJitConfig.length > 65536 ||
             !Number.isSafeInteger(material.releaseBeforeMs) || material.releaseBeforeMs <= mintedAt) {
-          if (cancelCacheTimer) cancelCacheTimer();
           throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
         }
         // Reinspect the live instance after async provider mint; status/incarnation
@@ -194,9 +196,8 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         const receipt = await store.commitBootstrapReceipt(request, freshIdentity, claimId,
           material, mintedAt);
         let gcsCache;
-        if (cacheTokenPromise) {
-          const outcome = await cacheTokenPromise;
-          if (outcome.error) {
+        if (cacheOutcome) {
+          if (cacheOutcome.error) {
             if (typeof logger === 'function') {
               logger({
                 event: 'gcs_cache_token_unavailable',
@@ -205,16 +206,16 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
               });
             }
           } else {
-            const accessToken = outcome.tokenResult?.accessToken;
-            const rawExpiry = outcome.tokenResult?.expiresAtMs;
+            const accessToken = cacheOutcome.tokenResult?.accessToken;
+            const rawExpiry = cacheOutcome.tokenResult?.expiresAtMs;
             if (typeof accessToken === 'string' && accessToken.length > 0 &&
                 accessToken.length <= 16384 && !/\s/.test(accessToken) &&
                 Number.isSafeInteger(rawExpiry)) {
               const expiresAtMs = Math.min(rawExpiry, material.releaseBeforeMs);
               if (expiresAtMs > mintedAt) {
                 gcsCache = {
-                  bucket: outcome.boundary.bucket,
-                  objectPrefix: outcome.boundary.objectPrefix,
+                  bucket: cacheOutcome.boundary.bucket,
+                  objectPrefix: cacheOutcome.boundary.objectPrefix,
                   accessToken,
                   expiresAtMs,
                 };

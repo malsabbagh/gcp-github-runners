@@ -234,7 +234,7 @@ test('broker rejects invalid gcsCacheBucket or non-function minter', () => {
   assert.ok(f.broker);
 });
 
-test('exchange overlaps cache token mint with mintJit and times out cleanly without stranding JIT', async () => {
+test('exchange overlaps cache token mint with mintJit and settles before commitBootstrapReceipt', async () => {
   const f = makeFixture({
     gcsCacheTokenTimeoutMs: 25,
     gcsCacheTokenMinter: () => new Promise(() => {}),
@@ -244,6 +244,56 @@ test('exchange overlaps cache token mint with mintJit and times out cleanly with
   assert.equal(res.encodedJitConfig, 'synthetic_jit_fixture');
   assert.equal(Object.hasOwn(res, 'gcsCache'), false);
   assert.equal(f.logs.some(e => e.event === 'gcs_cache_token_unavailable'), true);
+
+  const order = [];
+  const fOrder = createAllocationBootstrapBroker({
+    store: {
+      readBootstrapAllocation: async () => ({ allocationKey: 'a'.repeat(64) }),
+      claimBootstrap: async () => ({
+        repositoryOwner: 'example',
+        repositoryName: 'fixture',
+        name: 'fixture-worker',
+        registeredLabels: ['self-hosted', 'gcp-fast'],
+        bootstrapExpiresAtMs: 250000,
+        claimedAtMs: 100000,
+        profileName: 'fast',
+        repositoryId: '12345',
+      }),
+      recordBootstrapMintEvidence: async () => { order.push('evidence'); },
+      commitBootstrapReceipt: async () => {
+        order.push('commit');
+        return { allocationKey: 'a'.repeat(64), instanceId: '3', incarnation: '2026-10-05T00:00:00.000Z' };
+      },
+    },
+    verifyIdentity: async () => ({}),
+    github: {
+      mintJit: async () => {
+        order.push('mintJit');
+        return {
+          encodedJitConfig: 'synthetic_jit_fixture',
+          runnerId: 4,
+          runnerName: 'fixture-worker',
+          releaseBeforeMs: 200000,
+          providerExpiresAtMs: null,
+        };
+      },
+    },
+    clock: () => 100000,
+    jitProviderLifetimeQualified: true,
+    logger: () => {},
+    gcsCacheBucket: BUCKET,
+    runnerProfiles: [{ name: 'fast', enableGcsCache: true }],
+    gcsCacheTokenTimeoutMs: 5000,
+    gcsCacheTokenMinter: async () => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      order.push('cacheSettled');
+      return { accessToken: 'tok_before_commit', expiresAtMs: 180000 };
+    },
+  });
+  const rOrder = await fOrder.exchange(f.request, 'fixture');
+  assert.equal(rOrder.ok, true);
+  assert.equal(rOrder.gcsCache.accessToken, 'tok_before_commit');
+  assert.ok(order.indexOf('cacheSettled') < order.indexOf('commit'));
 
   // Verify mintJit failure cancels pending cache token timer cleanly.
   const fFail = createAllocationBootstrapBroker({

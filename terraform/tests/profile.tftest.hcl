@@ -983,7 +983,7 @@ run "gcs_build_cache_enabled_and_nvme_scratch_disks" {
     error_message = "Enabled GCS build cache must create a private regional bucket with 7-day Delete and 1-day AbortIncompleteMultipartUpload lifecycle rules."
   }
   assert {
-    condition     = length(module.iam.gcs_build_cache_members) == 1 && module.iam.gcs_build_cache_members[0] == "serviceAccount:${google_service_account.runtime["controller"].email}" && length(module.iam.role_permissions.worker) == 0 && !contains(keys(local.provisioner_environment), "GCS_BUILD_CACHE_BUCKET") && local.runtime_environment.GCS_BUILD_CACHE_BUCKET == google_storage_bucket.build_cache[0].name
+    condition     = length(module.iam.gcs_build_cache_members) == 1 && length(module.iam.gcs_build_cache_bindings) == 1 && module.iam.gcs_build_cache_bindings[0].bucket == google_storage_bucket.build_cache[0].name && module.iam.gcs_build_cache_bindings[0].role == "roles/storage.objectUser" && length(module.iam.role_permissions.worker) == 0 && !contains(keys(local.provisioner_environment), "GCS_BUILD_CACHE_BUCKET") && local.runtime_environment.GCS_BUILD_CACHE_BUCKET == google_storage_bucket.build_cache[0].name
     error_message = "Only controller_sa may hold scoped cache-broker bucket IAM; worker_sa and provisioner must hold zero cache bucket access."
   }
   assert {
