@@ -32,6 +32,8 @@ TOOL_CACHE = Path('/var/lib/ephemeral-runner/toolcache')
 CARGO_HOME = STATE / '.cargo'
 RUSTUP_HOME = STATE / '.rustup'
 DOCKER_SLOTS_ROOT = Path('/run/ephemeral-docker')
+DOCKER_CLI = Path('/usr/local/bin/docker')
+DOCKER_PRUNE_TIMEOUT_SECONDS = 15
 GCS_CACHE_TOKEN_FILENAME = '.gcs-cache-token'
 GCS_BUCKET_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$')
 GCS_PREFIX_RE = re.compile(r'^repos/[1-9][0-9]{0,15}/$')
@@ -230,14 +232,59 @@ def prepare_slot_toolcache(slot_state, base_toolcache):
     return slot_toolcache
 
 
-def cleanup_slot_mutable_dirs(slot_state):
+def _prune_slot_docker(slot_index, docker_slots_root=DOCKER_SLOTS_ROOT,
+                       docker_cli=DOCKER_CLI, run_fn=subprocess.run,
+                       timeout=DOCKER_PRUNE_TIMEOUT_SECONDS):
+    if not isinstance(slot_index, int) or isinstance(slot_index, bool) or slot_index < 0:
+        return
+    if docker_slots_root.is_symlink():
+        return
+    slot_dir = docker_slots_root / f'slot-{slot_index}'
+    sock_path = slot_dir / 'docker.sock'
+    if slot_dir.is_symlink() or sock_path.is_symlink():
+        return
+    try:
+        if not stat.S_ISSOCK(sock_path.lstat().st_mode):
+            return
+    except OSError:
+        return
+    cli_path = Path(docker_cli)
+    if cli_path.is_symlink() or not cli_path.is_file() or not os.access(cli_path, os.X_OK):
+        return
+    try:
+        run_fn(
+            [str(cli_path), '--host', f'unix://{sock_path}', 'system', 'prune', '-af', '--volumes'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def cleanup_slot_mutable_dirs(slot_state, slot_index=None, docker_slots_root=DOCKER_SLOTS_ROOT,
+                              docker_cli=DOCKER_CLI, run_fn=subprocess.run,
+                              prune_timeout=DOCKER_PRUNE_TIMEOUT_SECONDS):
     remove_gcs_cache_token(slot_state)
-    for name in ('_work', 'tmp'):
-        target = slot_state / name
+    targets = [slot_state / '_work', slot_state / 'tmp']
+    slot_runner_dir = slot_state / 'runner'
+    if not slot_runner_dir.is_symlink():
+        targets.append(slot_runner_dir / '_work')
+    for target in targets:
         if target.is_symlink() or not target.exists():
             continue
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)
+    if slot_index is not None:
+        _prune_slot_docker(
+            slot_index,
+            docker_slots_root=docker_slots_root,
+            docker_cli=docker_cli,
+            run_fn=run_fn,
+            timeout=prune_timeout,
+        )
 
 
 def read_worker_pool():
@@ -511,6 +558,15 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     child_env['PATH'] = ':'.join(path_entries)
     if is_multi:
         child_env['TMPDIR'] = str(prepare_slot_tmp_dir(slot_state))
+    else:
+        single_tmp = slot_state / 'tmp'
+        if not single_tmp.is_symlink() and single_tmp.is_dir():
+            try:
+                tmp_stat = single_tmp.stat()
+                if tmp_stat.st_uid == os.getuid() and not (tmp_stat.st_mode & 0o077):
+                    child_env['TMPDIR'] = str(single_tmp)
+            except OSError:
+                pass
     if _safe_owned_dir(TOOL_CACHE):
         if is_multi:
             child_env['RUNNER_TOOL_CACHE'] = str(prepare_slot_toolcache(slot_state, TOOL_CACHE))
@@ -576,7 +632,7 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             control.supervise(worker, child, broker_url, metadata, bounded,
                 opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
         finally:
-            cleanup_slot_mutable_dirs(slot_state)
+            cleanup_slot_mutable_dirs(slot_state, slot_index=slot_index)
     else:
         control.supervise(worker, child, broker_url, metadata, bounded,
             opener, marker)

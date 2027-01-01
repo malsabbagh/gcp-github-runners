@@ -110,6 +110,7 @@ def run_slot_capturing_env(worker, base, runner, docker_root, slot_index=0, runn
             patch.object(worker, 'CARGO_HOME', base / 'nonexistent-cargo'), \
             patch.object(worker, 'RUSTUP_HOME', base / 'nonexistent-rustup'), \
             patch.object(worker, 'DOCKER_SLOTS_ROOT', docker_root), \
+            patch.object(worker, 'DOCKER_CLI', base / 'no-docker'), \
             patch.object(worker, 'metadata', side_effect=fake_metadata), \
             patch.object(worker, 'bounded', side_effect=fake_bounded), \
             patch.object(worker.subprocess, 'Popen', side_effect=fake_popen), \

@@ -1,10 +1,11 @@
 # Fail-closed by design: when local NVMe SSDs are attached, aborting before
-# one-job-worker.service and docker.service prevents silently falling back to
-# unencrypted persistent boot-disk storage.
+# docker-slots-prep.service, docker-slot@.service, one-job-worker.service, and
+# docker.service prevents silently falling back to unencrypted persistent
+# boot-disk storage.
 [Unit]
 Description=Prepare encrypted ephemeral local NVMe scratch for runner slots
 After=local-fs.target systemd-udevd.service
-Before=one-job-worker.service docker.service
+Before=docker-slots-prep.service docker-slot@.service one-job-worker.service docker.service
 
 [Service]
 Type=oneshot

@@ -65,6 +65,9 @@ class WorkerProfileTests(unittest.TestCase):
             work = slot_state / '_work'
             work.mkdir()
             (work / 'artifact.bin').write_bytes(b'1234')
+            runner_work = slot_state / 'runner' / '_work'
+            runner_work.mkdir(parents=True)
+            (runner_work / 'build.obj').write_bytes(b'5678')
             tmp_dir = slot_state / 'tmp'
             tmp_dir.mkdir()
             (tmp_dir / 'scratch').write_text('temp')
@@ -76,15 +79,188 @@ class WorkerProfileTests(unittest.TestCase):
 
             worker.cleanup_slot_mutable_dirs(slot_state)
             self.assertFalse(work.exists())
+            self.assertFalse(runner_work.exists())
             self.assertFalse(tmp_dir.exists())
             self.assertTrue(consumed.is_file())
             self.assertTrue(exited.is_file())
             self.assertTrue(issued.is_file())
 
-            # Symlink _work must not follow and delete target outside slot.
+            # Symlink _work / runner/_work must not follow and delete target outside slot.
             work.symlink_to(outside)
+            runner_work.symlink_to(outside)
             worker.cleanup_slot_mutable_dirs(slot_state)
             self.assertTrue((outside / 'keep.txt').is_file())
+
+    def test_cleanup_slot_mutable_dirs_prunes_rootless_docker_best_effort(self):
+        import socket
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slot_state = root / 'slot-2'
+            slot_state.mkdir()
+            docker_root = root / 'run-docker'
+            sock_dir = docker_root / 'slot-2'
+            sock_dir.mkdir(parents=True)
+            sock_path = sock_dir / 'docker.sock'
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv.bind(str(sock_path))
+                fake_cli = root / 'docker'
+                fake_cli.write_text('#!/bin/sh\nexit 0\n')
+                fake_cli.chmod(0o755)
+                calls = []
+
+                def fake_run(argv, **kwargs):
+                    calls.append((list(argv), dict(kwargs)))
+                    return subprocess.CompletedProcess(argv, 0)
+
+                worker.cleanup_slot_mutable_dirs(
+                    slot_state,
+                    slot_index=2,
+                    docker_slots_root=docker_root,
+                    docker_cli=fake_cli,
+                    run_fn=fake_run,
+                    prune_timeout=15,
+                )
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(
+                    calls[0][0],
+                    [str(fake_cli), '--host', f'unix://{sock_path}', 'system', 'prune', '-af', '--volumes'],
+                )
+                self.assertEqual(calls[0][1]['timeout'], 15)
+                self.assertFalse(calls[0][1]['check'])
+
+                # TimeoutExpired and OSError are swallowed cleanly.
+                def raising_timeout(argv, **kwargs):
+                    raise subprocess.TimeoutExpired(argv, 15)
+
+                worker.cleanup_slot_mutable_dirs(
+                    slot_state, slot_index=2, docker_slots_root=docker_root,
+                    docker_cli=fake_cli, run_fn=raising_timeout,
+                )
+
+                # Symlinked docker CLI is skipped.
+                cli_link = root / 'docker-link'
+                cli_link.symlink_to(fake_cli)
+                calls.clear()
+                worker.cleanup_slot_mutable_dirs(
+                    slot_state, slot_index=2, docker_slots_root=docker_root,
+                    docker_cli=cli_link, run_fn=fake_run,
+                )
+                self.assertEqual(calls, [])
+
+                # Missing socket is skipped.
+                calls.clear()
+                worker.cleanup_slot_mutable_dirs(
+                    slot_state, slot_index=3, docker_slots_root=docker_root,
+                    docker_cli=fake_cli, run_fn=fake_run,
+                )
+                self.assertEqual(calls, [])
+
+                # Symlinked socket is skipped.
+                sym_dir = docker_root / 'slot-4'
+                sym_dir.mkdir()
+                (sym_dir / 'docker.sock').symlink_to(sock_path)
+                calls.clear()
+                worker.cleanup_slot_mutable_dirs(
+                    slot_state, slot_index=4, docker_slots_root=docker_root,
+                    docker_cli=fake_cli, run_fn=fake_run,
+                )
+                self.assertEqual(calls, [])
+            finally:
+                srv.close()
+
+    def test_single_runner_exports_tmpdir_only_when_safe_tmp_exists(self):
+        worker = load_worker()
+        now_ms = int(time.time() * 1000)
+        expires_ms = now_ms + 60000
+        alloc_key = 'c' * 64
+        res_token = '33333333-3333-4333-8333-333333333333'
+
+        def run_case(setup_tmp):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                base.chmod(0o700)
+                runner_dir = base / 'runner'
+                runner_dir.mkdir(mode=0o755)
+                runner = runner_dir / 'run.sh'
+                runner.write_text('#!/bin/sh\n')
+                setup_tmp(base)
+                captured = []
+
+                def fake_metadata(path):
+                    values = {
+                        'instance/name': 'runner-vm-1',
+                        'instance/id': '12345',
+                        'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                        'instance/attributes/allocation-key': alloc_key,
+                        'instance/attributes/reservation-token': res_token,
+                        'instance/attributes/repo-owner': 'example',
+                        'instance/attributes/repo-name': 'repo',
+                        'instance/attributes/run-id': '1',
+                        'instance/attributes/job-id': '2',
+                        'instance/attributes/run-attempt': '1',
+                        'instance/attributes/bootstrap-expires-at-ms': str(expires_ms),
+                        'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                    }
+                    return values[path]
+
+                def fake_bounded(_opener, request, limit=131072):
+                    op = request.headers.get('X-bootstrap-operation')
+                    if op == 'readiness':
+                        return b'{"ok":true,"ready":true}'
+                    return json.dumps({
+                        'ok': True, 'allocationKey': alloc_key, 'instanceId': '12345',
+                        'encodedJitConfig': 'AAAA', 'runnerId': 77, 'runnerName': 'runner-vm-1',
+                        'incarnation': '2026-10-05T00:00:00.000Z', 'releaseBeforeMs': expires_ms,
+                    }).encode()
+
+                fake_control = types.SimpleNamespace(supervise=lambda *a, **kw: None)
+                orig_spec_from_file = importlib.util.spec_from_file_location
+                orig_module_from_spec = importlib.util.module_from_spec
+
+                def fake_spec(name, location, *args, **kwargs):
+                    if name == 'worker_control':
+                        return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                    return orig_spec_from_file(name, location, *args, **kwargs)
+
+                def fake_mod(spec):
+                    if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                        return fake_control
+                    return orig_module_from_spec(spec)
+
+                with patch.object(worker, 'STATE', base), \
+                        patch.object(worker, 'RUNNER', runner), \
+                        patch.object(worker, 'TOOL_CACHE', base / 'no-tc'), \
+                        patch.object(worker, 'CARGO_HOME', base / 'no-cargo'), \
+                        patch.object(worker, 'RUSTUP_HOME', base / 'no-rustup'), \
+                        patch.object(worker, 'DOCKER_SLOTS_ROOT', base / 'no-docker'), \
+                        patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                        patch.object(worker, 'bounded', side_effect=fake_bounded), \
+                        patch.object(worker.subprocess, 'Popen', side_effect=lambda _cmd, **kw: captured.append(kw['env']) or types.SimpleNamespace(pid=1, wait=lambda: 0, poll=lambda: 0)), \
+                        patch.object(worker.signal, 'signal'), \
+                        patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
+                        patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod):
+                    rc = worker.run_slot(0, 1, None, [], threading.Lock(), register_signals=False)
+                self.assertEqual(rc, 0)
+                return base, captured[0]
+
+        _, env_absent = run_case(lambda b: None)
+        self.assertNotIn('TMPDIR', env_absent)
+
+        safe_base, env_safe = run_case(lambda b: (b / 'tmp').mkdir(mode=0o700))
+        self.assertEqual(env_safe.get('TMPDIR'), str(safe_base / 'tmp'))
+
+        _, env_world = run_case(lambda b: ((b / 'tmp').mkdir(mode=0o700), (b / 'tmp').chmod(0o777)))
+        self.assertNotIn('TMPDIR', env_world)
+
+        def setup_sym(b):
+            t = b / 'real-tmp'
+            t.mkdir(mode=0o700)
+            (b / 'tmp').symlink_to(t)
+
+        _, env_sym = run_case(setup_sym)
+        self.assertNotIn('TMPDIR', env_sym)
 
     def test_secondary_slot_rejects_mismatched_worker_pool_before_exchange(self):
         worker = load_worker()
@@ -224,14 +400,17 @@ const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook
 
             with patch.object(worker, 'STATE', base), \
                     patch.object(worker, 'RUNNER', runner), \
+                    patch.object(worker, 'DOCKER_CLI', base / 'no-docker'), \
                     patch.object(worker, 'metadata', side_effect=fake_metadata), \
                     patch.object(worker, 'bounded', side_effect=fake_bounded), \
                     patch.object(worker.subprocess, 'Popen', return_value=fake_child), \
                     patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
-                    patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod):
+                    patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod), \
+                    patch.object(worker, 'cleanup_slot_mutable_dirs', wraps=worker.cleanup_slot_mutable_dirs) as mock_cleanup:
                 rc = worker.run_slot(1, 2, threading.Event(), [], threading.Lock(), register_signals=False)
 
             self.assertEqual(rc, 0)
+            mock_cleanup.assert_called_once_with(base / 'slots' / 'slot-1', slot_index=1)
             self.assertEqual(operations, ['slot-readiness', 'exchange'])
             self.assertTrue((base / 'slots' / 'slot-1' / 'consumed-startup.json').is_file())
 
