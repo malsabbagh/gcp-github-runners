@@ -271,3 +271,108 @@ variable "allowed_repositories" {
     error_message = "allowed_repositories must not duplicate the primary repository or repeat an owner/repo or repository_id."
   }
 }
+
+variable "runner_profiles" {
+  type = map(object({
+    runner_routing_label             = string
+    required_runner_labels           = list(string)
+    registered_runner_labels         = list(string)
+    machine_type                     = string
+    worker_disk_size_gb              = number
+    worker_disk_type                 = optional(string, "pd-balanced")
+    architecture                     = optional(string, "x64")
+    max_runner_vms                   = number
+    runners_per_vm                   = number
+    worker_image                     = optional(string)
+    pilot_worker_max_runtime_seconds = optional(number)
+    runner_zones                     = optional(list(string))
+  }))
+  default     = {}
+  description = "Optional named runner pool profiles routed by distinct workflow_job labels. Empty preserves single-profile default behavior with zero template churn."
+
+  validation {
+    condition = length(var.runner_profiles) <= 8 && alltrue([
+      for name, _ in var.runner_profiles : can(regex("^[a-z][a-z0-9-]{1,15}$", name)) && name != "default"
+    ])
+    error_message = "runner_profiles supports up to 8 profiles with lowercase names (2-16 chars, not 'default')."
+  }
+
+  validation {
+    condition     = length(var.runner_profiles) == 0 || var.provisioning_transport == "cloud_run_direct"
+    error_message = "Non-empty runner_profiles requires provisioning_transport = \"cloud_run_direct\"."
+  }
+
+  validation {
+    condition     = length(var.runner_profiles) == 0 ? true : (var.max_runner_vms + sum([for p in values(var.runner_profiles) : p.max_runner_vms])) <= 250
+    error_message = "Aggregate max_runner_vms across default and all runner_profiles must not exceed 250."
+  }
+
+  validation {
+    condition = length(distinct(concat(
+      [lower(var.runner_routing_label)],
+      [for p in values(var.runner_profiles) : lower(p.runner_routing_label)]
+    ))) == 1 + length(var.runner_profiles)
+    error_message = "Every runner profile must have a unique runner_routing_label distinct from the default profile."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      length(p.registered_runner_labels) >= 2 &&
+      length(p.registered_runner_labels) <= 16 &&
+      length(p.required_runner_labels) >= 2 &&
+      length(distinct(p.registered_runner_labels)) == length(p.registered_runner_labels) &&
+      length(distinct(p.required_runner_labels)) == length(p.required_runner_labels) &&
+      alltrue([for label in p.registered_runner_labels : can(regex("^[A-Za-z0-9_-]{1,100}$", label))]) &&
+      contains(p.registered_runner_labels, "self-hosted") &&
+      contains(p.registered_runner_labels, p.runner_routing_label) &&
+      contains(p.required_runner_labels, "self-hosted") &&
+      contains(p.required_runner_labels, p.runner_routing_label) &&
+      alltrue([for label in p.required_runner_labels : contains(p.registered_runner_labels, label)]) &&
+      !contains(["self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"], lower(p.runner_routing_label))
+    ])
+    error_message = "Each runner profile must define valid non-empty registered and required labels including self-hosted and a dedicated routing label."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      contains(["x64", "arm64"], p.architecture) && (
+        p.architecture == "arm64"
+        ? (!contains([for l in p.registered_runner_labels : lower(l)], "x64") && !contains([for l in p.required_runner_labels : lower(l)], "x64"))
+        : (!contains([for l in p.registered_runner_labels : lower(l)], "arm64") && !contains([for l in p.required_runner_labels : lower(l)], "arm64") && !contains([for l in p.registered_runner_labels : lower(l)], "arm") && !contains([for l in p.required_runner_labels : lower(l)], "arm"))
+      )
+    ])
+    error_message = "Profile architecture must be x64 or arm64 and must not contain conflicting architecture labels."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      contains(["pd-balanced", "pd-standard", "pd-ssd", "hyperdisk-balanced"], p.worker_disk_type) &&
+      !(
+        (startswith(lower(p.machine_type), "c4a-") || startswith(lower(p.machine_type), "c4-")) &&
+        contains(["pd-balanced", "pd-standard"], p.worker_disk_type)
+      )
+    ])
+    error_message = "Gen4 machine types (c4-*, c4a-*) cannot use pd-balanced or pd-standard boot disks; use hyperdisk-balanced."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      p.worker_disk_size_gb >= 10 && p.worker_disk_size_gb <= 1024 && floor(p.worker_disk_size_gb) == p.worker_disk_size_gb &&
+      p.max_runner_vms >= 1 && p.max_runner_vms <= 250 && floor(p.max_runner_vms) == p.max_runner_vms &&
+      p.runners_per_vm >= 1 && p.runners_per_vm <= 16 && floor(p.runners_per_vm) == p.runners_per_vm &&
+      (p.worker_image == null ? true : can(regex("^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/global/images/[a-z][a-z0-9-]{0,61}[a-z0-9]$", p.worker_image))) &&
+      (p.pilot_worker_max_runtime_seconds == null ? true : (floor(p.pilot_worker_max_runtime_seconds) == p.pilot_worker_max_runtime_seconds && p.pilot_worker_max_runtime_seconds >= 30 && p.pilot_worker_max_runtime_seconds <= 1800)) &&
+      (p.runner_zones == null ? true : (
+        length(p.runner_zones) >= 1 &&
+        length(p.runner_zones) <= 8 &&
+        length(distinct(p.runner_zones)) == length(p.runner_zones) &&
+        alltrue([for z in p.runner_zones : can(regex("^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$", z)) && startswith(z, "${var.region}-") && length(z) == length(var.region) + 2])
+      ))
+    ])
+    error_message = "Each runner profile must use valid disk size (10-1024), max_runner_vms (1-250), runners_per_vm (1-16), exact worker_image, pilot runtime (30-1800), and same-region runner_zones."
+  }
+}

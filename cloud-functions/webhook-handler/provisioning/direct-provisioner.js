@@ -1,6 +1,12 @@
 'use strict';
 const crypto = require('node:crypto');
-const { createRepositoryScope, parseAllowedRepositories } = require('../../shared-domain/allocation-domain');
+const {
+  createRepositoryScope,
+  parseAllowedRepositories,
+  DEFAULT_PROFILE_NAME,
+  normalizeProfileName,
+  parseRunnerProfiles,
+} = require('../../shared-domain/allocation-domain');
 
 // Fixed UUID namespace for deterministic GCE insert requestIds (RFC 4122 UUIDv5).
 const REQUEST_ID_NAMESPACE = Buffer.from('6ba7b8109dad11d180b400c04fd430c8', 'hex');
@@ -99,7 +105,7 @@ function validatePilotProfile(resource, limit) {
   }
 }
 
-function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotWorkerMaxRuntimeSeconds }) {
+function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotWorkerMaxRuntimeSeconds, expectedPool }) {
   const properties = template?.properties;
   if (!properties || typeof properties !== 'object') throw new Error('PROVISIONER_TEMPLATE_INVALID');
   validatePilotProfile(properties, pilotWorkerMaxRuntimeSeconds);
@@ -132,6 +138,13 @@ function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotW
   if (inherited['runner-count'] !== String(runnersPerVm) || inherited['worker-profile'] !== expectedProfile) {
     throw new Error('PROVISIONER_TEMPLATE_INVALID');
   }
+  if (expectedPool && expectedPool !== DEFAULT_PROFILE_NAME && inherited['worker-pool'] !== expectedPool) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
+  if ((!expectedPool || expectedPool === DEFAULT_PROFILE_NAME) &&
+      inherited['worker-pool'] !== undefined && inherited['worker-pool'] !== DEFAULT_PROFILE_NAME) {
+    throw new Error('PROVISIONER_TEMPLATE_INVALID');
+  }
   const scheduling = properties.scheduling || {};
   if (scheduling.provisioningModel !== 'SPOT' || scheduling.instanceTerminationAction !== 'DELETE') {
     throw new Error('PROVISIONER_TEMPLATE_INVALID');
@@ -155,6 +168,8 @@ function validatePayload(body, { project, repoScope, clock }) {
     allocationKey, token, name, zone, runId, jobId, runAttempt = '1',
     runnersPerVm = 1, bootstrapExpiresAtMs, attempt = '1',
   } = body;
+  const profileName = normalizeProfileName(body.profileName);
+  const instanceTemplateName = body.instanceTemplateName;
   if (body.project !== project ||
       !repoScope.includes(body.repoOwner, body.repoName) ||
       !KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') ||
@@ -162,7 +177,9 @@ function validatePayload(body, { project, repoScope, clock }) {
       !POSITIVE_INT_RE.test(String(runId || '')) || !POSITIVE_INT_RE.test(String(jobId || '')) ||
       !POSITIVE_INT_RE.test(String(runAttempt)) || !POSITIVE_INT_RE.test(String(attempt)) ||
       !Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16 ||
-      !Number.isSafeInteger(bootstrapExpiresAtMs) || bootstrapExpiresAtMs <= clock()) {
+      !Number.isSafeInteger(bootstrapExpiresAtMs) || bootstrapExpiresAtMs <= clock() ||
+      !profileName ||
+      (instanceTemplateName !== undefined && (typeof instanceTemplateName !== 'string' || !NAME_RE.test(instanceTemplateName)))) {
     return null;
   }
   return {
@@ -170,6 +187,8 @@ function validatePayload(body, { project, repoScope, clock }) {
     repoOwner: body.repoOwner, repoName: body.repoName,
     runId: String(runId), jobId: String(jobId), runAttempt: String(runAttempt),
     runnersPerVm, bootstrapExpiresAtMs, attempt: String(attempt),
+    profileName,
+    ...(instanceTemplateName !== undefined ? { instanceTemplateName } : {}),
   };
 }
 
@@ -194,10 +213,40 @@ function createDirectProvisioner({
   allowedRepositories,
   pilotWorkerMaxRuntimeSeconds,
   runnerZones,
+  runnerProfiles = [],
   authenticate,
   clock = Date.now,
 } = {}) {
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
+  const templateAllowlist = new Map();
+  const profileByName = new Map();
+  if (typeof instanceTemplateName === 'string' && NAME_RE.test(instanceTemplateName)) {
+    const defaultEntry = Object.freeze({
+      name: DEFAULT_PROFILE_NAME,
+      instanceTemplateName,
+      zones: Array.isArray(runnerZones) ? runnerZones : [],
+      pilotWorkerMaxRuntimeSeconds,
+    });
+    templateAllowlist.set(instanceTemplateName, defaultEntry);
+    profileByName.set(DEFAULT_PROFILE_NAME, defaultEntry);
+  }
+  if (Array.isArray(runnerProfiles)) {
+    for (const p of runnerProfiles) {
+      if (!p || typeof p.name !== 'string' || typeof p.instanceTemplateName !== 'string') {
+        throw new Error('PROVISIONER_TEMPLATE_INVALID');
+      }
+      const entry = Object.freeze({
+        name: p.name,
+        instanceTemplateName: p.instanceTemplateName,
+        zones: Array.isArray(p.zones) ? p.zones : [],
+        pilotWorkerMaxRuntimeSeconds: p.pilotWorkerMaxRuntimeSeconds !== undefined
+          ? p.pilotWorkerMaxRuntimeSeconds : pilotWorkerMaxRuntimeSeconds,
+        ...(p.architecture ? { architecture: p.architecture } : {}),
+      });
+      templateAllowlist.set(p.instanceTemplateName, entry);
+      profileByName.set(p.name, entry);
+    }
+  }
   const poolRef = firestore.collection('provisioning_pools').doc('global');
   const jobRef = key => firestore.collection('job_provisioning').doc(key);
 
@@ -238,14 +287,30 @@ function createDirectProvisioner({
       return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_REQUEST' });
     }
     const requestId = deterministicRequestId(input.allocationKey, input.token, input.attempt);
+    const hasConfiguredProfiles = Array.isArray(runnerProfiles) && runnerProfiles.length > 0;
+    const expectedProfileEntry = profileByName.get(input.profileName);
+    const requestedTemplate = input.instanceTemplateName !== undefined
+      ? input.instanceTemplateName
+      : expectedProfileEntry?.instanceTemplateName;
+    if (!expectedProfileEntry || requestedTemplate !== expectedProfileEntry.instanceTemplateName) {
+      await markTerminalFailure(input.allocationKey, input.token);
+      return res.status(412).json({ ok: false, code: 'PROVISIONER_TEMPLATE_INVALID' });
+    }
+    const allowedProfile = requestedTemplate ? templateAllowlist.get(requestedTemplate) : null;
+    if (!allowedProfile || allowedProfile.name !== input.profileName) {
+      await markTerminalFailure(input.allocationKey, input.token);
+      return res.status(412).json({ ok: false, code: 'PROVISIONER_TEMPLATE_INVALID' });
+    }
+    const effectiveMaxRuntime = allowedProfile.pilotWorkerMaxRuntimeSeconds;
 
     let tpl;
     try {
-      const [template] = await instanceTemplates.get({ project, instanceTemplate: instanceTemplateName });
+      const [template] = await instanceTemplates.get({ project, instanceTemplate: requestedTemplate });
       tpl = validateTemplate(template, {
         workerServiceAccount,
         runnersPerVm: input.runnersPerVm,
-        pilotWorkerMaxRuntimeSeconds,
+        pilotWorkerMaxRuntimeSeconds: effectiveMaxRuntime,
+        expectedPool: allowedProfile.name,
       });
     } catch (_) {
       await markTerminalFailure(input.allocationKey, input.token);
@@ -262,6 +327,31 @@ function createDirectProvisioner({
           current.bootstrapExpiresAtMs !== input.bootstrapExpiresAtMs ||
           input.bootstrapExpiresAtMs <= clock()) {
         return 'rejected';
+      }
+      const currentProfile = normalizeProfileName(current.profileName);
+      if (!currentProfile || currentProfile !== allowedProfile.name) return 'rejected';
+      if (current.profileName !== undefined) {
+        if (typeof current.instanceTemplateName !== 'string' || current.instanceTemplateName !== requestedTemplate) {
+          return 'rejected';
+        }
+      } else {
+        if (current.instanceTemplateName !== undefined ||
+            allowedProfile.name !== DEFAULT_PROFILE_NAME ||
+            requestedTemplate !== instanceTemplateName) {
+          return 'rejected';
+        }
+      }
+      if (job.event !== undefined) {
+        let ev;
+        try { ev = JSON.parse(job.event); } catch (_) { return 'rejected'; }
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev) ||
+            String(ev.repo_owner || '').toLowerCase() !== input.repoOwner.toLowerCase() ||
+            String(ev.repo_name || '').toLowerCase() !== input.repoName.toLowerCase() ||
+            String(ev.run_id || '') !== input.runId ||
+            String(ev.job_id || '') !== input.jobId ||
+            String(ev.run_attempt || '1') !== input.runAttempt) {
+          return 'rejected';
+        }
       }
       if (!['submitting', 'pending'].includes(current.state)) return 'rejected';
       if (current.creationStarted === true) {
@@ -295,10 +385,17 @@ function createDirectProvisioner({
       'bootstrap-expires-at-ms': String(input.bootstrapExpiresAtMs),
       'worker-profile': tpl.expectedProfile,
       'runner-count': String(input.runnersPerVm),
+      ...(allowedProfile.name !== DEFAULT_PROFILE_NAME ? { 'worker-pool': allowedProfile.name } : {}),
     };
     const instanceResource = {
       name: input.name,
-      labels: { purpose: 'github-runner', allocation: input.allocationKey.slice(0, 40) },
+      labels: {
+        purpose: 'github-runner',
+        allocation: input.allocationKey.slice(0, 40),
+        ...(hasConfiguredProfiles || allowedProfile.name !== DEFAULT_PROFILE_NAME
+          ? { 'worker-pool': allowedProfile.name }
+          : {}),
+      },
       metadata: { items: Object.entries(metadata).map(([key, value]) => ({ key, value })) },
       networkInterfaces: [{ subnetwork: tpl.subnetwork }],
       serviceAccounts: [{ email: workerServiceAccount, scopes: [] }],
@@ -306,15 +403,16 @@ function createDirectProvisioner({
         provisioningModel: 'SPOT',
         instanceTerminationAction: 'DELETE',
         automaticRestart: false,
-        ...(pilotWorkerMaxRuntimeSeconds === undefined ? {} : {
-          maxRunDuration: { seconds: String(pilotWorkerMaxRuntimeSeconds), nanos: 0 },
+        ...(effectiveMaxRuntime === undefined ? {} : {
+          maxRunDuration: { seconds: String(effectiveMaxRuntime), nanos: 0 },
         }),
       },
     };
 
     const candidateZones = [input.zone];
-    if (Array.isArray(runnerZones)) {
-      for (const z of runnerZones) {
+    const fallbackZones = allowedProfile.zones?.length ? allowedProfile.zones : runnerZones;
+    if (Array.isArray(fallbackZones)) {
+      for (const z of fallbackZones) {
         if (typeof z === 'string' && !candidateZones.includes(z)) candidateZones.push(z);
       }
     }
@@ -332,7 +430,7 @@ function createDirectProvisioner({
         const [response] = await compute.insert({
           project,
           zone: candidateZone,
-          sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${instanceTemplateName}`,
+          sourceInstanceTemplate: tpl.selfLink || `projects/${project}/global/instanceTemplates/${requestedTemplate}`,
           requestId: zoneRequestId,
           instanceResource,
         });
@@ -469,6 +567,9 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     runnerZones: environment.RUNNER_ZONES_JSON
       ? require('../runtime/infrastructure-config').parseRunnerZones(environment, environment.DEFAULT_ZONE)
       : undefined,
+    runnerProfiles: environment.RUNNER_PROFILES_JSON !== undefined
+      ? parseRunnerProfiles(environment, { mode: 'provisioner' })
+      : [],
     authenticate,
   });
 }

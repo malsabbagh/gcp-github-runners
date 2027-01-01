@@ -3,7 +3,7 @@ const safe = reason => new Error(reason);
 const {isDeepStrictEqual} = require('node:util');
 const {knownReceipt, terminalProof, binding} = require('./allocation-lifecycle');
 const {issuedBinding, canonicalActual} = require('../webhook-handler/worker-control/actual-job-association');
-const {isMultiRunnerEntry} = require('../shared-domain/allocation-domain');
+const {isMultiRunnerEntry, DEFAULT_PROFILE_NAME, normalizeProfileName} = require('../shared-domain/allocation-domain');
 // Imported by the controller identity's authenticated retirement endpoint.
 // Cleanup/worker identities cannot supply their own provider or state objects.
 // All durable writes use the existing allocation pool and job record.
@@ -57,10 +57,26 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     });
   }
   const isMultiRunner = isMultiRunnerEntry;
+  function sameProfile(a, b) {
+    if (!a || !b) return false;
+    const aHasExplicit = a.profileName !== undefined;
+    const bHasExplicit = b.profileName !== undefined;
+    if (aHasExplicit !== bHasExplicit) return false;
+    const pa = normalizeProfileName(a.profileName);
+    const pb = normalizeProfileName(b.profileName);
+    if (!pa || !pb || pa !== pb) return false;
+    if (a.instanceTemplateName !== undefined || b.instanceTemplateName !== undefined) {
+      return typeof a.instanceTemplateName === 'string' && a.instanceTemplateName.length > 0 &&
+        a.instanceTemplateName === b.instanceTemplateName;
+    }
+    // Only legacy single-profile entries (neither profileName nor template set) may omit both.
+    return !aHasExplicit && pa === DEFAULT_PROFILE_NAME;
+  }
   function sameVm(a, b) {
     return a && b && a.zone === b.zone && a.name === b.name &&
       a.project === b.project && a.instanceId === b.instanceId &&
-      a.instanceCreationTimestamp === b.instanceCreationTimestamp;
+      a.instanceCreationTimestamp === b.instanceCreationTimestamp &&
+      sameProfile(a, b);
   }
   function siblingSlots(entries, key, entry) {
     if (!entries || !isMultiRunner(entry)) return [];
@@ -71,7 +87,8 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (!entries) return [];
     return Object.entries(entries).filter(([otherKey, other]) =>
       otherKey !== key && other && other.zone === entry.zone &&
-      other.name === entry.name && other.project === entry.project);
+      other.name === entry.name && other.project === entry.project &&
+      sameProfile(other, entry));
   }
   function unbootstrappedRequestShape(r) {
     return r && /^[a-f0-9]{64}$/.test(r.key || '') && /^[A-Za-z0-9_-]{16,128}$/.test(r.token || '') &&
@@ -135,6 +152,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'TERMINATED'].includes(vm.status) &&
         vm.zone?.split('/').pop() === entry.zone &&
         vm.labels?.purpose === 'github-runner' &&
+        (metadata['worker-pool'] || DEFAULT_PROFILE_NAME) === normalizeProfileName(entry.profileName) &&
         metadata['allocation-key'] === entry.hostAllocationKey &&
         metadata['vm-id'] === entry.name &&
         metadata['worker-profile'] === 'trusted-private-multi-runner' &&
@@ -158,6 +176,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'TERMINATED'].includes(vm.status) &&
       vm.zone?.split('/').pop() === entry.zone &&
       vm.labels?.purpose === 'github-runner' &&
+      (metadata['worker-pool'] || DEFAULT_PROFILE_NAME) === normalizeProfileName(entry.profileName) &&
       metadata['allocation-key'] === key &&
       tokenMatches;
   }
@@ -222,6 +241,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     return String(vm.id) === entry.instanceId && vm.name === entry.name &&
       vm.creationTimestamp === entry.instanceCreationTimestamp && statuses.includes(vm.status) &&
       vm.zone?.split('/').pop() === entry.zone && vm.labels?.purpose === 'github-runner' &&
+      (metadata['worker-pool'] || DEFAULT_PROFILE_NAME) === normalizeProfileName(entry.profileName) &&
       ownershipMatch;
   }
   function completed(state) {
@@ -1012,6 +1032,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
           instanceAbsent: !txHasSiblings || initial.absent,
           ...(txHasSiblings ? {sharedVmRetained: true, slotIndex: current.slotIndex} : {}),
           reason: finalCheck.demandClosed ? 'claimed_demand_done' : 'claimed_bootstrap_expired',
+          ...(current.profileName ? {profileName: current.profileName} : {}),
           allocation: current,
           retiredAtMs: now,
         });

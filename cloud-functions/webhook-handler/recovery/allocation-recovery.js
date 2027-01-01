@@ -5,7 +5,7 @@
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
 const { validRoutingLabels } = require('../admission/runner-labels');
-const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
+const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function problem() { throw new Error('RECOVERY_INPUT_INVALID'); }
@@ -79,9 +79,31 @@ function mirroredBootstrap(entry, job) {
 
 function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail, workerServiceAccountUniqueId,
-  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, identity, clock = Date.now }) {
+  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, runnerProfiles = [], identity, clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
+  const profileMap = new Map();
+  if (Array.isArray(runnerProfiles)) {
+    for (const p of runnerProfiles) {
+      if (p && typeof p.name === 'string') profileMap.set(p.name, p);
+    }
+  }
+  function profileForEntry(entry) {
+    const profileName = normalizeProfileName(entry?.profileName);
+    if (!profileName) problem();
+    if (profileName === DEFAULT_PROFILE_NAME) {
+      return { name: DEFAULT_PROFILE_NAME, registeredLabels, routingLabel, zones: allowedZones };
+    }
+    const p = profileMap.get(profileName);
+    if (!p) problem();
+    if (entry.instanceTemplateName !== undefined && entry.instanceTemplateName !== p.instanceTemplateName) problem();
+    return {
+      name: p.name,
+      registeredLabels: p.registeredRunnerLabels,
+      routingLabel: p.routingLabel,
+      zones: new Set(Array.isArray(p.zones) && p.zones.length ? p.zones : [...allowedZones]),
+    };
+  }
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
       !compute || typeof compute.get !== 'function' || !cloudBuild || typeof cloudBuild.getBuild !== 'function' ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(zone) ||
@@ -113,8 +135,10 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const entries = decode(pool.entries); const entry = entries[key];
     if (!object(entry)) return null;
     if (!ENTRY_STATES.has(entry.state) || typeof entry.name !== 'string' ||
-        !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) || !allowedZones.has(entry.zone) ||
+        !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) ||
         typeof entry.token !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.token) || typeof job.done !== 'boolean') problem();
+    const profile = profileForEntry(entry);
+    if (!profile.zones.has(entry.zone)) problem();
     if (entry.project !== undefined && entry.project !== project) problem();
     if (entry.buildId !== undefined && (typeof entry.buildId !== 'string' || !entry.buildId || entry.buildId.length > 256)) problem();
     const event = decode(job.event); const allocation = identify(event);
@@ -128,8 +152,8 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
           (typeof entry.repoOwner !== 'string' || typeof entry.repoName !== 'string' ||
            entry.repoOwner.toLowerCase() !== event.repo_owner.toLowerCase() ||
            entry.repoName.toLowerCase() !== event.repo_name.toLowerCase())) ||
-        !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(routingLabel) ||
-        event.labels.some(label => typeof label !== 'string' || !registeredLabels.includes(label))) problem();
+        !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(profile.routingLabel) ||
+        event.labels.some(label => typeof label !== 'string' || !profile.registeredLabels.includes(label))) problem();
     const scoped = repoScope.find(event.repo_owner, event.repo_name);
     for (const field of ['repositoryId', 'appId', 'installationId']) {
       if (entry[field] !== scoped?.[field]) problem();
@@ -137,7 +161,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const binding = { owner: event.repo_owner, repo: event.repo_name,
       runId: positive(event.run_id), jobId: positive(event.job_id),
       attempt: positive(event.run_attempt === undefined ? '1' : event.run_attempt) };
-    return { key, entries, entry, job, binding, fingerprint: canonical({ entry, job }) };
+    return { key, entries, entry, job, binding, profile, fingerprint: canonical({ entry, job }) };
   }
   const snapshot = key => firestore.runTransaction(tx => read(tx, key));
   function expectedOwnership(state, expected) {
@@ -188,6 +212,9 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
       'run-attempt': b.attempt, 'vm-id': e.name, 'allocation-broker-url': brokerUrl,
       'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile };
     for (const [key, value] of Object.entries(expected)) if (attrs.get(key) !== value) problem();
+    const expectedPool = normalizeProfileName(e.profileName);
+    const actualPool = attrs.has('worker-pool') ? attrs.get('worker-pool') : DEFAULT_PROFILE_NAME;
+    if (actualPool !== expectedPool) problem();
     if (e.reusedVm === true && runnersPerVm > 1) {
       const vmOwner = attrs.get('repo-owner');
       const vmRepo = attrs.get('repo-name');
@@ -220,7 +247,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
         receipt.expiresAtMs === current.entry.bootstrapExpiresAtMs && receipt.mintOutcome === 'observed' &&
         Number.isSafeInteger(receipt.runnerId) && receipt.runnerId > 0 &&
         receipt.runnerName === (current.entry.runnerName || current.entry.name) &&
-        validRoutingLabels(receipt.runnerLabels, routingLabel);
+        validRoutingLabels(receipt.runnerLabels, current.profile.routingLabel);
       const next = { ...current.entry, state: known ? 'orphaned' : 'unknown', recovery: {
         version: 1, state: known ? 'orphaned' : 'unknown', reason,
         instanceId: current.entry.instanceId || null,

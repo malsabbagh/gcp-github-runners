@@ -558,7 +558,10 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             }
             def metadata(path):
                 if path.startswith('instance/attributes/'):
-                    return attrs[path.split('/')[-1]]
+                    key = path.split('/')[-1]
+                    if key not in attrs:
+                        raise urllib.error.HTTPError(path, 404, 'Not Found', {}, None)
+                    return attrs[key]
                 if path == 'instance/id':
                     return '3'
                 if path == 'instance/name':
@@ -669,7 +672,10 @@ class MultiRunnerBootstrapTests(unittest.TestCase):
             }
             def metadata(path):
                 if path.startswith('instance/attributes/'):
-                    return attrs[path.split('/')[-1]]
+                    key = path.split('/')[-1]
+                    if key not in attrs:
+                        raise urllib.error.HTTPError(path, 404, 'Not Found', {}, None)
+                    return attrs[key]
                 if path == 'instance/id':
                     return '3'
                 if path == 'instance/name':

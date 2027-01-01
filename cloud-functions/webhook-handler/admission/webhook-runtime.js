@@ -11,7 +11,12 @@ const { createAllocationRecovery } = require("../recovery/allocation-recovery");
 const { readInfrastructureConfiguration, validateConfiguration } = require("../runtime/infrastructure-config");
 const { readBootstrapConfiguration } = require("../bootstrap/bootstrap-runtime");
 const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = require("./github-app-runner-adapter");
-const { createRepositoryScope, parseAllowedRepositories } = require("../../shared-domain/allocation-domain");
+const {
+  createRepositoryScope,
+  parseAllowedRepositories,
+  DEFAULT_PROFILE_NAME,
+  resolveRunnerProfile,
+} = require("../../shared-domain/allocation-domain");
 
 
 function createWebhookRuntime({environment = process.env, infrastructureConfig, clients = {}} = {}) {
@@ -44,6 +49,7 @@ const EVENTS_COLLECTION = INFRASTRUCTURE_CONFIG.EVENTS_COLLECTION;
 // Configuration
 const MAX_RUNNER_VMS = INFRASTRUCTURE_CONFIG.MAX_RUNNER_VMS;
 const RUNNERS_PER_VM = INFRASTRUCTURE_CONFIG.RUNNERS_PER_VM;
+const runnerProfiles = INFRASTRUCTURE_CONFIG.RUNNER_PROFILES || [];
 const repoScope = createRepositoryScope(
   environment.ALLOWED_REPOS_JSON !== undefined
     ? parseAllowedRepositories(environment, { requireAppConfig: false })
@@ -180,6 +186,7 @@ const dispatcher = createProvisionerDispatcher({
   allowedOwner: environment.GITHUB_REPO_OWNER,
   allowedRepo: environment.GITHUB_REPO_NAME,
   allowedRepositories: repoScope.entries,
+  runnerProfiles,
   registeredLabels: () => registeredLabels(),
   requiredLabels: () => requiredLabels(),
   routingLabel: environment.RUNNER_ROUTING_LABEL,
@@ -211,11 +218,32 @@ function requiredLabels() {
       !labels.every(v => registered.includes(v))) throw new Error("Invalid required labels");
   return labels;
 }
+function getDefaultProfile() {
+  return Object.freeze({
+    name: DEFAULT_PROFILE_NAME,
+    instanceTemplateName: INSTANCE_TEMPLATE_NAME,
+    routingLabel: environment.RUNNER_ROUTING_LABEL,
+    requiredRunnerLabels: requiredLabels(),
+    registeredRunnerLabels: registeredLabels(),
+    maxRunnerVms: MAX_RUNNER_VMS,
+    runnersPerVm: RUNNERS_PER_VM,
+    zones: INFRASTRUCTURE_CONFIG.RUNNER_ZONES || [DEFAULT_ZONE],
+    ...(INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS !== undefined
+      ? { pilotWorkerMaxRuntimeSeconds: INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS } : {}),
+  });
+}
+function resolveProfile(event) {
+  if (!Array.isArray(event?.labels)) return null;
+  return resolveRunnerProfile(event.labels, runnerProfiles, getDefaultProfile());
+}
 function eligible(event) {
   if (!environment.GITHUB_REPO_OWNER || !environment.GITHUB_REPO_NAME || !environment.CLOUDBUILD_SERVICE_ACCOUNT) throw new Error("Missing managed provisioning configuration");
+  if (!repoScope.includes(event.repo_owner, event.repo_name) || !Array.isArray(event.labels)) return false;
+  if (runnerProfiles.length > 0) {
+    return Boolean(resolveProfile(event));
+  }
   const registered = registeredLabels();
-  return repoScope.includes(event.repo_owner, event.repo_name) &&
-    Array.isArray(event.labels) && event.labels.every(label => registered.includes(label)) &&
+  return event.labels.every(label => registered.includes(label)) &&
     requiredLabels().every(label => event.labels.includes(label));
 }
 const repositoryAdapters = new Map();
@@ -261,6 +289,7 @@ const recovery = createAllocationRecovery({ firestore, compute: computeClient, c
   zones: INFRASTRUCTURE_CONFIG.RUNNER_ZONES,
   repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME,
   allowedRepositories: repoScope.entries,
+  runnerProfiles,
   workerServiceAccountEmail: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
   workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
   brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
@@ -268,6 +297,9 @@ const recovery = createAllocationRecovery({ firestore, compute: computeClient, c
   registeredLabels: registeredLabels(), routingLabel: environment.RUNNER_ROUTING_LABEL });
 const coreProvisioning = coordinator({ firestore, cloudBuild, compute: computeClient, recovery,
   project: PROJECT_ID, zone: DEFAULT_ZONE, limit: MAX_RUNNER_VMS, runnersPerVm: RUNNERS_PER_VM,
+  instanceTemplateName: INSTANCE_TEMPLATE_NAME,
+  runnerProfiles,
+  resolveProfile: runnerProfiles.length > 0 ? resolveProfile : null,
   allowedRepositories: repoScope.entries,
   workerServiceAccountEmail: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
   workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
@@ -453,6 +485,7 @@ async function webhookHandler(req, res) {
       return res.status(200).send("Event received but no action required");
     }
   } catch (error) {
+    if (error.code === 'RUNNER_PROFILE_AMBIGUOUS') return res.status(409).send('Ambiguous runner profile match');
     if (error.code === 'REPOSITORY_DENIED') return res.status(200).send('Repository not eligible for new demand');
     if (error.code === 'REPOSITORY_UNAVAILABLE') return res.status(503).send('Repository verification requires retry');
     console.error("Error processing webhook:");
@@ -461,6 +494,6 @@ async function webhookHandler(req, res) {
 }
 
 
-return {webhookHandler, verifySignature, createVMInstance, isEventProcessed, markEventProcessed, processWorkflowJobEvent, processWorkflowRunEvent, clients: {cloudBuild, compute: computeClient, secretManager, firestore}, infrastructureConfig: INFRASTRUCTURE_CONFIG, registeredLabels: registeredLabels(),provisioning,eligible,authorizeDemand};
+return {webhookHandler, verifySignature, createVMInstance, isEventProcessed, markEventProcessed, processWorkflowJobEvent, processWorkflowRunEvent, clients: {cloudBuild, compute: computeClient, secretManager, firestore}, infrastructureConfig: INFRASTRUCTURE_CONFIG, registeredLabels: registeredLabels(),provisioning,eligible,authorizeDemand,resolveProfile};
 }
 module.exports = {createWebhookRuntime};

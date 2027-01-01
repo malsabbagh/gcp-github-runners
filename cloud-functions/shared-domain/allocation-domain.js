@@ -12,6 +12,156 @@ const REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const POSITIVE_ID_RE = /^[1-9][0-9]{0,15}$/;
 const PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const SECRET_VERSION_SUFFIX_RE = /^projects\/([a-z][a-z0-9-]{4,28}[a-z0-9])\/secrets\/[A-Za-z0-9_-]{1,255}\/versions\/[1-9][0-9]{0,17}$/;
+const DEFAULT_PROFILE_NAME = 'default';
+const PROFILE_NAME_RE = /^[a-z][a-z0-9-]{1,15}$/;
+const PROFILE_TEMPLATE_RE = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const PROFILE_ZONE_RE = /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/;
+const PROFILE_LABEL_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const PROFILE_ARCH_SET = new Set(['x64', 'arm64']);
+const RESERVED_ROUTING_LABELS = new Set(['self-hosted', 'linux', 'windows', 'macos', 'x64', 'arm', 'arm64']);
+const FORBIDDEN_PROVISIONER_PROFILE_KEYS = ['privateKeyVersion', 'webhookSecretVersion', 'appId', 'installationId', 'runnerGroupId'];
+
+function normalizeProfileName(value) {
+  if (value === undefined || value === null || value === '' || value === DEFAULT_PROFILE_NAME) {
+    return DEFAULT_PROFILE_NAME;
+  }
+  return typeof value === 'string' && PROFILE_NAME_RE.test(value) ? value : null;
+}
+
+function validateLabelList(labels, routingLabel) {
+  if (!Array.isArray(labels) || labels.length < 2 || labels.length > 16 || new Set(labels).size !== labels.length) {
+    return false;
+  }
+  if (!labels.every(label => typeof label === 'string' && PROFILE_LABEL_RE.test(label))) {
+    return false;
+  }
+  return labels.includes('self-hosted') && labels.includes(routingLabel);
+}
+
+function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
+  if (mode !== 'controller' && mode !== 'provisioner') throw new Error('Invalid RUNNER_PROFILES_JSON');
+  if (env.RUNNER_PROFILES_JSON === undefined || env.RUNNER_PROFILES_JSON === '') {
+    return Object.freeze([]);
+  }
+  let parsed;
+  try { parsed = JSON.parse(env.RUNNER_PROFILES_JSON); } catch (_) { throw new Error('Invalid RUNNER_PROFILES_JSON'); }
+  if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 8) {
+    throw new Error('Invalid RUNNER_PROFILES_JSON');
+  }
+  const region = typeof env.DEFAULT_ZONE === 'string' && PROFILE_ZONE_RE.test(env.DEFAULT_ZONE)
+    ? env.DEFAULT_ZONE.slice(0, env.DEFAULT_ZONE.lastIndexOf('-'))
+    : null;
+  const seenNames = new Set();
+  const seenTemplates = new Set();
+  const seenRouting = new Set();
+  if (mode === 'controller' && typeof env.RUNNER_ROUTING_LABEL === 'string' && env.RUNNER_ROUTING_LABEL) {
+    seenRouting.add(env.RUNNER_ROUTING_LABEL.toLowerCase());
+  }
+  if (typeof env.INSTANCE_TEMPLATE_NAME === 'string' && env.INSTANCE_TEMPLATE_NAME) {
+    seenTemplates.add(env.INSTANCE_TEMPLATE_NAME);
+  }
+  let totalProfileVms = 0;
+  const normalized = [];
+  for (const raw of parsed) {
+    if (!isPlainObject(raw)) throw new Error('Invalid RUNNER_PROFILES_JSON');
+    if (mode === 'provisioner' && FORBIDDEN_PROVISIONER_PROFILE_KEYS.some(key => Object.hasOwn(raw, key))) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    const { name, instanceTemplateName, zones } = raw;
+    if (typeof name !== 'string' || name === DEFAULT_PROFILE_NAME || !PROFILE_NAME_RE.test(name) || seenNames.has(name)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (typeof instanceTemplateName !== 'string' || !PROFILE_TEMPLATE_RE.test(instanceTemplateName) || seenTemplates.has(instanceTemplateName)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (!Array.isArray(zones) || zones.length < 1 || zones.length > 8 || new Set(zones).size !== zones.length ||
+        zones.some(z => typeof z !== 'string' || !PROFILE_ZONE_RE.test(z) || (region && z.slice(0, z.lastIndexOf('-')) !== region))) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    const architecture = raw.architecture === undefined ? 'x64' : raw.architecture;
+    if (typeof architecture !== 'string' || !PROFILE_ARCH_SET.has(architecture)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    const pilotRuntime = raw.pilotWorkerMaxRuntimeSeconds;
+    if (pilotRuntime !== undefined && pilotRuntime !== null &&
+        (!Number.isSafeInteger(pilotRuntime) || pilotRuntime < 30 || pilotRuntime > 1800)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    seenNames.add(name);
+    seenTemplates.add(instanceTemplateName);
+    const base = {
+      name,
+      instanceTemplateName,
+      zones: Object.freeze([...zones]),
+      architecture,
+      ...(pilotRuntime !== undefined && pilotRuntime !== null ? { pilotWorkerMaxRuntimeSeconds: pilotRuntime } : {}),
+    };
+    if (mode === 'provisioner') {
+      normalized.push(Object.freeze(base));
+      continue;
+    }
+    const { routingLabel, registeredRunnerLabels, requiredRunnerLabels, maxRunnerVms, runnersPerVm } = raw;
+    if (typeof routingLabel !== 'string' || !PROFILE_LABEL_RE.test(routingLabel) ||
+        RESERVED_ROUTING_LABELS.has(routingLabel.toLowerCase()) || seenRouting.has(routingLabel.toLowerCase())) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (!validateLabelList(registeredRunnerLabels, routingLabel) ||
+        !validateLabelList(requiredRunnerLabels, routingLabel) ||
+        !requiredRunnerLabels.every(label => registeredRunnerLabels.includes(label))) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    const lowerRegistered = new Set(registeredRunnerLabels.map(label => label.toLowerCase()));
+    if (architecture === 'arm64' && lowerRegistered.has('x64')) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (architecture === 'x64' && (lowerRegistered.has('arm64') || lowerRegistered.has('arm'))) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (!Number.isSafeInteger(maxRunnerVms) || maxRunnerVms < 1 || maxRunnerVms > 250 || !isValidRunnersPerVm(runnersPerVm)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    seenRouting.add(routingLabel.toLowerCase());
+    totalProfileVms += maxRunnerVms;
+    normalized.push(Object.freeze({
+      ...base,
+      routingLabel,
+      requiredRunnerLabels: Object.freeze([...requiredRunnerLabels]),
+      registeredRunnerLabels: Object.freeze([...registeredRunnerLabels]),
+      maxRunnerVms,
+      runnersPerVm,
+    }));
+  }
+  if (mode === 'controller' && env.MAX_RUNNER_VMS !== undefined) {
+    const defaultMax = Number(env.MAX_RUNNER_VMS);
+    if (!Number.isSafeInteger(defaultMax) || defaultMax < 1 || defaultMax + totalProfileVms > 250) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+  }
+  return Object.freeze(normalized);
+}
+
+function resolveRunnerProfile(labels, profiles = [], defaultProfile = null) {
+  if (!Array.isArray(labels) || labels.some(label => typeof label !== 'string')) {
+    return null;
+  }
+  const candidates = [
+    ...(defaultProfile ? [defaultProfile] : []),
+    ...(Array.isArray(profiles) ? profiles : []),
+  ];
+  const matches = candidates.filter(profile =>
+    Array.isArray(profile?.registeredRunnerLabels) &&
+    Array.isArray(profile?.requiredRunnerLabels) &&
+    labels.every(label => profile.registeredRunnerLabels.includes(label)) &&
+    profile.requiredRunnerLabels.every(label => labels.includes(label))
+  );
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    const error = new Error('Ambiguous runner profile match');
+    error.code = 'RUNNER_PROFILE_AMBIGUOUS';
+    throw error;
+  }
+  return matches[0];
+}
 
 function isValidRepoId(value) {
   const raw = typeof value === 'number' ? (Number.isSafeInteger(value) ? String(value) : '') : value;
@@ -245,4 +395,8 @@ module.exports = {
   mergeConsumedSlotIndices,
   createRepositoryScope,
   parseAllowedRepositories,
+  DEFAULT_PROFILE_NAME,
+  normalizeProfileName,
+  parseRunnerProfiles,
+  resolveRunnerProfile,
 };

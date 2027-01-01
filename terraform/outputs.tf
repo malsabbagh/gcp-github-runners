@@ -33,6 +33,7 @@ output "infrastructure_config" {
     controller_url                        = local.controller_url
     provisioner_url                       = local.provisioner_url
     provisioning_transport                = var.provisioning_transport
+    runner_profiles                       = local.controller_runner_profiles
     runtime_environment                   = local.runtime_environment
     scheduler_paused                      = var.scheduler_paused
 
