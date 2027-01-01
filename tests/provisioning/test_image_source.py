@@ -16,7 +16,8 @@ CONTRACT = ROOT / 'packaging/worker-image-source.json'
 REQUIRED = {
     'LICENSE', 'NOTICE.md', 'cloudbuild/bake-worker.sh',
     'cloudbuild/cloudbuild-worker-image.yaml', 'cloudbuild/worker.pkr.hcl',
-    'docker/install-runner.py', 'docker/runner-release.json',
+    'docker/install-runner.py', 'docker/runner-release-arm64.json',
+    'docker/runner-release.json',
     'startup/one-job-worker.py', 'startup/one-job-worker.service',
     'startup/shutdown-worker.py', 'startup/worker-control.py',
 }
@@ -175,6 +176,7 @@ class ImageSourceTests(unittest.TestCase):
                               'assert Path("cloudbuild/bake-worker.sh").is_file()\n' +
                               'assert Path("docker/install-runner.py").is_file()\n' +
                               'assert Path("docker/runner-release.json").is_file()\n' +
+                              'assert Path("docker/runner-release-arm64.json").is_file()\n' +
                               'assert len(list(Path("startup").glob("*.py"))) == 3\n' +
                               'assert Path("startup/one-job-worker.service").is_file()\n')
         executable.chmod(0o755)
@@ -205,15 +207,21 @@ class ImageSourceTests(unittest.TestCase):
     def test_worker_toolchain_profile_defaults_to_minimal_and_gates_ci_docker_packages(self):
         self.cli()
         pkr = (self.stage / 'cloudbuild/worker.pkr.hcl').read_text()
+        self.assertIn('variable "worker_arch"', pkr)
+        self.assertIn('contains(["amd64", "arm64"], var.worker_arch)', pkr)
+        self.assertIn("WORKER_ARCH='${var.worker_arch}'", pkr)
         self.assertIn('variable "worker_toolchain_profile"', pkr)
         self.assertIn('contains(["minimal", "ci-docker"], var.worker_toolchain_profile)', pkr)
         self.assertIn("WORKER_TOOLCHAIN_PROFILE='${var.worker_toolchain_profile}'", pkr)
 
         cb = (self.stage / 'cloudbuild/cloudbuild-worker-image.yaml').read_text()
+        self.assertIn('_WORKER_ARCH: amd64', cb)
+        self.assertIn('PKR_VAR_worker_arch=${_WORKER_ARCH}', cb)
         self.assertIn('_WORKER_TOOLCHAIN_PROFILE: minimal', cb)
         self.assertIn('PKR_VAR_worker_toolchain_profile=${_WORKER_TOOLCHAIN_PROFILE}', cb)
 
         bake = (self.stage / 'cloudbuild/bake-worker.sh').read_text()
+        self.assertIn('WORKER_ARCH="${WORKER_ARCH:-amd64}"', bake)
         self.assertIn('WORKER_TOOLCHAIN_PROFILE="${WORKER_TOOLCHAIN_PROFILE:-minimal}"', bake)
         self.assertIn('minimal|ci-docker) ;;', bake)
         self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
@@ -240,24 +248,29 @@ class ImageSourceTests(unittest.TestCase):
             '482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad',
             'sha256sum -c -',
             '/var/lib/ephemeral-runner/toolcache/Python/',
-            'x64.complete',
+            '${PYTHON_TOOLCACHE_ARCH}.complete',
+            '377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20',
             'chown -R runner:runner /var/lib/ephemeral-runner/toolcache',
             'RUSTUP_INIT_VERSION="1.29.4"',
             'dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13',
+            '62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125',
             'CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup',
             'one-job-worker.service.d/ci-docker.conf',
             'ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock',
             'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
             'DOCKER_CLI_VERSION="28.5.2"',
             'ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d',
+            '9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d',
             '/usr/local/bin/docker',
             '/usr/local/lib/docker/cli-plugins',
             'DOCKER_COMPOSE_VERSION="v5.8.1"',
             'cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359',
+            'e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce',
             '/usr/local/lib/docker/cli-plugins/docker-compose',
             '/usr/local/bin/docker compose version',
             'DOCKER_BUILDX_VERSION="v0.39.1"',
             '903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4',
+            '05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8',
             '/usr/local/lib/docker/cli-plugins/docker-buildx',
             '/usr/local/bin/docker buildx version',
         ):
