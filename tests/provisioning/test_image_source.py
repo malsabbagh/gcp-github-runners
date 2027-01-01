@@ -302,6 +302,24 @@ class ImageSourceTests(unittest.TestCase):
         self.assertNotIn('SupplementaryGroups=docker', base_unit)
         self.assertIn('InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock', base_unit)
 
+    def test_rejects_malformed_at_paths_in_manifest(self):
+        script = self.directory / 'worker-image-source.py'
+        shutil.copyfile(SCRIPT, script)
+        baseline = json.loads(CONTRACT.read_text())
+        for bad_path in (
+            'startup/foo@bar.service',
+            'startup/@.service',
+            'startup/a@b/c',
+            'startup/docker-slot@@.service',
+            'startup/docker-slot@.txt',
+        ):
+            with self.subTest(bad_path=bad_path):
+                script.with_suffix('.json').write_text(
+                    json.dumps({**baseline, 'files': baseline['files'] + [{'path': bad_path, 'mode': '0644'}]})
+                )
+                self.cli(success=False, script=script)
+                self.assertFalse(self.stage.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
