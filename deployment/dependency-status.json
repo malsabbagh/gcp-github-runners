@@ -5,8 +5,8 @@
   "observedSourceCommit": "79e61e3875708b7b61145c2c520ba5f38cf914c0",
   "sourceInventory": "deployment/dependency-inventory.json",
   "lockSha256": {
-    "package-lock.json": "2a5407db405b6adbdbcf5f05c1a6a564b7993394573ea09a307ebd7d351d05f0",
-    "deployment/deployment-package-lock.json": "2766bfe6bdbcf8c9abdc33d05e4f51f56da241d5d964ab2bdbee64a7a86a79ef"
+    "package-lock.json": "65a9283de647bf3efb114241476f76ab711566449f0b5524f9c62461257bfe71",
+    "deployment/deployment-package-lock.json": "0154117b5af68b2391865ac377a8ee1cd8e4278438b5a99647fcd0eec30648c1"
   },
   "ownership": {
     "canonicalRuntime": "package.json dependencies; exact pins, Node24, CommonJS",
@@ -611,6 +611,16 @@
       "lockSha256": {
         "package-lock.json": "2a5407db405b6adbdbcf5f05c1a6a564b7993394573ea09a307ebd7d351d05f0",
         "deployment/deployment-package-lock.json": "2766bfe6bdbcf8c9abdc33d05e4f51f56da241d5d964ab2bdbee64a7a86a79ef"
+      }
+    },
+    {
+      "versionAlignment": "0.3.1",
+      "observedAt": "2027-01-01",
+      "scope": "Metadata-only version alignment to 0.3.1 across package.json, workspace packages, deployment/deployment-package.json, package-lock.json, and deployment/deployment-package-lock.json for the v0.3.1 patch release. Zero dependency versions or integrity hashes changed. Historical advisory/API observations retain their original dates; this record is not a new advisory clearance.",
+      "direct_dependencies_changed": false,
+      "lockSha256": {
+        "package-lock.json": "65a9283de647bf3efb114241476f76ab711566449f0b5524f9c62461257bfe71",
+        "deployment/deployment-package-lock.json": "0154117b5af68b2391865ac377a8ee1cd8e4278438b5a99647fcd0eec30648c1"
       }
     }
   ]
