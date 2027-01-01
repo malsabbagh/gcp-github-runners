@@ -19,7 +19,7 @@ const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct"]);
 const ORG_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
 const POSITIVE_ID_RE = /^[1-9][0-9]{0,15}$/;
-const ORG_ADMISSION_MODES = new Set(["explicit_allowlist", "all_org_private_repos"]);
+const ORG_ADMISSION_MODES = new Set(["explicit_allowlist"]);
 const { DEFAULT_PROFILE_NAME, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
 
 function parseOrgConfiguration(env) {
@@ -29,17 +29,19 @@ function parseOrgConfiguration(env) {
     throw new Error("GITHUB_ORG_LOGIN and GITHUB_ORG_ID must both be set or both omitted");
   }
   const rawMode = env.ORG_ADMISSION_MODE;
-  if (rawMode !== undefined && (typeof rawMode !== "string" || !ORG_ADMISSION_MODES.has(rawMode))) {
-    throw new Error("Invalid ORG_ADMISSION_MODE");
+  if (rawMode !== undefined) {
+    if (rawMode === "all_org_private_repos") {
+      throw new Error("ORG_ADMISSION_MODE all_org_private_repos is not enabled until downstream provisioner, bootstrap, and recovery support dynamic org repositories");
+    }
+    if (typeof rawMode !== "string" || !ORG_ADMISSION_MODES.has(rawMode)) {
+      throw new Error("Invalid ORG_ADMISSION_MODE");
+    }
   }
   const rawOrgReg = env.ORG_RUNNER_REGISTRATION;
   if (rawOrgReg !== undefined && rawOrgReg !== "true" && rawOrgReg !== "false") {
     throw new Error("Invalid ORG_RUNNER_REGISTRATION");
   }
   if (!hasLogin) {
-    if (rawMode === "all_org_private_repos") {
-      throw new Error("ORG_ADMISSION_MODE all_org_private_repos requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID");
-    }
     if (rawOrgReg === "true") {
       throw new Error("ORG_RUNNER_REGISTRATION requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID");
     }

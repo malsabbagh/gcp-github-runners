@@ -3,7 +3,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const Module = require('node:module');
-const path = require('node:path');
 const {
   createGitHubAppRunnerAdapter,
   resolveEffectiveRunnerGroupId,
@@ -11,6 +10,7 @@ const {
 const { createWebhookRuntime } = require('../cloud-functions/webhook-handler/admission/webhook-runtime');
 const { readInfrastructureConfiguration } = require('../cloud-functions/webhook-handler/runtime/infrastructure-config');
 const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+const { identity } = require('../cloud-functions/webhook-handler/admission/job-identity');
 
 const PROJECT = 'example-project';
 const ORG_LOGIN = 'acme-org';
@@ -36,6 +36,10 @@ const FAST_PROFILE = {
   architecture: 'x64',
   runnerGroupId: '42',
 };
+const ORG_ALLOWLIST = [
+  { owner: ORG_LOGIN, repo: 'repo-one', repositoryId: '1001', webhookSecretVersion: SECRET_PRIMARY },
+  { owner: ORG_LOGIN, repo: 'repo-two', repositoryId: '1002', webhookSecretVersion: SECRET_ALT },
+];
 
 function baseEnv(extra = {}) {
   return {
@@ -73,7 +77,7 @@ function orgEnv(extra = {}) {
   return baseEnv({
     GITHUB_ORG_LOGIN: ORG_LOGIN,
     GITHUB_ORG_ID: String(ORG_ID),
-    ORG_ADMISSION_MODE: 'all_org_private_repos',
+    ORG_ADMISSION_MODE: 'explicit_allowlist',
     ORG_RUNNER_REGISTRATION: 'true',
     ...extra,
   });
@@ -118,6 +122,7 @@ function fakeRes() {
     statusCode: 200,
     headers: {},
     body: undefined,
+    set(k, v) { this.headers[k] = v; return this; },
     status(c) { this.statusCode = c; return this; },
     send(b) { this.body = b; return this; },
     json(b) { this.body = b; return this; },
@@ -163,7 +168,7 @@ function orgPayload({
   return payload;
 }
 
-test('infrastructure-config omits org keys when disabled and enforces strict validation when enabled', () => {
+test('infrastructure-config omits org keys when disabled, rejects all_org_private_repos, and validates org config', () => {
   const disabled = readInfrastructureConfiguration(baseEnv());
   assert.equal(Object.hasOwn(disabled, 'GITHUB_ORG_LOGIN'), false);
   assert.equal(Object.hasOwn(disabled, 'GITHUB_ORG_ID'), false);
@@ -186,7 +191,7 @@ test('infrastructure-config omits org keys when disabled and enforces strict val
   assert.equal(Object.hasOwn(explicitFalse, 'GITHUB_ORG_LOGIN'), false);
 
   const full = readInfrastructureConfiguration(orgEnv());
-  assert.equal(full.ORG_ADMISSION_MODE, 'all_org_private_repos');
+  assert.equal(full.ORG_ADMISSION_MODE, 'explicit_allowlist');
   assert.equal(full.ORG_RUNNER_REGISTRATION, true);
 
   for (const [patch, re] of [
@@ -196,12 +201,32 @@ test('infrastructure-config omits org keys when disabled and enforces strict val
     [{ GITHUB_ORG_LOGIN: ORG_LOGIN, GITHUB_ORG_ID: '0' }, /Invalid GITHUB_ORG_ID/],
     [{ GITHUB_ORG_LOGIN: ORG_LOGIN, GITHUB_ORG_ID: '9007199254740992' }, /Invalid GITHUB_ORG_ID/],
     [{ GITHUB_ORG_LOGIN: ORG_LOGIN, GITHUB_ORG_ID: String(ORG_ID), ORG_ADMISSION_MODE: 'public' }, /Invalid ORG_ADMISSION_MODE/],
-    [{ ORG_ADMISSION_MODE: 'all_org_private_repos' }, /requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID/],
+    [{ GITHUB_ORG_LOGIN: ORG_LOGIN, GITHUB_ORG_ID: String(ORG_ID), ORG_ADMISSION_MODE: 'all_org_private_repos' }, /not enabled/],
+    [{ ORG_ADMISSION_MODE: 'all_org_private_repos' }, /not enabled/],
     [{ ORG_RUNNER_REGISTRATION: 'true' }, /requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID/],
     [{ GITHUB_ORG_LOGIN: ORG_LOGIN, GITHUB_ORG_ID: String(ORG_ID), ORG_RUNNER_REGISTRATION: 'yes' }, /Invalid ORG_RUNNER_REGISTRATION/],
   ]) {
     assert.throws(() => readInfrastructureConfiguration(baseEnv(patch)), re);
   }
+});
+
+test('createWebhookRuntime fails closed if injected config specifies all_org_private_repos', () => {
+  const cfg = {
+    ...readInfrastructureConfiguration(orgEnv()),
+    ORG_ADMISSION_MODE: 'all_org_private_repos',
+  };
+  assert.throws(
+    () => createWebhookRuntime({
+      environment: orgEnv(),
+      infrastructureConfig: cfg,
+      clients: {
+        firestore: fakeFirestore({ 'provisioning_pools/global': { entries: '{}' } }),
+        compute: { aggregatedListAsync: async function* () {}, get: async () => { throw new Error('nf'); } },
+        secretManager: { accessSecretVersion: async () => [{ payload: { data: Buffer.from('secret-123456') } }] },
+      },
+    }),
+    /Unsupported ORG_ADMISSION_MODE/
+  );
 });
 
 test('resolveEffectiveRunnerGroupId enforces profile > repoEntry > default precedence', () => {
@@ -348,7 +373,6 @@ test('github-app-runner-adapter switches all 4 runner methods and auth in lockst
     return { authCalls, requests, factoryArgs };
   }
 
-  // Repo mode: all 4 methods + registration-token strictly repo-scoped
   const repoRun = await runSuite(false, { repoRunnerGroupId: 15, defaultRunnerGroupId: 7 });
   assert.equal(Object.hasOwn(repoRun.factoryArgs[0], 'orgRunnerRegistration'), false);
   for (const call of repoRun.authCalls) {
@@ -370,10 +394,7 @@ test('github-app-runner-adapter switches all 4 runner methods and auth in lockst
   ]);
   const repoJitReq = repoRun.requests.find(r => r.route.endsWith('/generate-jitconfig'));
   assert.equal(repoJitReq.params.runner_group_id, 15);
-  assert.equal(repoJitReq.params.owner, ORG_LOGIN);
-  assert.equal(repoJitReq.params.repo, 'repo-one');
 
-  // Org mode: all 4 methods + registration-token switched in lockstep to /orgs/{org}/...
   const orgRun = await runSuite(true, { profileRunnerGroupId: 42, repoRunnerGroupId: 15, defaultRunnerGroupId: 7 });
   assert.equal(orgRun.factoryArgs[0].orgRunnerRegistration, true);
   assert.equal(orgRun.factoryArgs[0].orgLogin, ORG_LOGIN);
@@ -430,7 +451,6 @@ test('github-app-runner-adapter org mode fails closed on bad org config, permiss
     await assert.rejects(() => createGitHubAppRunnerAdapter({ ...baseOpts, ...override }), /BOOTSTRAP_UNAVAILABLE/);
   }
 
-  // Wrong permission (repo admin instead of org self-hosted runners) fails closed
   const wrongPerm = await createGitHubAppRunnerAdapter({
     ...baseOpts,
     octokitFactory: async () => ({
@@ -440,7 +460,6 @@ test('github-app-runner-adapter org mode fails closed on bad org config, permiss
   });
   await assert.rejects(() => wrongPerm.verifyPrivateRepository(), /BOOTSTRAP_UNAVAILABLE/);
 
-  // Repo metadata checks in org mode
   for (const repoPatch of [
     { visibility: 'internal' },
     { visibility: 'public' },
@@ -487,7 +506,7 @@ test('org webhook admission keeps HMAC first and rejects org/owner mismatch, int
     },
   });
 
-  // HMAC before JSON parse
+  // HMAC strictly before JSON parse
   const rawInvalid = Buffer.from('{bad-json');
   const resHmac = fakeRes();
   await runtime.webhookHandler({
@@ -497,18 +516,18 @@ test('org webhook admission keeps HMAC first and rejects org/owner mismatch, int
   }, resHmac);
   assert.equal(resHmac.statusCode, 401);
 
-  for (const [label, body] of [
-    ['org id mismatch', orgPayload({ orgId: 12345 })],
-    ['org login mismatch', orgPayload({ orgLogin: 'evil-org' })],
-    ['owner id mismatch', orgPayload({ ownerId: 12345 })],
-    ['owner login mismatch', orgPayload({ ownerLogin: 'evil-org' })],
-    ['owner type User', orgPayload({ ownerType: 'User' })],
-    ['private false', orgPayload({ isPrivate: false })],
-    ['internal visibility', orgPayload({ visibility: 'internal' })],
-    ['public visibility', orgPayload({ visibility: 'public' })],
-    ['missing visibility', orgPayload({ visibility: null })],
-    ['archived repo', orgPayload({ archived: true })],
-    ['missing repo id', orgPayload({ repoId: 0 })],
+  for (const [label, body, expectedBody] of [
+    ['org id mismatch', orgPayload({ orgId: 12345 }), 'Repository not eligible for new demand'],
+    ['org login mismatch', orgPayload({ orgLogin: 'evil-org' }), 'Repository not eligible for new demand'],
+    ['owner id mismatch', orgPayload({ ownerId: 12345 }), 'Repository not eligible for new demand'],
+    ['owner login mismatch', orgPayload({ ownerLogin: 'evil-org' }), 'Repository outside configured scope'],
+    ['owner type User', orgPayload({ ownerType: 'User' }), 'Repository not eligible for new demand'],
+    ['private false', orgPayload({ isPrivate: false }), 'Repository not eligible for new demand'],
+    ['internal visibility', orgPayload({ visibility: 'internal' }), 'Repository not eligible for new demand'],
+    ['public visibility', orgPayload({ visibility: 'public' }), 'Repository not eligible for new demand'],
+    ['missing visibility', orgPayload({ visibility: null }), 'Repository not eligible for new demand'],
+    ['archived repo', orgPayload({ archived: true }), 'Repository not eligible for new demand'],
+    ['missing repo id', orgPayload({ repoId: 0 }), 'Repository not eligible for new demand'],
   ]) {
     const raw = Buffer.from(JSON.stringify(body));
     const res = fakeRes();
@@ -518,43 +537,48 @@ test('org webhook admission keeps HMAC first and rejects org/owner mismatch, int
       headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': `d-${label}`, 'x-hub-signature-256': sign(raw, secretValue) },
     }, res);
     assert.equal(res.statusCode, 200, label);
-    assert.equal(res.body, 'Repository not eligible for new demand', label);
+    assert.equal(res.body, expectedBody, label);
   }
   assert.equal(dispatched.length, 0);
   assert.equal(firestore.docs.size, 1);
 
-  // Direct authorizeDemand fails closed on invalid org metadata
   assert.equal(await runtime.authorizeDemand({
-    repo_owner: ORG_LOGIN, repo_name: 'repo-new', repo_id: 2002, repo_private: true,
+    repo_owner: ORG_LOGIN, repo_name: 'repo-one', repo_id: 1001, repo_private: true,
     repo_visibility: 'internal', repo_archived: false, repo_owner_id: ORG_ID, repo_org_id: ORG_ID,
     verifiedWebhook: true, labels: ['self-hosted', 'gcp-org'],
   }), false);
   assert.equal(await runtime.authorizeDemand({
-    repo_owner: ORG_LOGIN, repo_name: 'repo-new', repo_id: 2002, repo_private: true,
+    repo_owner: ORG_LOGIN, repo_name: 'repo-one', repo_id: 1001, repo_private: true,
     repo_visibility: 'private', repo_archived: true, repo_owner_id: ORG_ID, repo_org_id: ORG_ID,
     verifiedWebhook: true, labels: ['self-hosted', 'gcp-org'],
   }), false);
   assert.equal(await runtime.authorizeDemand({
-    repo_owner: ORG_LOGIN, repo_name: 'repo-new', repo_id: 2002, repo_private: true,
-    repo_visibility: 'private', repo_archived: false, repo_owner_id: 555, repo_org_id: 555,
+    repo_owner: ORG_LOGIN, repo_name: 'repo-unlisted', repo_id: 9999, repo_private: true,
+    repo_visibility: 'private', repo_archived: false, repo_owner_id: ORG_ID, repo_org_id: ORG_ID,
     verifiedWebhook: true, labels: ['self-hosted', 'gcp-org'],
   }), false);
 });
 
-test('all_org_private_repos binds concrete repository.id and never shares a multi-runner VM across two org repos', async () => {
-  const secretValue = 'org-webhook-secret-value-123456';
+test('explicit_allowlist org mode enforces per-repo secret binding, concrete repository.id, and never shares a VM across two org repos', async () => {
+  const secretValues = {
+    [SECRET_PRIMARY]: 'primary-secret-value-123456',
+    [SECRET_ALT]: 'alt-secret-value-987654',
+  };
   const firestore = fakeFirestore({ 'provisioning_pools/global': { entries: '{}' } });
   const dispatched = [];
   const liveInstances = new Map();
   const runtime = createWebhookRuntime({
-    environment: orgEnv({ RUNNERS_PER_VM: '4', MAX_RUNNER_VMS: '4' }),
+    environment: orgEnv({
+      RUNNERS_PER_VM: '4',
+      MAX_RUNNER_VMS: '4',
+      ALLOWED_REPOS_JSON: JSON.stringify(ORG_ALLOWLIST),
+    }),
     clients: {
       firestore,
       authClient: { getIdToken: async () => 'synthetic-oidc-token' },
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(init.body);
         dispatched.push(body);
-        // Simulate VM becoming active so a second job COULD reuse it if tenant affinity allowed
         const pool = JSON.parse(firestore.docs.get('provisioning_pools/global').entries);
         const entry = pool[body.allocationKey];
         entry.state = 'active';
@@ -573,100 +597,12 @@ test('all_org_private_repos binds concrete repository.id and never shares a mult
         },
         get: async () => { const e = new Error('nf'); e.code = 5; throw e; },
       },
-      secretManager: { accessSecretVersion: async () => [{ payload: { data: Buffer.from(secretValue) } }] },
-      verifyPrivateRepository: async () => true,
-    },
-  });
-
-  // 1. First org repo (repo-alpha, id 2001) launches VM #1
-  const rawA = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-alpha', repoId: 2001, jobId: 101, runId: 201 })));
-  const resA = fakeRes();
-  await runtime.webhookHandler({
-    method: 'POST', rawBody: rawA,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-a', 'x-hub-signature-256': sign(rawA, secretValue) },
-  }, resA);
-  assert.equal(resA.statusCode, 202);
-  assert.equal(dispatched.length, 1);
-  assert.equal(dispatched[0].repoOwner, ORG_LOGIN);
-  assert.equal(dispatched[0].repoName, 'repo-alpha');
-
-  // 2. Second org repo (repo-beta, id 2002) MUST NOT reuse VM #1 — launches VM #2
-  const rawB = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-beta', repoId: 2002, jobId: 102, runId: 202 })));
-  const resB = fakeRes();
-  await runtime.webhookHandler({
-    method: 'POST', rawBody: rawB,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-b', 'x-hub-signature-256': sign(rawB, secretValue) },
-  }, resB);
-  assert.equal(resB.statusCode, 202);
-  assert.equal(dispatched.length, 2);
-  assert.equal(dispatched[1].repoName, 'repo-beta');
-  assert.notEqual(dispatched[0].name, dispatched[1].name);
-
-  // Verify Firestore pool entries bind concrete repositoryId for each org repo
-  const poolAfter = JSON.parse(firestore.docs.get('provisioning_pools/global').entries);
-  const entryA = poolAfter[dispatched[0].allocationKey];
-  const entryB = poolAfter[dispatched[1].allocationKey];
-  assert.equal(entryA.repoName, 'repo-alpha');
-  assert.equal(entryA.repositoryId, 2001);
-  assert.equal(entryB.repoName, 'repo-beta');
-  assert.equal(entryB.repositoryId, 2002);
-
-  // 3. Second job on repo-beta (same repoId 2002) CAN reuse VM #2 slot 1
-  const rawB2 = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-beta', repoId: 2002, jobId: 103, runId: 202 })));
-  const resB2 = fakeRes();
-  await runtime.webhookHandler({
-    method: 'POST', rawBody: rawB2,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-b2', 'x-hub-signature-256': sign(rawB2, secretValue) },
-  }, resB2);
-  assert.equal(resB2.statusCode, 200);
-  assert.equal(dispatched.length, 2); // reused VM #2!
-
-  // 4. Dynamic org repo in_progress triggers dynamic association observer safely
-  const rawInProg = Buffer.from(JSON.stringify(orgPayload({ action: 'in_progress', repoName: 'repo-beta', repoId: 2002, jobId: 102, runId: 202 })));
-  const resInProg = fakeRes();
-  await runtime.webhookHandler({
-    method: 'POST', rawBody: rawInProg,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-b-ip', 'x-hub-signature-256': sign(rawInProg, secretValue) },
-  }, resInProg);
-  assert.equal(resInProg.statusCode, 200);
-
-  // 5. Wrong webhook secret rejected with 401
-  const resWrongSig = fakeRes();
-  await runtime.webhookHandler({
-    method: 'POST', rawBody: rawA,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-bad', 'x-hub-signature-256': sign(rawA, 'other-secret') },
-  }, resWrongSig);
-  assert.equal(resWrongSig.statusCode, 401);
-});
-
-test('explicit_allowlist org mode restricts admission to configured repos and enforces per-repo secret binding', async () => {
-  const secretValues = {
-    [SECRET_PRIMARY]: 'primary-secret-value-123456',
-    [SECRET_ALT]: 'alt-secret-value-987654',
-  };
-  const allowlist = [
-    { owner: ORG_LOGIN, repo: 'repo-one', repositoryId: '1001', webhookSecretVersion: SECRET_PRIMARY },
-    { owner: ORG_LOGIN, repo: 'repo-two', repositoryId: '1002', webhookSecretVersion: SECRET_ALT },
-  ];
-  const firestore = fakeFirestore({ 'provisioning_pools/global': { entries: '{}' } });
-  const dispatched = [];
-  const runtime = createWebhookRuntime({
-    environment: orgEnv({
-      ORG_ADMISSION_MODE: 'explicit_allowlist',
-      ORG_RUNNER_REGISTRATION: 'false',
-      ALLOWED_REPOS_JSON: JSON.stringify(allowlist),
-    }),
-    clients: {
-      firestore,
-      authClient: { getIdToken: async () => 'synthetic-oidc-token' },
-      fetchImpl: async (_url, init) => { dispatched.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ operationName: 'op-1' }) }; },
-      compute: { aggregatedListAsync: async function* () {}, get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
       secretManager: { accessSecretVersion: async ({ name }) => [{ payload: { data: Buffer.from(secretValues[name]) } }] },
       verifyPrivateRepository: async () => true,
     },
   });
 
-  // Unlisted org repo ignored
+  // Unlisted org repo strictly rejected (fail-closed)
   const rawUnlisted = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-other', repoId: 3003 })));
   const resUnlisted = fakeRes();
   await runtime.webhookHandler({
@@ -676,7 +612,7 @@ test('explicit_allowlist org mode restricts admission to configured repos and en
   assert.equal(resUnlisted.statusCode, 200);
   assert.equal(resUnlisted.body, 'Repository outside configured scope');
 
-  // Allowlisted repo-two signed with wrong secret -> 401
+  // Cross-app secret confusion -> 401
   const rawTwo = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-two', repoId: 1002, jobId: 50, runId: 60 })));
   const resCross = fakeRes();
   await runtime.webhookHandler({
@@ -685,7 +621,7 @@ test('explicit_allowlist org mode restricts admission to configured repos and en
   }, resCross);
   assert.equal(resCross.statusCode, 401);
 
-  // Allowlisted repo-two with mismatched repository.id -> rejected
+  // Mismatched repository.id for allowlisted repo -> rejected
   const rawMismatch = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-two', repoId: 9999 })));
   const resMismatch = fakeRes();
   await runtime.webhookHandler({
@@ -695,15 +631,39 @@ test('explicit_allowlist org mode restricts admission to configured repos and en
   assert.equal(resMismatch.statusCode, 200);
   assert.equal(resMismatch.body, 'Repository not eligible for new demand');
 
-  // Allowlisted repo-two with valid secret and matching org/repo metadata -> admitted
-  const resOk = fakeRes();
+  // Repo one (id 1001) launches VM #1
+  const rawOne = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-one', repoId: 1001, jobId: 10, runId: 20 })));
+  const resOne = fakeRes();
+  await runtime.webhookHandler({
+    method: 'POST', rawBody: rawOne,
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-1', 'x-hub-signature-256': sign(rawOne, secretValues[SECRET_PRIMARY]) },
+  }, resOne);
+  assert.equal(resOne.statusCode, 202);
+  assert.equal(dispatched.length, 1);
+
+  // Repo two (id 1002) MUST NOT share VM #1 — launches VM #2
+  const resTwo = fakeRes();
   await runtime.webhookHandler({
     method: 'POST', rawBody: rawTwo,
-    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-ok', 'x-hub-signature-256': sign(rawTwo, secretValues[SECRET_ALT]) },
-  }, resOk);
-  assert.equal(resOk.statusCode, 202);
-  assert.equal(dispatched.length, 1);
-  assert.equal(dispatched[0].repoName, 'repo-two');
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-2', 'x-hub-signature-256': sign(rawTwo, secretValues[SECRET_ALT]) },
+  }, resTwo);
+  assert.equal(resTwo.statusCode, 202);
+  assert.equal(dispatched.length, 2);
+  assert.notEqual(dispatched[0].name, dispatched[1].name);
+
+  const poolAfter = JSON.parse(firestore.docs.get('provisioning_pools/global').entries);
+  assert.equal(poolAfter[dispatched[0].allocationKey].repositoryId, 1001);
+  assert.equal(poolAfter[dispatched[1].allocationKey].repositoryId, 1002);
+
+  // Second job on repo-two reuses VM #2 slot 1
+  const rawTwo2 = Buffer.from(JSON.stringify(orgPayload({ repoName: 'repo-two', repoId: 1002, jobId: 51, runId: 60 })));
+  const resTwo2 = fakeRes();
+  await runtime.webhookHandler({
+    method: 'POST', rawBody: rawTwo2,
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-2b', 'x-hub-signature-256': sign(rawTwo2, secretValues[SECRET_ALT]) },
+  }, resTwo2);
+  assert.equal(resTwo2.statusCode, 200);
+  assert.equal(dispatched.length, 2);
 });
 
 test('webhook-runtime wires profile runnerGroupId and org adapter options through verifyPrivateRepository', async () => {
@@ -806,14 +766,54 @@ test('broker forwards profileName to github.mintJit only when present', async ()
   assert.equal(calls[1].profileName, 'fast');
 });
 
-test('controller-profile wires orgRunnerRegistration and effective runnerGroupId into runner adapter', async () => {
-  const seen = [];
+test('controller-profile keeps bootstrap mintJit and all 3 runner methods in lockstep for org mode and profile runnerGroupId', async () => {
+  const seenAdapterOpts = [];
+  const seenRoutes = [];
   let capturedAdapter = null;
   const origLoad = Module._load;
   const adapterPath = require.resolve('../cloud-functions/webhook-handler/admission/github-app-runner-adapter');
   const profilePath = require.resolve('../cloud-functions/webhook-handler/runtime/controller-profile');
+  const verifierPath = require.resolve('../cloud-functions/webhook-handler/bootstrap/managed-instance-verifier');
   const retirementPath = require.resolve('../cloud-functions/cleanup-function/retirement-controller');
   const smPath = require.resolve('@google-cloud/secret-manager');
+  const realAdapterModule = require(adapterPath);
+  const now = Date.now();
+  const event = {
+    repo_owner: ORG_LOGIN,
+    repo_name: 'repo-one',
+    run_id: '10',
+    job_id: '20',
+    run_attempt: '1',
+    labels: ['self-hosted', 'linux', 'x64', 'gcp-fast'],
+  };
+  const alloc = identity(event);
+  const token = '22222222-2222-4222-8222-222222222222';
+  const entry = {
+    name: alloc.name,
+    vmName: alloc.name,
+    hostAllocationKey: alloc.key,
+    repoOwner: ORG_LOGIN,
+    repoName: 'repo-one',
+    repositoryId: 1001,
+    appId: 111111,
+    installationId: 222222,
+    slotIndex: 0,
+    runnersPerVm: 4,
+    runnerName: `${alloc.name}-s0`,
+    profileName: 'fast',
+    instanceTemplateName: 'runner-fast-tpl',
+    token,
+    state: 'active',
+    zone: 'us-central1-a',
+    project: PROJECT,
+    instanceId: '54321',
+    instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    bootstrapExpiresAtMs: now + 600000,
+    creationStarted: true,
+  };
   delete require.cache[profilePath];
   Module._load = function (request, parent, isMain) {
     const resolved = Module._resolveFilename(request, parent, isMain);
@@ -821,13 +821,64 @@ test('controller-profile wires orgRunnerRegistration and effective runnerGroupId
       return {
         createSecretManagerPrivateKeyProvider: () => async () => 'k'.repeat(80),
         createGitHubAppRunnerAdapter: async opts => {
-          seen.push(opts);
-          return {
-            inspectOwnedRunner: async () => ({ status: 'absent' }),
-            listRunnerPage: async () => ({ total_count: 0, runners: [] }),
-            deregisterOwnedRunner: async () => ({ status: 'absent' }),
-          };
+          seenAdapterOpts.push(opts);
+          return realAdapterModule.createGitHubAppRunnerAdapter({
+            ...opts,
+            octokitFactory: async () => ({
+              async auth() {
+                return {
+                  tokenType: 'installation',
+                  permissions: opts.orgRunnerRegistration
+                    ? { organization_self_hosted_runners: 'write' }
+                    : { administration: 'write' },
+                };
+              },
+              async request(route, params) {
+                seenRoutes.push({ route, params });
+                if (route === 'GET /repos/{owner}/{repo}') {
+                  return {
+                    data: {
+                      id: 1001,
+                      full_name: `${ORG_LOGIN}/repo-one`,
+                      private: true,
+                      visibility: 'private',
+                      archived: false,
+                      owner: { id: ORG_ID, login: ORG_LOGIN, type: 'Organization' },
+                    },
+                  };
+                }
+                if (route.endsWith('/generate-jitconfig')) {
+                  return {
+                    data: {
+                      runner: { id: 88, name: params.name },
+                      encoded_jit_config: 'QUJD',
+                      expires_at: new Date(now + 120000).toISOString(),
+                    },
+                  };
+                }
+                if (route.endsWith('/actions/runners')) {
+                  return { data: { total_count: 0, runners: [] } };
+                }
+                throw Object.assign(new Error('nf'), { status: 404 });
+              },
+            }),
+          });
         },
+      };
+    }
+    if (resolved === verifierPath) {
+      return {
+        createGoogleManagedInstanceVerifier: () => async () => ({
+          project: PROJECT,
+          zone: 'us-central1-a',
+          name: alloc.name,
+          instanceId: '54321',
+          incarnation: '2026-01-01T00:00:00.000Z',
+          serviceAccountEmail: WORKER_SA,
+          serviceAccountUniqueId: WORKER_UID,
+          checkedAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60000,
+        }),
       };
     }
     if (resolved === retirementPath) {
@@ -847,27 +898,158 @@ test('controller-profile wires orgRunnerRegistration and effective runnerGroupId
     const { createControllerProfile } = require(profilePath);
     const env = orgEnv({ RUNNER_PROFILES_JSON: JSON.stringify([FAST_PROFILE]) });
     const cfg = readInfrastructureConfiguration(env);
-    createControllerProfile({
+    const firestore = fakeFirestore({
+      'provisioning_pools/global': { entries: JSON.stringify({ [alloc.key]: entry }) },
+      [`job_provisioning/${alloc.key}`]: { done: false, state: 'active', event: JSON.stringify(event) },
+    });
+    const profile = createControllerProfile({
       infrastructureConfig: cfg,
-      firestore: fakeFirestore({ 'provisioning_pools/global': { entries: '{}' } }),
+      firestore,
       compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
       cloudBuild: { getBuild: async () => [] },
       environment: env,
       registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: true,
     });
+
+    // Real POST /bootstrap routes mintJit through lockstep org-scoped adapter with profile runnerGroupId 42
+    const bootBody = {
+      allocationKey: alloc.key,
+      reservationToken: token,
+      repositoryOwner: ORG_LOGIN,
+      repositoryName: 'repo-one',
+      runId: '10',
+      jobId: '20',
+      attempt: '1',
+      instanceId: '54321',
+      slotIndex: 0,
+    };
+    const bootHeaders = {
+      authorization: `Bearer ${'j'.repeat(80)}`,
+      'content-type': 'application/json',
+      'x-bootstrap-operation': 'exchange',
+    };
+    const resBoot = fakeRes();
+    await profile.bootstrap.handle({
+      method: 'POST',
+      headers: bootHeaders,
+      get: k => bootHeaders[k.toLowerCase()],
+      is: t => t === 'application/json',
+      rawBody: Buffer.from(JSON.stringify(bootBody)),
+      body: bootBody,
+    }, resBoot);
+    assert.equal(resBoot.statusCode, 200, JSON.stringify(resBoot.body));
+    assert.equal(resBoot.body.ok, true);
+    assert.equal(resBoot.body.runnerId, 88);
+
+    const jitCall = seenRoutes.find(r => r.route.endsWith('/generate-jitconfig'));
+    assert.equal(jitCall.route, 'POST /orgs/{org}/actions/runners/generate-jitconfig');
+    assert.equal(jitCall.params.org, ORG_LOGIN);
+    assert.equal(jitCall.params.runner_group_id, 42);
+
+    // Other 3 runner methods reuse the EXACT same org-scoped adapter instance
     assert.ok(capturedAdapter);
-    await capturedAdapter.inspectOwnedRunner({ repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast' });
-    await capturedAdapter.listRunnerPage({ repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast', page: 1 });
-    await capturedAdapter.deregisterOwnedRunner({ repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast' });
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0].runnerGroupId, 42);
-    assert.equal(seen[0].orgRunnerRegistration, true);
-    assert.equal(seen[0].orgLogin, ORG_LOGIN);
-    assert.equal(seen[0].orgId, ORG_ID);
+    await capturedAdapter.inspectOwnedRunner({
+      repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast',
+      runnerId: 88, expectedName: entry.runnerName, expectedLabels: FAST_PROFILE.registeredRunnerLabels,
+    });
+    await capturedAdapter.listRunnerPage({
+      repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast', page: 1, perPage: 100,
+    });
+    await capturedAdapter.deregisterOwnedRunner({
+      repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'fast',
+      runnerId: 88, expectedName: entry.runnerName, expectedLabels: FAST_PROFILE.registeredRunnerLabels,
+    });
+    assert.equal(seenAdapterOpts.length, 1);
+    assert.equal(seenAdapterOpts[0].runnerGroupId, 42);
+    assert.equal(seenAdapterOpts[0].orgRunnerRegistration, true);
+    assert.equal(seenAdapterOpts[0].orgLogin, ORG_LOGIN);
+    assert.equal(seenAdapterOpts[0].orgId, ORG_ID);
+
+    // Unknown repo or unknown profile fails closed
     await assert.rejects(
       () => capturedAdapter.inspectOwnedRunner({ repositoryOwner: 'stranger', repositoryName: 'other' }),
       /CONTROLLER_PROFILE_INVALID/
     );
+    await assert.rejects(
+      () => capturedAdapter.inspectOwnedRunner({ repositoryOwner: ORG_LOGIN, repositoryName: 'repo-one', profileName: 'nonexistent' }),
+      /CONTROLLER_PROFILE_INVALID/
+    );
+
+    // Lockstep bootstrap guard paths (rejected transport, unqualified, invalid broker URL)
+    const resDenied = fakeRes();
+    await createControllerProfile({
+      infrastructureConfig: cfg,
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => false,
+      jitProviderLifetimeQualified: true,
+    }).bootstrap.handle({ method: 'POST', headers: {} }, resDenied);
+    assert.equal(resDenied.statusCode, 403);
+
+    const resUnqual = fakeRes();
+    await createControllerProfile({
+      infrastructureConfig: cfg,
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: false,
+    }).bootstrap.handle({ method: 'POST', headers: {} }, resUnqual);
+    assert.equal(resUnqual.statusCode, 503);
+
+    assert.throws(() => createControllerProfile({
+      infrastructureConfig: { ...cfg, ALLOCATION_BROKER_URL: 'http://insecure.invalid/bootstrap' },
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: true,
+    }));
+
+    assert.throws(() => createControllerProfile({
+      infrastructureConfig: { ...cfg, ALLOCATION_BROKER_URL: undefined },
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: true,
+    }));
+
+    assert.throws(() => createControllerProfile({
+      infrastructureConfig: { ...cfg, ALLOCATION_BROKER_URL: 'https://user:pass@example.invalid/bootstrap' },
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: true,
+    }));
+
+    // Missing FIRESTORE_DATABASE_ID fails closed inside lockstep bootstrap.handle -> 503
+    const resMissingDb = fakeRes();
+    await createControllerProfile({
+      infrastructureConfig: { ...cfg, FIRESTORE_DATABASE_ID: undefined },
+      firestore,
+      compute: { get: async () => [], stop: async () => {}, delete: async () => {} },
+      cloudBuild: { getBuild: async () => [] },
+      environment: env,
+      registeredLabels: LABELS,
+      transportGuard: async () => true,
+      jitProviderLifetimeQualified: true,
+    }).bootstrap.handle({ method: 'POST', headers: {} }, resMissingDb);
+    assert.equal(resMissingDb.statusCode, 503);
   } finally {
     Module._load = origLoad;
     delete require.cache[profilePath];

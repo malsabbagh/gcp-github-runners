@@ -873,11 +873,11 @@ run "org_mode_enabled_emits_expected_env_vars" {
   variables {
     github_org_login        = "example-org"
     github_org_id           = "987654321"
-    org_admission_mode      = "all_org_private_repos"
+    org_admission_mode      = "explicit_allowlist"
     org_runner_registration = true
   }
   assert {
-    condition     = local.runtime_environment.GITHUB_ORG_LOGIN == "example-org" && local.runtime_environment.GITHUB_ORG_ID == "987654321" && local.runtime_environment.ORG_ADMISSION_MODE == "all_org_private_repos" && local.runtime_environment.ORG_RUNNER_REGISTRATION == "true"
+    condition     = local.runtime_environment.GITHUB_ORG_LOGIN == "example-org" && local.runtime_environment.GITHUB_ORG_ID == "987654321" && local.runtime_environment.ORG_ADMISSION_MODE == "explicit_allowlist" && local.runtime_environment.ORG_RUNNER_REGISTRATION == "true"
     error_message = "Enabled organization mode must emit org login, ID, admission mode, and runner registration flags."
   }
   assert {
@@ -921,6 +921,16 @@ run "org_mode_reject_invalid_admission_mode" {
     github_org_login   = "example-org"
     github_org_id      = "987654321"
     org_admission_mode = "public_allowed"
+  }
+  expect_failures = [var.org_admission_mode]
+}
+
+run "org_mode_reject_all_org_private_repos_until_downstream_enabled" {
+  command = plan
+  variables {
+    github_org_login   = "example-org"
+    github_org_id      = "987654321"
+    org_admission_mode = "all_org_private_repos"
   }
   expect_failures = [var.org_admission_mode]
 }

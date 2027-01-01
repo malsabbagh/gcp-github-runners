@@ -465,14 +465,10 @@ variable "github_org_id" {
 variable "org_admission_mode" {
   type        = string
   default     = "explicit_allowlist"
-  description = "Organization webhook admission mode: explicit_allowlist (default) or all_org_private_repos."
+  description = "Organization webhook admission mode. Only explicit_allowlist is currently enabled; all_org_private_repos is deferred until downstream provisioner, bootstrap, and recovery support dynamic org repositories."
   validation {
-    condition     = contains(["explicit_allowlist", "all_org_private_repos"], var.org_admission_mode)
-    error_message = "org_admission_mode must be explicit_allowlist or all_org_private_repos."
-  }
-  validation {
-    condition     = var.org_admission_mode == "explicit_allowlist" || (var.github_org_login != null && var.github_org_id != null)
-    error_message = "org_admission_mode = all_org_private_repos requires github_org_login and github_org_id."
+    condition     = var.org_admission_mode == "explicit_allowlist"
+    error_message = "org_admission_mode must be explicit_allowlist (all_org_private_repos is not yet enabled across downstream provisioner, bootstrap, and recovery)."
   }
 }
 

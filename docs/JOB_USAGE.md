@@ -35,15 +35,15 @@ Organization mode is opt-in and disabled by default so single-repository stacks 
 ```hcl
 github_org_login        = "example-org"
 github_org_id           = "987654321"
-org_admission_mode      = "explicit_allowlist" # or "all_org_private_repos"
+org_admission_mode      = "explicit_allowlist" # only currently enabled mode
 org_runner_registration = false                # true switches all 4 adapter methods to /orgs/{org}/actions/runners
 ```
 
 - **`org_admission_mode`:**
-  - `explicit_allowlist` (default): only repositories listed in `repository_owner`/`repository_name` or `allowed_repositories` are admitted, and org payloads are validated against `github_org_login` and `github_org_id`.
-  - `all_org_private_repos`: dynamically admits private repositories owned by `github_org_id` using `synthesizeOrgRepoConfig`. Public, `internal`, and archived repositories, as well as any org or owner ID mismatch, fail closed without Firestore writes or VM creation. Every reservation is bound strictly to concrete `payload.repository.id` so distinct organization repositories never share a multi-runner VM.
+  - `explicit_allowlist` (default, and the only currently enabled mode): only repositories listed in `repository_owner`/`repository_name` or `allowed_repositories` are admitted. Org payloads are validated via `synthesizeOrgRepoConfig` — public, `internal`, and archived repositories, as well as any org or owner ID mismatch, fail closed without Firestore writes or VM creation. Every reservation is bound strictly to concrete `payload.repository.id` so distinct organization repositories never share a multi-runner VM.
+  - `all_org_private_repos` is **currently rejected / fail-closed** in Terraform, `infrastructure-config.js`, and `webhook-runtime.js` until downstream `direct-provisioner.js`, `bootstrap-runtime.js`, `controller-profile.js`, and `allocation-recovery.js` support dynamic non-allowlisted org repositories.
 - **`org_runner_registration`:**
   - `false` (default): keeps all four GitHub App adapter methods (`mintJit`, `inspectOwnedRunner`, `listRunnerPage`, `deregisterOwnedRunner`) strictly repo-scoped with `administration: write` and `repositoryIds: [repositoryId]`.
-  - `true`: switches all four adapter methods in lockstep to `/orgs/{org}/actions/runners/...` using `organization_self_hosted_runners: write`.
+  - `true`: switches all four adapter methods in lockstep — including `POST /bootstrap` `mintJit` inside `controller-profile.js` — to `/orgs/{org}/actions/runners/...` using `organization_self_hosted_runners: write`.
 - **Effective `runner_group_id`:** resolved in order as `profile.runnerGroupId ?? repoEntry.runnerGroupId ?? defaultRunnerGroupId`.
 - **Registering the org webhook:** use `scripts/setup-webhook.sh --org <org-login>` (which delegates to `python3 scripts/operator_cli.py setup-webhook --org <org-login>`) to register `POST /orgs/<org-login>/hooks` with `events: ["workflow_job"]` without printing secrets or provider responses.
