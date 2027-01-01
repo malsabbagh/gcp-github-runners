@@ -221,4 +221,4 @@ function createActualJobAssociation({ firestore, repositoryOwner, repositoryName
   }
   return { observe };
 }
-module.exports = { createActualJobAssociation, validatedActualCompletion };
+module.exports = { createActualJobAssociation, validatedActualCompletion, issuedBinding, canonicalActual };

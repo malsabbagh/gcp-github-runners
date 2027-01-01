@@ -19,6 +19,7 @@ OUTCOME_MESSAGES = {
     'preserved': 'The controller reported preserved state; inspect durable records before further action.',
     'intent_recorded': 'Intent recorded; lifecycle completion is pending confirmation.',
     'retired': 'The controller reported allocation retirement.',
+    'slot_retired': 'The controller reported multi-runner slot retirement; the shared VM remains active for sibling slots.',
     'orphan_reconciled': 'The controller reported orphan reconciliation.',
     'hydrated': 'Allocation evidence refreshed; this does not confirm retirement.',
     'released': 'The controller reported allocation capacity released.',

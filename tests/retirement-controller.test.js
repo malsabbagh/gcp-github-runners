@@ -236,9 +236,12 @@ function unbootstrappedFixture({vmStatus = 'RUNNING', absent = false, approvedQu
                                 state = 'pending', demandDone = false, jobDone = false,
                                 executedBy = undefined, expiresAtMs = 1000, now = 2000,
                                 runners = [], metadataToken, extraEntries = {},
-                                entryPatch = {}, jobPatch = {}, deleteRemovesVm = true} = {}) {
+                                entryPatch = {}, jobPatch = {}, vmPatch = {}, deleteRemovesVm = true,
+                                nameOverride} = {}) {
   const ownerEvent = {repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '30', job_id: '40', run_attempt: '1'};
-  const {key, name} = identity(ownerEvent);
+  const idInfo = identity(ownerEvent);
+  const key = idInfo.key;
+  const name = nameOverride || idInfo.name;
   const token = '11111111-1111-4111-8111-111111111111';
   const entry = {name, token, zone: 'zone-a', project: 'example-project', state,
     demandDone, bootstrapExpiresAtMs: expiresAtMs, creationStarted: true, ...entryPatch};
@@ -256,7 +259,8 @@ function unbootstrappedFixture({vmStatus = 'RUNNING', absent = false, approvedQu
   let vm = absent ? undefined : {id: '55555', name, status: vmStatus,
     creationTimestamp: '2026-12-30T10:00:00Z', zone: 'projects/example-project/zones/zone-a',
     labels: {purpose: 'github-runner'},
-    metadata: {items: [{key: 'allocation-key', value: key}, {key: 'reservation-token', value: metadataToken || token}]}};
+    metadata: {items: [{key: 'allocation-key', value: key}, {key: 'reservation-token', value: metadataToken || token}]},
+    ...vmPatch};
   const compute = {
     get: async () => {calls.push('compute.get'); if (!vm) throw {code: 5}; return [structuredClone(vm)];},
     delete: async () => {calls.push('compute.delete'); if (deleteRemovesVm) vm = undefined;},
@@ -367,4 +371,142 @@ test('retireUnbootstrapped fails closed on all guard conditions', async () => {
     assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_proof_present');
     assert.ok(!f.calls.includes('compute.delete'));
   }
+});
+
+test('retireUnbootstrapped retires expired multi-runner reusedVm slot without deleting VM when sibling exists', async () => {
+  const hostKey = 'c'.repeat(64);
+  const sibKey = 'd'.repeat(64);
+  const baseName = 'runner-example-0123456789abcdef01234567';
+  const sib = {
+    name: baseName, vmName: baseName, hostAllocationKey: hostKey,
+    zone: 'zone-a', project: 'example-project',
+    instanceId: '123456789', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    slotIndex: 0, runnersPerVm: 8, runnerName: `${baseName}-s0`,
+    consumedSlotIndices: [1, 2],
+    state: 'active',
+  };
+  const f = unbootstrappedFixture({
+    nameOverride: baseName,
+    expiresAtMs: 1000, now: 2000,
+    entryPatch: {
+      vmName: baseName, hostAllocationKey: hostKey,
+      instanceId: '123456789', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+      slotIndex: 7, runnersPerVm: 8, runnerName: `${baseName}-s7`,
+      reusedVm: true, consumedSlotIndices: [3],
+    },
+    extraEntries: {[sibKey]: sib},
+    runners: [{id: 92, name: `${baseName}-s0`, busy: true, labels: []}],
+    vmPatch: {
+      id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z',
+      metadata: {items: [
+        {key: 'allocation-key', value: hostKey},
+        {key: 'vm-id', value: baseName},
+        {key: 'worker-profile', value: 'trusted-private-multi-runner'},
+        {key: 'runner-count', value: '8'},
+        {key: 'repo-owner', value: 'example-owner'},
+        {key: 'repo-name', value: 'example-repository'},
+      ]},
+    },
+  });
+  const res = await f.controller.retireUnbootstrapped(f.request);
+  assert.deepEqual(res, {status: 'slot_retired', mode: 'unbootstrapped', sharedVmRetained: true});
+  assert.equal(f.poolEntry(), undefined);
+  assert.deepEqual(JSON.parse(f.pool.entries)[sibKey].consumedSlotIndices, [1, 2, 3, 7]);
+  assert.equal(f.job.state, 'waiting');
+  assert.equal(JSON.parse(f.job.cleanup).state, 'slot_retired');
+  assert.equal(JSON.parse(f.job.cleanup).mode, 'unbootstrapped');
+  assert.equal(JSON.parse(f.job.cleanup).sharedVmRetained, true);
+  assert.ok(!f.calls.includes('compute.delete'));
+});
+
+test('retireUnbootstrapped deletes final multi-runner reusedVm VM when no siblings remain', async () => {
+  const hostKey = 'c'.repeat(64);
+  const baseName = 'runner-example-0123456789abcdef01234567';
+  const f = unbootstrappedFixture({
+    nameOverride: baseName,
+    expiresAtMs: 1000, now: 2000,
+    demandDone: true,
+    entryPatch: {
+      vmName: baseName, hostAllocationKey: hostKey,
+      instanceId: '123456789', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+      slotIndex: 7, runnersPerVm: 8, runnerName: `${baseName}-s7`,
+      reusedVm: true, consumedSlotIndices: [0, 1, 2, 3, 4, 5, 6],
+    },
+    vmPatch: {
+      id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z',
+      metadata: {items: [
+        {key: 'allocation-key', value: hostKey},
+        {key: 'vm-id', value: baseName},
+        {key: 'worker-profile', value: 'trusted-private-multi-runner'},
+        {key: 'runner-count', value: '8'},
+        {key: 'repo-owner', value: 'example-owner'},
+        {key: 'repo-name', value: 'example-repository'},
+      ]},
+    },
+  });
+  const res = await f.controller.retireUnbootstrapped(f.request);
+  assert.deepEqual(res, {status: 'retired', mode: 'unbootstrapped'});
+  assert.equal(f.poolEntry(), undefined);
+  assert.ok(f.calls.includes('compute.delete'));
+});
+
+test('retireUnbootstrapped fails closed on multi-runner reusedVm ownership and runner guards', async () => {
+  const hostKey = 'c'.repeat(64);
+  const sibKey = 'd'.repeat(64);
+  const baseName = 'runner-example-0123456789abcdef01234567';
+  const entryPatch = {
+    vmName: baseName, hostAllocationKey: hostKey,
+    instanceId: '123456789', instanceCreationTimestamp: '2026-01-01T00:00:00.000Z',
+    slotIndex: 7, runnersPerVm: 8, runnerName: `${baseName}-s7`,
+    reusedVm: true,
+  };
+  const vmItems = (overrides = {}) => Object.entries({
+    'allocation-key': hostKey,
+    'vm-id': baseName,
+    'worker-profile': 'trusted-private-multi-runner',
+    'runner-count': '8',
+    'repo-owner': 'example-owner',
+    'repo-name': 'example-repository',
+    ...overrides,
+  }).map(([key, value]) => ({key, value}));
+
+  // Wrong hostAllocationKey
+  let f = unbootstrappedFixture({
+    nameOverride: baseName, expiresAtMs: 1000, now: 2000, entryPatch,
+    vmPatch: {id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z',
+      metadata: {items: vmItems({'allocation-key': 'f'.repeat(64)})}},
+  });
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_instance_mismatch');
+  assert.ok(!f.calls.includes('compute.delete'));
+
+  // Wrong repo-name
+  f = unbootstrappedFixture({
+    nameOverride: baseName, expiresAtMs: 1000, now: 2000, entryPatch,
+    vmPatch: {id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z',
+      metadata: {items: vmItems({'repo-name': 'other-repo'})}},
+  });
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_instance_mismatch');
+
+  // Own slot runner present while sibling exists
+  f = unbootstrappedFixture({
+    nameOverride: baseName, expiresAtMs: 1000, now: 2000, entryPatch,
+    extraEntries: {[sibKey]: {name: baseName, zone: 'zone-a', project: 'example-project', runnersPerVm: 8, runnerName: `${baseName}-s0`}},
+    runners: [{id: 99, name: `${baseName}-s7`, busy: false, labels: []}],
+    vmPatch: {id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z', metadata: {items: vmItems()}},
+  });
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_runner_unexpectedly_present');
+
+  // Mismatched sibling runnersPerVm
+  f = unbootstrappedFixture({
+    nameOverride: baseName, expiresAtMs: 1000, now: 2000, entryPatch,
+    extraEntries: {[sibKey]: {name: baseName, zone: 'zone-a', project: 'example-project', runnersPerVm: 4, runnerName: `${baseName}-s0`}},
+    vmPatch: {id: '123456789', creationTimestamp: '2026-01-01T00:00:00.000Z', metadata: {items: vmItems()}},
+  });
+  assert.equal((await f.controller.retireUnbootstrapped(f.request)).reason, 'unbootstrapped_shared_vm_preserved');
+
+  // Final reusedVm slot absent before expiry still retires once absence confirmed
+  f = unbootstrappedFixture({
+    nameOverride: baseName, absent: true, demandDone: true, expiresAtMs: 9000, now: 1000, entryPatch,
+  });
+  assert.deepEqual(await f.controller.retireUnbootstrapped(f.request), {status: 'retired', mode: 'unbootstrapped'});
 });

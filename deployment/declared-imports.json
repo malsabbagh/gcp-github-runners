@@ -51,6 +51,11 @@
   },
   {
     "from": "cloud-functions/cleanup-function/retirement-controller.js",
+    "specifier": "../webhook-handler/worker-control/actual-job-association",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/cleanup-function/retirement-controller.js",
     "specifier": "../shared-domain/allocation-domain",
     "kind": "static"
   },
@@ -322,6 +327,11 @@
   {
     "from": "cloud-functions/webhook-handler/recovery/waiting-recovery.js",
     "specifier": "../admission/job-identity",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/recovery/waiting-recovery.js",
+    "specifier": "../../shared-domain/allocation-domain",
     "kind": "static"
   },
   {

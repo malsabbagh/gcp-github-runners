@@ -59,6 +59,50 @@ Editing a local tfvars or exported environment file does not change the deployed
 controller. Runtime limit/readiness changes require a separately authorized,
 reviewed Terraform apply through the canonical deployment route.
 
+## 90-second GitHub App Manifest onboarding
+
+For a new installation, `scripts/bootstrap_app.py` automates least-privilege
+GitHub App creation without handling secrets on disk or in Terraform variables:
+
+```sh
+python3 scripts/bootstrap_app.py \
+  --project <PROJECT_ID> \
+  --webhook-url https://<controller-host>/<controller-base>/webhook \
+  --owner <REPO_OWNER> \
+  --repo <REPO_NAME>
+```
+
+Add `--org <ORG_SLUG>` to create an organization-owned App, `--no-browser` for
+headless terminals (prints the local URL instead of opening a browser), and
+`--clean` only when intentionally replacing an existing
+`terraform/terraform.tfvars`.
+
+To scaffold a ready-to-review commented multi-profile `runner_profiles` block
+(`default` dense fast pool, `heavy` isolated pool, and optional commented
+`arm64` pool), pass `--preset fast-and-heavy`:
+
+```sh
+python3 scripts/bootstrap_app.py \
+  --project <PROJECT_ID> \
+  --webhook-url https://<controller-host>/<controller-base>/webhook \
+  --org <ORG_SLUG> \
+  --repo <REPO_NAME> \
+  --preset fast-and-heavy
+```
+
+The CLI binds strictly to `127.0.0.1` on an ephemeral port, verifies a
+cryptographic CSRF `state` nonce with `hmac.compare_digest` before calling
+GitHub's manifest conversion endpoint, requests only
+`administration: write`, `metadata: read`, and the `workflow_job` event, and
+pipes `webhook_secret` and the PEM private key directly into
+`gcloud secrets versions add <secret> --project=<project> --data-file=-` via
+stdin. It atomically writes mode-`0600` `terraform/terraform.tfvars` with only
+numbered Secret Manager version references and portable placeholders (never
+secret values). After creation, install the App on the intended private
+repository, fill any remaining `REPLACE_WITH_*` placeholders (such as
+installation ID, repository ID, worker image, and admin subject), and run
+`terraform plan` deliberately.
+
 ## GitHub App and webhook are separate setup
 
 The repository runner adapter authenticates as a GitHub App installation using

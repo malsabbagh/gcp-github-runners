@@ -96,10 +96,11 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
               if (retirement && typeof retirement.retireUnbootstrapped === 'function') {
                 const unbootstrapped = await retirement.retireUnbootstrapped({
                   key, token: entry.token, name: entry.name, zone: entry.zone, project: entry.project});
-                if (!object(unbootstrapped) || !['retired', 'preserved'].includes(unbootstrapped.status))
+                if (!object(unbootstrapped) || !['retired', 'slot_retired', 'preserved'].includes(unbootstrapped.status))
                   throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
-                if (unbootstrapped.status === 'retired' && typeof logger === 'function') {
-                  logger({event: 'stuck_allocation_recovery', allocationId: key, outcome: 'unbootstrapped_retired'});
+                if ((unbootstrapped.status === 'retired' || unbootstrapped.status === 'slot_retired') && typeof logger === 'function') {
+                  logger({event: 'stuck_allocation_recovery', allocationId: key,
+                    outcome: unbootstrapped.status === 'slot_retired' ? 'unbootstrapped_slot_retired' : 'unbootstrapped_retired'});
                 }
               }
               continue;
@@ -118,6 +119,35 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
             const initialRetirement = await retirement.retireAllocation(request);
             if (['retired', 'slot_retired'].includes(initialRetirement?.status)) continue;
             if (initialRetirement?.status !== 'preserved') throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+            if (initialRetirement.reason === 'missing_terminal_ownership_proof' &&
+                entry.bootstrap?.state === 'claimed' &&
+                (entry.bootstrap?.mintOutcome === 'observed' || entry.bootstrap?.mintOutcome === undefined) &&
+                !entry.actualJob &&
+                typeof retirement.retireExpiredClaimed === 'function') {
+              const expiredClaimed = await retirement.retireExpiredClaimed(request);
+              if (!object(expiredClaimed) || !['retired', 'slot_retired', 'preserved'].includes(expiredClaimed.status))
+                throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+              if ((expiredClaimed.status === 'retired' || expiredClaimed.status === 'slot_retired') && typeof logger === 'function') {
+                logger({event: 'stuck_allocation_recovery', allocationId: key,
+                  outcome: expiredClaimed.status === 'slot_retired' ? 'expired_claimed_slot_retired' : 'expired_claimed_retired'});
+              }
+              continue;
+            }
+            if (initialRetirement.reason === 'missing_terminal_ownership_proof' &&
+                entry.actualJob?.state === 'running' &&
+                typeof retirement.reconcileAbsentRunnerCompletion === 'function') {
+              const reconciled = await retirement.reconcileAbsentRunnerCompletion(request);
+              if (reconciled?.status === 'reconciled') {
+                if (typeof logger === 'function') {
+                  logger({event: 'stuck_allocation_recovery', allocationId: key,
+                    outcome: 'absent_runner_completion_reconciled'});
+                }
+              } else if (reconciled?.status !== 'preserved') {
+                throw Error('SCHEDULED_RETIREMENT_UNKNOWN');
+              } else {
+                continue;
+              }
+            }
             request = await unchangedRequest(request); if (!request) continue;
             if (!dispatcher || typeof dispatcher.dispatchIntent !== 'function' ||
                 ['requestDrain', 'prepareStop', 'retireAllocation'].some(method => typeof retirement[method] !== 'function')) continue;

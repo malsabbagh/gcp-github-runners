@@ -111,6 +111,19 @@ def private_marker(name, value, directory=None):
         os.close(dir_fd)
 
 
+def _runner_copy_fn(base_dir):
+    def copy_file(src, dst):
+        rel_parts = Path(src).relative_to(base_dir).parts
+        if rel_parts and rel_parts[0] in ('bin', 'externals'):
+            try:
+                os.link(src, dst)
+                return dst
+            except OSError:
+                pass
+        return shutil.copy2(src, dst)
+    return copy_file
+
+
 def prepare_slot_dirs(base_state, base_runner, slot_index):
     slots_root = base_state / 'slots'
     if slots_root.is_symlink():
@@ -131,13 +144,91 @@ def prepare_slot_dirs(base_state, base_runner, slot_index):
     slot_runner_dir = slot_state / 'runner'
     if slot_runner_dir.is_symlink() or slot_runner_dir.exists():
         fail()
-    shutil.copytree(base_runner.parent, slot_runner_dir, symlinks=False)
+    shutil.copytree(base_runner.parent, slot_runner_dir, symlinks=False,
+                    copy_function=_runner_copy_fn(base_runner.parent))
     slot_runner = slot_runner_dir / 'run.sh'
     if slot_runner.is_symlink() or not slot_runner.is_file():
         fail()
     if any((slot_runner_dir / name).exists() for name in ('.runner', '.credentials', '.credentials_rsaparams')):
         fail()
     return slot_state, slot_runner
+
+
+def _copy_rustup_file(src, dst):
+    # Hardlink immutable toolchain binaries/libs to avoid duplicating disk usage across
+    # slots while copying mutable metadata (settings.toml, update-hashes, tmp) per slot.
+    parts = Path(src).parts
+    if 'toolchains' in parts:
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
+def prepare_slot_rust_dirs(slot_state, base_cargo, base_rustup):
+    slot_cargo = slot_state / '.cargo'
+    slot_rustup = slot_state / '.rustup'
+    if slot_cargo.is_symlink() or slot_cargo.exists() or slot_rustup.is_symlink() or slot_rustup.exists():
+        fail()
+    shutil.copytree(base_cargo, slot_cargo, symlinks=False)
+    shutil.copytree(base_rustup, slot_rustup, symlinks=False, copy_function=_copy_rustup_file)
+    if not (_safe_owned_dir(slot_cargo) and _safe_owned_dir(slot_rustup) and _safe_owned_dir(slot_cargo / 'bin')):
+        fail()
+    return slot_cargo, slot_rustup
+
+
+def _link_or_copy(src, dst):
+    try:
+        os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst)
+
+
+def prepare_slot_toolcache(slot_state, base_toolcache):
+    slot_toolcache = slot_state / 'toolcache'
+    if slot_toolcache.is_symlink() or slot_toolcache.exists():
+        fail()
+    shutil.copytree(base_toolcache, slot_toolcache, symlinks=False, copy_function=_link_or_copy)
+    if not _safe_owned_dir(slot_toolcache):
+        fail()
+    return slot_toolcache
+
+
+def cleanup_slot_mutable_dirs(slot_state):
+    for name in ('_work', 'tmp'):
+        target = slot_state / name
+        if target.is_symlink() or not target.exists():
+            continue
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def read_worker_pool():
+    try:
+        raw = metadata('instance/attributes/worker-pool')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return 'default'
+        fail()
+    if not raw:
+        return 'default'
+    if not isinstance(raw, str) or not re.fullmatch(r'default|[a-z][a-z0-9-]{1,15}', raw):
+        fail()
+    return raw
+
+
+def prepare_slot_tmp_dir(slot_state):
+    slot_tmp = slot_state / 'tmp'
+    if slot_tmp.is_symlink() or slot_tmp.exists():
+        fail()
+    slot_tmp.mkdir(mode=0o700, exist_ok=False)
+    s = slot_tmp.stat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        fail()
+    return slot_tmp
 
 
 def validate_base_dirs():
@@ -264,6 +355,10 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
                 assigned_owner.lower() != vm_repo_owner.lower() or \
                 assigned_name.lower() != vm_repo_name.lower():
             fail()
+        vm_worker_pool = read_worker_pool()
+        assigned_pool = assigned.get('profileName') or 'default'
+        if not isinstance(assigned_pool, str) or assigned_pool != vm_worker_pool:
+            fail()
         deadline = int(number(str(assigned['bootstrapExpiresAtMs'])))
         now_ms = int(time.time() * 1000)
         if not now_ms < deadline <= now_ms + 900000:
@@ -307,12 +402,21 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     path_entries = ['/usr/local/bin', '/usr/bin', '/bin']
     child_env = {'HOME': str(slot_state), 'LANG': 'C.UTF-8'}
     if _safe_owned_dir(CARGO_HOME) and _safe_owned_dir(RUSTUP_HOME) and _safe_owned_dir(CARGO_HOME / 'bin'):
-        path_entries.insert(0, str(CARGO_HOME / 'bin'))
-        child_env['CARGO_HOME'] = str(CARGO_HOME)
-        child_env['RUSTUP_HOME'] = str(RUSTUP_HOME)
+        if is_multi:
+            slot_cargo, slot_rustup = prepare_slot_rust_dirs(slot_state, CARGO_HOME, RUSTUP_HOME)
+        else:
+            slot_cargo, slot_rustup = CARGO_HOME, RUSTUP_HOME
+        path_entries.insert(0, str(slot_cargo / 'bin'))
+        child_env['CARGO_HOME'] = str(slot_cargo)
+        child_env['RUSTUP_HOME'] = str(slot_rustup)
     child_env['PATH'] = ':'.join(path_entries)
+    if is_multi:
+        child_env['TMPDIR'] = str(prepare_slot_tmp_dir(slot_state))
     if _safe_owned_dir(TOOL_CACHE):
-        child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
+        if is_multi:
+            child_env['RUNNER_TOOL_CACHE'] = str(prepare_slot_toolcache(slot_state, TOOL_CACHE))
+        else:
+            child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
     child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
         env=child_env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -347,8 +451,11 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     worker = {**body, 'runnerId': result['runnerId'], 'runnerName': result['runnerName'],
         'incarnation': result['incarnation']}
     if is_multi:
-        control.supervise(worker, child, broker_url, metadata, bounded,
-            opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+        try:
+            control.supervise(worker, child, broker_url, metadata, bounded,
+                opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+        finally:
+            cleanup_slot_mutable_dirs(slot_state)
     else:
         control.supervise(worker, child, broker_url, metadata, bounded,
             opener, marker)

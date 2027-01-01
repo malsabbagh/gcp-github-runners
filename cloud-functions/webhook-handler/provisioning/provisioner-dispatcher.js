@@ -171,11 +171,13 @@ function createProvisionerDispatcher({
       runnersPerVm: reservation.runnersPerVm || runnersPerVm,
       bootstrapExpiresAtMs: reservation.bootstrapExpiresAtMs,
       attempt,
+      ...(reservation.profileName ? { profileName: reservation.profileName } : {}),
+      ...(reservation.instanceTemplateName ? { instanceTemplateName: reservation.instanceTemplateName } : {}),
     };
     const bodyText = JSON.stringify(payload);
     if (cloudTasksQueuePath) {
       const attemptTag = crypto.createHash('sha256')
-        .update(`${allocation.key}:${token}:${attempt}:${payload.zone}:${payload.runnersPerVm}:${payload.bootstrapExpiresAtMs ?? ''}`, 'utf8')
+        .update(`${allocation.key}:${token}:${attempt}:${payload.zone}:${payload.runnersPerVm}:${payload.bootstrapExpiresAtMs ?? ''}:${payload.profileName ?? ''}:${payload.instanceTemplateName ?? ''}`, 'utf8')
         .digest('hex')
         .slice(0, 12);
       const taskShortId = `prov-${allocation.key.slice(0, 24)}-${attemptTag}`;

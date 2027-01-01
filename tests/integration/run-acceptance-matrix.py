@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the 10-scenario offline acceptance matrix without touching live cloud services."""
+"""Run the 11-scenario offline acceptance matrix without touching live cloud services."""
 import argparse
 import hashlib
 import importlib.util
@@ -20,7 +20,7 @@ DATABASE = 'runner-local-state'
 HOST = '127.0.0.1'
 PORT = 18080
 WEBSOCKET_PORT = 18081
-MIN_SCENARIOS = 10
+MIN_SCENARIOS = 11
 FLAGS = (
     'WEBHOOK_ENABLED', 'MANAGEMENT_ENABLED', 'SCHEDULED_ENABLED',
     'JIT_PROVIDER_LIFETIME_QUALIFIED', 'APPROVED_QUIESCENCE', 'DISPATCH_ENABLED',
@@ -172,7 +172,7 @@ def run_with_emulator(child_env, raw_env):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Run offline 10-scenario lifecycle acceptance matrix')
+    parser = argparse.ArgumentParser(description='Run offline 11-scenario lifecycle acceptance matrix')
     parser.add_argument('--backend', choices=('auto', 'in-memory', 'emulator'), default='auto')
     args = parser.parse_args(argv)
     child_env = validate_environment(os.environ)

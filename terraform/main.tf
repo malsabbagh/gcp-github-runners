@@ -53,6 +53,51 @@ locals {
       secret_id = split("/", ref)[3]
     } }
   )
+  effective_profile_max_runtime = {
+    for name, p in var.runner_profiles : name => (
+      p.pilot_worker_max_runtime_seconds != null ? p.pilot_worker_max_runtime_seconds : var.pilot_worker_max_runtime_seconds
+    )
+  }
+  effective_profile_zones = {
+    for name, p in var.runner_profiles : name => (
+      p.runner_zones == null ? local.effective_runner_zones : (length(p.runner_zones) > 0 ? p.runner_zones : local.effective_runner_zones)
+    )
+  }
+  profile_worker_images = toset([
+    for p in values(var.runner_profiles) : p.worker_image
+    if p.worker_image != null && p.worker_image != var.worker_image
+  ])
+  controller_runner_profiles = [
+    for name in sort(keys(var.runner_profiles)) : merge(
+      {
+        name                   = name
+        instanceTemplateName   = google_compute_instance_template.worker_profile[name].name
+        routingLabel           = var.runner_profiles[name].runner_routing_label
+        requiredRunnerLabels   = var.runner_profiles[name].required_runner_labels
+        registeredRunnerLabels = var.runner_profiles[name].registered_runner_labels
+        maxRunnerVms           = var.runner_profiles[name].max_runner_vms
+        runnersPerVm           = var.runner_profiles[name].runners_per_vm
+        zones                  = local.effective_profile_zones[name]
+        architecture           = var.runner_profiles[name].architecture
+      },
+      local.effective_profile_max_runtime[name] == null ? {} : {
+        pilotWorkerMaxRuntimeSeconds = local.effective_profile_max_runtime[name]
+      }
+    )
+  ]
+  provisioner_runner_profiles = [
+    for p in local.controller_runner_profiles : merge(
+      {
+        name                 = p.name
+        instanceTemplateName = p.instanceTemplateName
+        zones                = p.zones
+        architecture         = p.architecture
+      },
+      contains(keys(p), "pilotWorkerMaxRuntimeSeconds") ? {
+        pilotWorkerMaxRuntimeSeconds = p.pilotWorkerMaxRuntimeSeconds
+      } : {}
+    )
+  ]
   runtime_environment = merge({
     GOOGLE_CLOUD_PROJECT                = var.project_id
     DEFAULT_ZONE                        = var.zone
@@ -99,6 +144,8 @@ locals {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
     }, length(var.allowed_repositories) == 0 ? {} : {
     ALLOWED_REPOS_JSON = jsonencode(local.effective_allowed_repositories)
+    }, length(var.runner_profiles) == 0 ? {} : {
+    RUNNER_PROFILES_JSON = jsonencode(local.controller_runner_profiles)
   })
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id
@@ -118,6 +165,8 @@ locals {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
     }, length(var.allowed_repositories) == 0 ? {} : {
     ALLOWED_REPOS_JSON = jsonencode([for r in local.effective_allowed_repositories : { owner = r.owner, repo = r.repo }])
+    }, length(var.runner_profiles) == 0 ? {} : {
+    RUNNER_PROFILES_JSON = jsonencode(local.provisioner_runner_profiles)
   })
 }
 resource "google_project_service" "required" {
@@ -223,6 +272,53 @@ resource "google_compute_instance_template" "worker" {
   }
   lifecycle { create_before_destroy = true }
 }
+resource "google_compute_instance_template" "worker_profile" {
+  for_each       = var.runner_profiles
+  name_prefix    = "${var.name_prefix}-${each.key}-"
+  machine_type   = each.value.machine_type
+  region         = var.region
+  can_ip_forward = false
+  labels         = merge(var.runner_labels, { purpose = "github-runner", worker-pool = each.key })
+  disk {
+    source_image = each.value.worker_image != null ? each.value.worker_image : var.worker_image
+    auto_delete  = true
+    boot         = true
+    disk_size_gb = each.value.worker_disk_size_gb
+    disk_type    = each.value.worker_disk_type
+  }
+  network_interface { subnetwork = google_compute_subnetwork.workers.id }
+  service_account {
+    email  = google_service_account.runtime["worker"].email
+    scopes = []
+  }
+  scheduling {
+    provisioning_model          = "SPOT"
+    preemptible                 = true
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "DELETE"
+    dynamic "max_run_duration" {
+      for_each = local.effective_profile_max_runtime[each.key] == null ? [] : [local.effective_profile_max_runtime[each.key]]
+      content {
+        seconds = max_run_duration.value
+      }
+    }
+  }
+  metadata = {
+    runner-count           = tostring(each.value.runners_per_vm)
+    worker-profile         = each.value.runners_per_vm == 1 ? "trusted-private-one-job" : "trusted-private-multi-runner"
+    worker-pool            = each.key
+    block-project-ssh-keys = "true"
+    enable-oslogin         = "true"
+    serial-port-enable     = "false"
+  }
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+  lifecycle { create_before_destroy = true }
+}
 module "iam" {
   source                = "./modules/iam"
   project_id            = var.project_id
@@ -294,6 +390,13 @@ resource "google_compute_image_iam_member" "provisioner_boot_image" {
   image   = split("/", var.worker_image)[4]
   role    = "roles/compute.imageUser"
   member  = "serviceAccount:${google_service_account.runtime["provisioner"].email}"
+}
+resource "google_compute_image_iam_member" "provisioner_profile_boot_image" {
+  for_each = local.profile_worker_images
+  project  = split("/", each.value)[1]
+  image    = split("/", each.value)[4]
+  role     = "roles/compute.imageUser"
+  member   = "serviceAccount:${google_service_account.runtime["provisioner"].email}"
 }
 
 resource "google_cloud_tasks_queue" "provisioning" {
