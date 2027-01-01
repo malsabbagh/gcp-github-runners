@@ -179,12 +179,17 @@ class MultiArchPipelineConfigTests(unittest.TestCase):
         self.assertIn('bounded-on-demand-e2-1h', pkr)
         self.assertIn('bounded-on-demand-t2a-1h', pkr)
         self.assertIn('bounded-on-demand-c4a-1h', pkr)
-        self.assertIn('bounded-on-demand-e2-1h  = "e2-standard-2"', pkr)
-        self.assertIn('bounded-on-demand-t2a-1h = "t2a-standard-2"', pkr)
-        self.assertIn('bounded-on-demand-c4a-1h = "c4a-standard-2"', pkr)
-        self.assertIn('bounded-on-demand-e2-1h  = "pd-balanced"', pkr)
-        self.assertIn('bounded-on-demand-t2a-1h = "pd-balanced"', pkr)
-        self.assertIn('bounded-on-demand-c4a-1h = "hyperdisk-balanced"', pkr)
+        self.assertIn('builder_profile_key = "${var.worker_arch}:${var.image_builder_profile}"', pkr)
+        self.assertIn('"amd64:repository-default"       = null', pkr)
+        self.assertIn('"amd64:bounded-on-demand-e2-1h"  = "e2-standard-2"', pkr)
+        self.assertIn('"arm64:bounded-on-demand-t2a-1h" = "t2a-standard-2"', pkr)
+        self.assertIn('"arm64:bounded-on-demand-c4a-1h" = "c4a-standard-2"', pkr)
+        self.assertIn('"amd64:bounded-on-demand-e2-1h"  = "pd-balanced"', pkr)
+        self.assertIn('"arm64:bounded-on-demand-t2a-1h" = "pd-balanced"', pkr)
+        self.assertIn('"arm64:bounded-on-demand-c4a-1h" = "hyperdisk-balanced"', pkr)
+        self.assertNotIn('"arm64:repository-default"', pkr)
+        self.assertIn('local.builder_machine_types[local.builder_profile_key]', pkr)
+        self.assertIn('local.builder_disk_types[local.builder_profile_key]', pkr)
         self.assertIn('worker-arch      = var.worker_arch', pkr)
         self.assertIn("WORKER_ARCH='${var.worker_arch}'", pkr)
 
@@ -208,7 +213,7 @@ class MultiArchPipelineConfigTests(unittest.TestCase):
 
             for arch, profile, ok in (
                 ('amd64', 'repository-default', True),
-                ('arm64', 'repository-default', True),
+                ('arm64', 'repository-default', False),
                 ('amd64', 'bounded-on-demand-e2-1h', True),
                 ('arm64', 'bounded-on-demand-t2a-1h', True),
                 ('arm64', 'bounded-on-demand-c4a-1h', True),

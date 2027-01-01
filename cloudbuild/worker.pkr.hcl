@@ -56,17 +56,21 @@ variable "apt_snapshot" {
 }
 
 locals {
+  # Keyed by "worker_arch:image_builder_profile" so incompatible pairs
+  # (including arm64:repository-default, which would fall back to x86_64)
+  # fail closed during packer validate/build.
+  builder_profile_key = "${var.worker_arch}:${var.image_builder_profile}"
   builder_machine_types = {
-    repository-default       = null
-    bounded-on-demand-e2-1h  = "e2-standard-2"
-    bounded-on-demand-t2a-1h = "t2a-standard-2"
-    bounded-on-demand-c4a-1h = "c4a-standard-2"
+    "amd64:repository-default"       = null
+    "amd64:bounded-on-demand-e2-1h"  = "e2-standard-2"
+    "arm64:bounded-on-demand-t2a-1h" = "t2a-standard-2"
+    "arm64:bounded-on-demand-c4a-1h" = "c4a-standard-2"
   }
   builder_disk_types = {
-    repository-default       = null
-    bounded-on-demand-e2-1h  = "pd-balanced"
-    bounded-on-demand-t2a-1h = "pd-balanced"
-    bounded-on-demand-c4a-1h = "hyperdisk-balanced"
+    "amd64:repository-default"       = null
+    "amd64:bounded-on-demand-e2-1h"  = "pd-balanced"
+    "arm64:bounded-on-demand-t2a-1h" = "pd-balanced"
+    "arm64:bounded-on-demand-c4a-1h" = "hyperdisk-balanced"
   }
   is_bounded_builder = var.image_builder_profile != "repository-default"
 }
@@ -86,8 +90,8 @@ source "googlecompute" "worker" {
   # This optional image-build VM is separate from the Spot job runner.
   # Plugin v1.2.7 exposes legacy preemptible, not a selectable SPOT provisioning model.
   # C4A Arm64 instances require hyperdisk-balanced (Persistent Disk is unsupported on C4A).
-  machine_type                = local.builder_machine_types[var.image_builder_profile]
-  disk_type                   = local.builder_disk_types[var.image_builder_profile]
+  machine_type                = local.builder_machine_types[local.builder_profile_key]
+  disk_type                   = local.builder_disk_types[local.builder_profile_key]
   preemptible                 = false
   max_run_duration_in_seconds = local.is_bounded_builder ? 3600 : null
   instance_termination_action = local.is_bounded_builder ? "DELETE" : null

@@ -9,7 +9,7 @@ steps:
         case '${_PACKER_BUILDER_IMAGE}' in *@sha256:*) ;; *) exit 1 ;; esac
         case '${_WORKER_ARCH}' in amd64|arm64) ;; *) echo "Invalid _WORKER_ARCH: ${_WORKER_ARCH}" >&2; exit 1 ;; esac
         case '${_WORKER_ARCH}:${_IMAGE_BUILDER_PROFILE}' in
-          *:repository-default|amd64:bounded-on-demand-e2-1h|arm64:bounded-on-demand-t2a-1h|arm64:bounded-on-demand-c4a-1h) ;;
+          amd64:repository-default|amd64:bounded-on-demand-e2-1h|arm64:bounded-on-demand-t2a-1h|arm64:bounded-on-demand-c4a-1h) ;;
           *) echo "Incompatible _WORKER_ARCH (${_WORKER_ARCH}) and _IMAGE_BUILDER_PROFILE (${_IMAGE_BUILDER_PROFILE})" >&2; exit 1 ;;
         esac
         packer init cloudbuild/worker.pkr.hcl
