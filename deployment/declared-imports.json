@@ -330,6 +330,21 @@
     "kind": "static"
   },
   {
+    "from": "cloud-functions/webhook-handler/recovery/warm-pool-reconciler.js",
+    "specifier": "node:crypto",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/recovery/warm-pool-reconciler.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/recovery/warm-pool-reconciler.js",
+    "specifier": "../provisioning/provisioning-state",
+    "kind": "static"
+  },
+  {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "../bootstrap/bootstrap-runtime",
     "kind": "static"
@@ -397,6 +412,16 @@
   {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "../recovery/waiting-recovery",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../provisioning/provisioner-dispatcher",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../recovery/warm-pool-reconciler",
     "kind": "static"
   },
   {

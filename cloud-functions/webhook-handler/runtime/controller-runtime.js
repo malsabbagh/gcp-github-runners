@@ -32,7 +32,8 @@ function createControllerRuntime(suppliedOptions = {}) {
     },
     // Endpoint validates caller before this lazy construction; scheduler verifies
     // the original invocation again rather than trusting a caller-provided flag.
-    runScheduled: invocation => getProfile().scheduler.runScheduled(invocation)
+    runScheduled: invocation => getProfile().scheduler.runScheduled(invocation),
+    reconcileWarmPool: invocation => getProfile().scheduler.reconcileWarmPool(invocation)
   };
   const handleManagement = createManagementHttpHandler({...options, controller, authenticateInvocation,
     enabled: options.managementEnabled === true});

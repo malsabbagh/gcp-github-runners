@@ -235,6 +235,118 @@ const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook
             self.assertEqual(operations, ['slot-readiness', 'exchange'])
             self.assertTrue((base / 'slots' / 'slot-1' / 'consumed-startup.json').is_file())
 
+    def test_read_warm_standby_defaults_false_and_rejects_invalid(self):
+        worker = load_worker()
+        with patch.object(worker, 'metadata', side_effect=urllib.error.HTTPError('u', 404, 'nf', {}, None)):
+            self.assertFalse(worker.read_warm_standby())
+        with patch.object(worker, 'metadata', return_value=''):
+            self.assertFalse(worker.read_warm_standby())
+        with patch.object(worker, 'metadata', return_value='false'):
+            self.assertFalse(worker.read_warm_standby())
+        with patch.object(worker, 'metadata', return_value='true'):
+            self.assertTrue(worker.read_warm_standby())
+        with patch.object(worker, 'metadata', return_value='maybe'):
+            with self.assertRaises(RuntimeError):
+                worker.read_warm_standby()
+
+    def test_warm_standby_slot_zero_polls_slot_readiness_without_boot_job_metadata(self):
+        worker = load_worker()
+        alloc_key = 'a' * 64
+        res_token = '11111111-1111-4111-8111-111111111111'
+        expires_ms = int(time.time() * 1000) + 60000
+        for runner_count in (1, 2):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                base.chmod(0o700)
+                runner_dir = base / 'runner'
+                runner_dir.mkdir(mode=0o755)
+                runner = runner_dir / 'run.sh'
+                runner.write_text('#!/bin/sh\n')
+                operations = []
+                payloads = {}
+                expected_runner = 'warm-fast-0123456789abcdef' if runner_count == 1 else 'warm-fast-0123456789abcdef-s0'
+
+                def fake_metadata(path):
+                    # Deliberately omit allocation-key, reservation-token, run-id, job-id, run-attempt, bootstrap-expires-at-ms
+                    values = {
+                        'instance/name': 'warm-fast-0123456789abcdef',
+                        'instance/id': '54321',
+                        'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                        'instance/attributes/repo-owner': 'example',
+                        'instance/attributes/repo-name': 'repo',
+                        'instance/attributes/worker-pool': 'fast',
+                        'instance/attributes/runner-count': str(runner_count),
+                        'instance/attributes/warm-standby': 'true',
+                        'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                    }
+                    return values[path]
+
+                def fake_bounded(_opener, request, limit=131072):
+                    op = request.headers.get('X-bootstrap-operation')
+                    operations.append(op)
+                    payloads[op] = json.loads(request.data.decode())
+                    if op == 'slot-readiness':
+                        return json.dumps({
+                            'ok': True,
+                            'ready': True,
+                            'slotIndex': 0,
+                            'repositoryOwner': 'example',
+                            'repositoryName': 'repo',
+                            'profileName': 'fast',
+                            'bootstrapExpiresAtMs': expires_ms,
+                            'allocationKey': alloc_key,
+                            'reservationToken': res_token,
+                            'runId': '10',
+                            'jobId': '20',
+                            'attempt': '1',
+                        }).encode()
+                    return json.dumps({
+                        'ok': True,
+                        'allocationKey': alloc_key,
+                        'instanceId': '54321',
+                        'encodedJitConfig': 'AAAA',
+                        'runnerId': 123,
+                        'runnerName': expected_runner,
+                        'incarnation': '2026-10-05T00:00:00.000Z',
+                        'releaseBeforeMs': expires_ms,
+                    }).encode()
+
+                fake_child = types.SimpleNamespace(pid=4242, wait=lambda: 0, poll=lambda: 0)
+                fake_control = types.SimpleNamespace(supervise=lambda *a, **kw: None)
+                orig_spec_from_file = importlib.util.spec_from_file_location
+                orig_module_from_spec = importlib.util.module_from_spec
+
+                def fake_spec(name, location, *args, **kwargs):
+                    if name == 'worker_control':
+                        return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                    return orig_spec_from_file(name, location, *args, **kwargs)
+
+                def fake_mod(spec):
+                    if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                        return fake_control
+                    return orig_module_from_spec(spec)
+
+                with patch.object(worker, 'STATE', base), \
+                        patch.object(worker, 'RUNNER', runner), \
+                        patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                        patch.object(worker, 'bounded', side_effect=fake_bounded), \
+                        patch.object(worker.subprocess, 'Popen', return_value=fake_child), \
+                        patch.object(worker.signal, 'signal'), \
+                        patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
+                        patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod):
+                    rc = worker.run_slot(0, runner_count, threading.Event(), [], threading.Lock(),
+                                         register_signals=False, warm_standby=True)
+
+                self.assertEqual(rc, 0)
+                self.assertEqual(operations, ['slot-readiness', 'exchange'])
+                self.assertEqual(payloads['slot-readiness']['slotIndex'], 0)
+                if runner_count == 1:
+                    self.assertNotIn('slotIndex', payloads['exchange'])
+                    self.assertTrue((base / 'consumed-startup.json').is_file())
+                else:
+                    self.assertEqual(payloads['exchange']['slotIndex'], 0)
+                    self.assertTrue((base / 'slots' / 'slot-0' / 'consumed-startup.json').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

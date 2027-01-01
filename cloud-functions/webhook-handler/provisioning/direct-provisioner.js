@@ -181,13 +181,40 @@ function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotW
 function validatePayload(body, { project, repoScope, clock }) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const {
-    allocationKey, token, name, zone, runId, jobId, runAttempt = '1',
+    mode, allocationKey, warmAnchorId, token, name, zone, runId, jobId, runAttempt = '1',
     runnersPerVm = 1, bootstrapExpiresAtMs, attempt = '1',
   } = body;
   const profileName = normalizeProfileName(body.profileName);
   const instanceTemplateName = body.instanceTemplateName;
   const repositoryId = body.repositoryId;
   const installationId = body.installationId;
+  if (mode === 'warm_standby') {
+    if (runId !== undefined || jobId !== undefined || body.runAttempt !== undefined) return null;
+    if (body.project !== project ||
+        !repoScope.includes(body.repoOwner, body.repoName) ||
+        !KEY_RE.test(warmAnchorId || '') || !UUID_RE.test(token || '') ||
+        !NAME_RE.test(name || '') || !name.startsWith('warm-') || !ZONE_RE.test(zone || '') ||
+        !POSITIVE_INT_RE.test(String(attempt)) ||
+        !POSITIVE_INT_RE.test(String(repositoryId || '')) || !Number.isSafeInteger(Number(repositoryId)) ||
+        !POSITIVE_INT_RE.test(String(installationId || '')) || !Number.isSafeInteger(Number(installationId)) ||
+        !Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16 ||
+        !profileName ||
+        (instanceTemplateName !== undefined && (typeof instanceTemplateName !== 'string' || !NAME_RE.test(instanceTemplateName)))) {
+      return null;
+    }
+    return {
+      mode: 'warm_standby',
+      allocationKey: warmAnchorId,
+      warmAnchorId,
+      token, name, zone,
+      repoOwner: body.repoOwner, repoName: body.repoName,
+      repositoryId: String(repositoryId), installationId: String(installationId),
+      runnersPerVm, attempt: String(attempt),
+      profileName,
+      ...(instanceTemplateName !== undefined ? { instanceTemplateName } : {}),
+    };
+  }
+  if (mode !== undefined) return null;
   if (body.project !== project ||
       !repoScope.includes(body.repoOwner, body.repoName) ||
       !KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') ||
@@ -308,6 +335,7 @@ function createDirectProvisioner({
     if (!input) {
       return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_REQUEST' });
     }
+    const isWarm = input.mode === 'warm_standby';
     const requestId = deterministicRequestId(input.allocationKey, input.token, input.attempt);
     const hasConfiguredProfiles = Array.isArray(runnerProfiles) && runnerProfiles.length > 0;
     const expectedProfileEntry = profileByName.get(input.profileName);
@@ -345,15 +373,39 @@ function createDirectProvisioner({
     }
 
     const gate = await firestore.runTransaction(async tx => {
-      const [poolDoc, jobDoc] = await Promise.all([tx.get(poolRef), tx.get(jobRef(input.allocationKey))]);
+      const poolDoc = await tx.get(poolRef);
+      const jobDoc = isWarm ? null : await tx.get(jobRef(input.allocationKey));
       const entries = parsePool(poolDoc);
       const current = entries[input.allocationKey];
-      const job = jobDoc.exists ? jobDoc.data() : {};
-      if (!current || current.token !== input.token || current.name !== input.name ||
-          current.zone !== input.zone || job.done === true || job.executedBy ||
-          current.bootstrapExpiresAtMs !== input.bootstrapExpiresAtMs ||
-          input.bootstrapExpiresAtMs <= clock()) {
-        return 'rejected';
+      if (isWarm) {
+        if (!current || current.warmStandby !== true || current.warmAnchor !== true ||
+            current.warmAnchorId !== input.warmAnchorId ||
+            current.token !== input.token || current.name !== input.name ||
+            current.zone !== input.zone ||
+            String(current.repositoryId) !== input.repositoryId ||
+            String(current.installationId) !== input.installationId) {
+          return 'rejected';
+        }
+      } else {
+        const job = jobDoc.exists ? jobDoc.data() : {};
+        if (!current || current.token !== input.token || current.name !== input.name ||
+            current.zone !== input.zone || job.done === true || job.executedBy ||
+            current.bootstrapExpiresAtMs !== input.bootstrapExpiresAtMs ||
+            input.bootstrapExpiresAtMs <= clock()) {
+          return 'rejected';
+        }
+        if (job.event !== undefined) {
+          let ev;
+          try { ev = JSON.parse(job.event); } catch (_) { return 'rejected'; }
+          if (!ev || typeof ev !== 'object' || Array.isArray(ev) ||
+              String(ev.repo_owner || '').toLowerCase() !== input.repoOwner.toLowerCase() ||
+              String(ev.repo_name || '').toLowerCase() !== input.repoName.toLowerCase() ||
+              String(ev.run_id || '') !== input.runId ||
+              String(ev.job_id || '') !== input.jobId ||
+              String(ev.run_attempt || '1') !== input.runAttempt) {
+            return 'rejected';
+          }
+        }
       }
       const currentProfile = normalizeProfileName(current.profileName);
       if (!currentProfile || currentProfile !== allowedProfile.name) return 'rejected';
@@ -365,18 +417,6 @@ function createDirectProvisioner({
         if (current.instanceTemplateName !== undefined ||
             allowedProfile.name !== DEFAULT_PROFILE_NAME ||
             requestedTemplate !== instanceTemplateName) {
-          return 'rejected';
-        }
-      }
-      if (job.event !== undefined) {
-        let ev;
-        try { ev = JSON.parse(job.event); } catch (_) { return 'rejected'; }
-        if (!ev || typeof ev !== 'object' || Array.isArray(ev) ||
-            String(ev.repo_owner || '').toLowerCase() !== input.repoOwner.toLowerCase() ||
-            String(ev.repo_name || '').toLowerCase() !== input.repoName.toLowerCase() ||
-            String(ev.run_id || '') !== input.runId ||
-            String(ev.job_id || '') !== input.jobId ||
-            String(ev.run_attempt || '1') !== input.runAttempt) {
           return 'rejected';
         }
       }
@@ -398,7 +438,18 @@ function createDirectProvisioner({
       return res.status(409).json({ ok: false, code: 'PROVISIONER_OWNERSHIP_REJECTED' });
     }
 
-    const metadata = {
+    const metadata = isWarm ? {
+      ...tpl.inherited,
+      'warm-standby': 'true',
+      'warm-anchor-id': input.warmAnchorId,
+      'repo-owner': input.repoOwner,
+      'repo-name': input.repoName,
+      'vm-id': input.name,
+      'allocation-broker-url': brokerUrl,
+      'worker-profile': tpl.expectedProfile,
+      'runner-count': String(input.runnersPerVm),
+      ...(allowedProfile.name !== DEFAULT_PROFILE_NAME ? { 'worker-pool': allowedProfile.name } : {}),
+    } : {
       ...tpl.inherited,
       'repo-owner': input.repoOwner,
       'repo-name': input.repoName,
@@ -508,9 +559,11 @@ function createDirectProvisioner({
         new Set(rawItems.map(it => it.key)).size === rawItems.length
         ? Object.fromEntries(rawItems.map(it => [it.key, it.value]))
         : null;
-      const metadataMatches = metaEntries &&
-        metaEntries['allocation-key'] === input.allocationKey &&
-        metaEntries['reservation-token'] === input.token;
+      const metadataMatches = metaEntries && (isWarm
+        ? (metaEntries['warm-standby'] === 'true' && metaEntries['warm-anchor-id'] === input.warmAnchorId)
+        : (metaEntries['allocation-key'] === input.allocationKey && metaEntries['reservation-token'] === input.token));
+      const readyState = isWarm ? 'warm_idle' : 'active';
+      const acceptedStates = isWarm ? ['submitting', 'pending', 'warm_idle'] : ['pending', 'active'];
       if (alreadyExists && !metadataMatches) {
         return res.status(502).json({ ok: false, code: 'PROVISIONER_EXISTING_INSTANCE_MISMATCH', requestId });
       }
@@ -524,10 +577,10 @@ function createDirectProvisioner({
         await firestore.runTransaction(async tx => {
           const entries = parsePool(await tx.get(poolRef));
           const current = entries[input.allocationKey];
-          if (!current || current.token !== input.token || !['pending', 'active'].includes(current.state)) return;
+          if (!current || current.token !== input.token || !acceptedStates.includes(current.state)) return;
           entries[input.allocationKey] = {
             ...current,
-            state: 'active',
+            state: readyState,
             zone: selectedZone,
             instanceId: String(instance.id),
             instanceCreationTimestamp: instance.creationTimestamp,
@@ -536,7 +589,7 @@ function createDirectProvisioner({
           };
           tx.set(poolRef, { entries: JSON.stringify(entries) });
         });
-        state = 'active';
+        state = readyState;
       } else if (operationName || selectedZone !== input.zone) {
         await firestore.runTransaction(async tx => {
           const entries = parsePool(await tx.get(poolRef));

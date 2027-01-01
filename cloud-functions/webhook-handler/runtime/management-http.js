@@ -37,7 +37,8 @@ function principalRole(principal, configuration) {
 }
 const operations = Object.freeze({requestDrain: 'requestDrain', prepareStop: 'prepareStop',
   dispatchDrain: 'dispatchIntent', dispatchStop: 'dispatchIntent', retire: 'retireAllocation',
-  reconcileOrphan: 'reconcileOrphan', recover: 'recover', scheduled: 'runScheduled'});
+  reconcileOrphan: 'reconcileOrphan', recover: 'recover', scheduled: 'runScheduled',
+  reconcileWarmPool: 'reconcileWarmPool'});
 const safeStatuses = new Set(['preserved', 'intent_recorded', 'retired', 'slot_retired', 'orphan_reconciled', 'hydrated',
   'released', 'absent', 'dispatched', 'acknowledged', 'completed', 'reconciled', 'disabled', 'denied']);
 function createManagementHttpHandler({authenticateInvocation = async () => null, controller, enabled = false,
@@ -60,7 +61,7 @@ function createManagementHttpHandler({authenticateInvocation = async () => null,
           typeof req.is !== 'function' || !req.is('application/json') ||
           !Buffer.isBuffer(req.rawBody) || req.rawBody.length < 2 || req.rawBody.length > 4096)
         return respond(400, 'MANAGEMENT_INVALID');
-      if (role === 'scheduler' && !['recover', 'scheduled'].includes(operation))
+      if (role === 'scheduler' && !['recover', 'scheduled', 'reconcileWarmPool'].includes(operation))
         return respond(403, 'MANAGEMENT_ROLE_REJECTED');
       const text = req.rawBody.toString('utf8');
       let body;
@@ -72,10 +73,10 @@ function createManagementHttpHandler({authenticateInvocation = async () => null,
       const method = operations[operation];
       if (!controller || typeof controller[method] !== 'function') return respond(503, 'MANAGEMENT_UNAVAILABLE');
       let answer;
-      if (operation === 'scheduled') {
+      if (operation === 'scheduled' || operation === 'reconcileWarmPool') {
         if (Object.keys(body).length !== 0) return respond(400, 'MANAGEMENT_INVALID');
         // Scheduled composition independently authenticates the same invocation.
-        answer = await controller.runScheduled(req);
+        answer = await controller[method](req);
       } else {
         if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'request') || !validRequest(body.request))
           return respond(400, 'MANAGEMENT_INVALID');

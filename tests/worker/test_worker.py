@@ -135,7 +135,7 @@ class BootstrapTests(unittest.TestCase):
         attrs = {'allocation-key': identity['allocationKey'], 'reservation-token': identity['reservationToken'],
             'repo-owner': 'example', 'repo-name': 'fixture', 'run-id': '1', 'job-id': '2', 'run-attempt': '1',
             'allocation-broker-url': 'https://broker.example.invalid/bootstrap', 'bootstrap-expires-at-ms': '200000',
-            'runner-count': '1'}
+            'runner-count': '1', 'warm-standby': 'false'}
         def metadata(path):
             if path.startswith('instance/attributes/'):
                 return attrs[path.split('/')[-1]]

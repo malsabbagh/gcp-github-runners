@@ -98,6 +98,63 @@ resource "google_logging_metric" "stuck_allocation_recovery_count" {
   }
   depends_on = [google_project_service.required]
 }
+resource "google_logging_metric" "warm_slot_hit_count" {
+  count  = var.monitoring_enabled ? 1 : 0
+  name   = "${var.name_prefix}_warm_slot_hit_count"
+  filter = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${local.function_name}\" AND jsonPayload.event=\"warm_slot_hit_count\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+    labels {
+      key         = "profile_name"
+      value_type  = "STRING"
+      description = "Runner profile name for the claimed warm-standby slot."
+    }
+  }
+  label_extractors = {
+    profile_name = "EXTRACT(jsonPayload.profileName)"
+  }
+  depends_on = [google_project_service.required]
+}
+resource "google_logging_metric" "cold_vm_boot_count" {
+  count  = var.monitoring_enabled ? 1 : 0
+  name   = "${var.name_prefix}_cold_vm_boot_count"
+  filter = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${local.function_name}\" AND jsonPayload.event=\"cold_vm_boot_count\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+    labels {
+      key         = "profile_name"
+      value_type  = "STRING"
+      description = "Runner profile name for the cold VM boot."
+    }
+  }
+  label_extractors = {
+    profile_name = "EXTRACT(jsonPayload.profileName)"
+  }
+  depends_on = [google_project_service.required]
+}
+resource "google_logging_metric" "warm_vm_idle_expired_count" {
+  count  = var.monitoring_enabled ? 1 : 0
+  name   = "${var.name_prefix}_warm_vm_idle_expired_count"
+  filter = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${local.function_name}\" AND jsonPayload.event=\"warm_vm_idle_expired_count\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+    labels {
+      key         = "profile_name"
+      value_type  = "STRING"
+      description = "Runner profile name for the retired or expired idle warm VM."
+    }
+  }
+  label_extractors = {
+    profile_name = "EXTRACT(jsonPayload.profileName)"
+  }
+  depends_on = [google_project_service.required]
+}
 resource "google_monitoring_alert_policy" "controller_errors" {
   count                 = var.monitoring_enabled ? 1 : 0
   display_name          = "${var.name_prefix} controller errors"

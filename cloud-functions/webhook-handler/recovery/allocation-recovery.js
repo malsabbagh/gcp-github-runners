@@ -146,7 +146,10 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const isReusedSlot = entry.reusedVm === true &&
       Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm > 1 &&
       typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey);
-    if (!allocation || allocation.key !== key || (!isReusedSlot && allocation.name !== entry.name) ||
+    const isWarmSlot = entry.warmStandby === true &&
+      typeof entry.warmAnchorId === 'string' && /^[a-f0-9]{64}$/.test(entry.warmAnchorId) &&
+      entry.name.startsWith('warm-');
+    if (!allocation || allocation.key !== key || (!isReusedSlot && !isWarmSlot && allocation.name !== entry.name) ||
         typeof event.repo_owner !== 'string' || typeof event.repo_name !== 'string' ||
         !repoScope.includes(event.repo_owner, event.repo_name) ||
         ((entry.repoOwner !== undefined || entry.repoName !== undefined) &&
@@ -205,7 +208,13 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const runnersPerVm = e.runnersPerVm === undefined ? 1 : e.runnersPerVm;
     if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) problem();
     const expectedProfile = runnersPerVm === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
-    const expected = e.reusedVm === true && runnersPerVm > 1 ? {
+    const isWarm = e.warmStandby === true;
+    const expected = isWarm ? {
+      'warm-standby': 'true', 'warm-anchor-id': e.warmAnchorId,
+      'repo-owner': b.owner, 'repo-name': b.repo,
+      'vm-id': e.name, 'allocation-broker-url': brokerUrl,
+      'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile
+    } : e.reusedVm === true && runnersPerVm > 1 ? {
       'allocation-key': e.hostAllocationKey, 'vm-id': e.name, 'allocation-broker-url': brokerUrl,
       'runner-count': String(runnersPerVm), 'worker-profile': expectedProfile
     } : { 'allocation-key': state.key, 'reservation-token': e.token,
@@ -216,23 +225,29 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const expectedPool = normalizeProfileName(e.profileName);
     const actualPool = attrs.has('worker-pool') ? attrs.get('worker-pool') : DEFAULT_PROFILE_NAME;
     if (actualPool !== expectedPool) problem();
-    if (e.reusedVm === true && runnersPerVm > 1) {
+    if (e.reusedVm === true && runnersPerVm > 1 && !isWarm) {
       const vmOwner = attrs.get('repo-owner');
       const vmRepo = attrs.get('repo-name');
       if (typeof vmOwner !== 'string' || typeof vmRepo !== 'string' ||
           vmOwner.toLowerCase() !== b.owner.toLowerCase() ||
           vmRepo.toLowerCase() !== b.repo.toLowerCase()) problem();
     }
-    const text = attrs.get('bootstrap-expires-at-ms');
-    if (typeof text !== 'string' || !/^[1-9][0-9]{0,15}$/.test(text)) problem();
-    const expiry = Number(text);
-    if (e.reusedVm !== true) {
-      if (!Number.isSafeInteger(expiry) || expiry < createdMs || expiry > createdMs + bootstrapTTLms ||
-          (e.bootstrapExpiresAtMs !== undefined && e.bootstrapExpiresAtMs !== expiry)) problem();
+    let expiry;
+    if (isWarm) {
+      expiry = e.bootstrapExpiresAtMs;
+      if (!Number.isSafeInteger(expiry) || expiry < 0) problem();
+    } else {
+      const text = attrs.get('bootstrap-expires-at-ms');
+      if (typeof text !== 'string' || !/^[1-9][0-9]{0,15}$/.test(text)) problem();
+      expiry = Number(text);
+      if (e.reusedVm !== true) {
+        if (!Number.isSafeInteger(expiry) || expiry < createdMs || expiry > createdMs + bootstrapTTLms ||
+            (e.bootstrapExpiresAtMs !== undefined && e.bootstrapExpiresAtMs !== expiry)) problem();
+      }
     }
     const fields = { instanceId: id, instanceCreationTimestamp: created, project, brokerUrl,
       workerServiceAccountEmail, workerServiceAccountUniqueId,
-      bootstrapExpiresAtMs: e.reusedVm === true ? e.bootstrapExpiresAtMs : expiry };
+      bootstrapExpiresAtMs: (e.reusedVm === true || isWarm) ? e.bootstrapExpiresAtMs : expiry };
     for (const [key, value] of Object.entries(fields)) if (e[key] !== undefined && e[key] !== value) problem();
     return fields;
   }
