@@ -16,7 +16,7 @@
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "a2bc8ba6f6a6b2a8e3a65f2d3c923fd283b59a8f5045c31fceb6e33cf3dbe81a"
+      "sha256": "54a93f90f0ba10ad7d8271e9472f7336187fcbe8394d3c9b0f6796bb0c989e08"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -116,7 +116,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/management-http.js",
-      "sha256": "d72474c5829cb465e3e8be3da8bff52e3692ebfceec9f6c54235f3f06ae232da"
+      "sha256": "0c73a15607dac6e2214fd32af703aae4341e98672a13cdd97e909d3ccfba4a89"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control/actual-job-association.js",

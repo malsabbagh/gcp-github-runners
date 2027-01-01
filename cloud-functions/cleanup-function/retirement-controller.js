@@ -59,7 +59,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
   const isMultiRunner = isMultiRunnerEntry;
   function sameProfile(a, b) {
     if (!a || !b) return false;
-    if (normalizeProfileName(a.profileName) !== normalizeProfileName(b.profileName)) return false;
+    const pa = normalizeProfileName(a.profileName);
+    const pb = normalizeProfileName(b.profileName);
+    if (!pa || !pb || pa !== pb) return false;
     if (a.instanceTemplateName !== undefined || b.instanceTemplateName !== undefined) {
       return a.instanceTemplateName === b.instanceTemplateName;
     }
