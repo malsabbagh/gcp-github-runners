@@ -194,7 +194,12 @@ APPARMOR
     echo "rootless Docker smoke test failed: slot-0 socket did not appear" >&2
     exit 1
   fi
-  su -s /bin/sh runner -c 'DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock /usr/local/bin/docker info >/dev/null'
+  if ! su -s /bin/sh runner -c 'DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock /usr/local/bin/docker info >/dev/null'; then
+    ls -la /run/ephemeral-docker /run/ephemeral-docker/slot-0 >&2 || true
+    id runner >&2 || true
+    journalctl -u docker-slot@0.service --no-pager -n 50 >&2 || true
+    exit 1
+  fi
   systemctl stop docker-slot@0.service
   rm -rf /var/lib/ephemeral-docker/slot-0/* /run/ephemeral-docker/slot-0
   # Install pinned SHA-256-verified Docker CLI plugins (compose + buildx)

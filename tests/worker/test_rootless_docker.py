@@ -140,6 +140,7 @@ class RootlessDockerUnitTests(unittest.TestCase):
             'ExecStartPre=/usr/bin/install -d -m 0700 /run/ephemeral-docker/slot-%i/xdg',
             'ExecStart=/usr/local/bin/dockerd-rootless.sh',
             '--host=unix:///run/ephemeral-docker/slot-%i/docker.sock',
+            'chmod 0660 /run/ephemeral-docker/slot-%i/docker.sock',
             'Restart=on-failure',
             'RestartSec=5',
             'UMask=0007',
@@ -369,12 +370,14 @@ class RootlessDockerUnitTests(unittest.TestCase):
             srv0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 srv0.bind(str(sock0))
+                sock0.chmod(0o660)
                 slot1 = docker_root / 'slot-1'
                 slot1.mkdir(mode=0o750)
                 sock1 = slot1 / 'docker.sock'
                 srv1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
                     srv1.bind(str(sock1))
+                    sock1.chmod(0o660)
                     started = []
                     chmods = []
                     rc = launcher.start_docker_slots(

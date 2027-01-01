@@ -27,6 +27,7 @@ ExecStart=/usr/local/bin/dockerd-rootless.sh \
   --data-root=/var/lib/ephemeral-docker/slot-%i/data \
   --exec-root=/run/ephemeral-docker/slot-%i/exec \
   --pidfile=/run/ephemeral-docker/slot-%i/docker.pid
+ExecStartPost=/bin/sh -ec 'for _ in $(seq 1 120); do if [ -S /run/ephemeral-docker/slot-%i/docker.sock ]; then chmod 0660 /run/ephemeral-docker/slot-%i/docker.sock && exit 0; fi; sleep 0.25; done; exit 1'
 Restart=on-failure
 RestartSec=5
 # Allow group-read/write on docker.sock for the per-slot group (runner is a member);

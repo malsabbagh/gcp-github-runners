@@ -86,7 +86,8 @@ def is_valid_unix_socket(docker_root, slot_index):
     if slot_dir.is_symlink() or sock_path.is_symlink():
         return False
     try:
-        return stat.S_ISSOCK(sock_path.lstat().st_mode)
+        info = sock_path.lstat()
+        return stat.S_ISSOCK(info.st_mode) and (info.st_mode & 0o660) == 0o660
     except OSError:
         return False
 
