@@ -9,7 +9,7 @@ const ownership = {key: 'a'.repeat(64), token: '11111111-1111-4111-8111-11111111
 const admin = {verified: true, audience: authority.expectedAudience, subject: authority.adminSubject, role: 'admin'};
 function fixture({enabled = true, principal = admin, authenticateInvocation} = {}) {
   const calls = []; let authenticationCalls = 0;
-  const controller = Object.fromEntries(['requestDrain','prepareStop','dispatchIntent','retireAllocation','reconcileOrphan','recover','runScheduled']
+  const controller = Object.fromEntries(['requestDrain','prepareStop','dispatchIntent','retireAllocation','reconcileOrphan','recover','runScheduled','reconcileWarmPool']
     .map(method => [method, async input => {calls.push({method, input}); return {status: 'preserved', reason: 'private-provider-detail', token: 'must-not-echo'};} ]));
   const handler = createManagementHttpHandler({...authority, controller, enabled,
     authenticateInvocation: authenticateInvocation || (async () => {authenticationCalls++; return principal;})});
@@ -51,14 +51,17 @@ test('fixed management routes delegate only exact ownership and fixed phases', a
     assert.deepEqual(f.calls,[{method,input:operation.startsWith('dispatch')?{...ownership,phase:operation==='dispatchDrain'?'drain':'stop'}:ownership}]);
   }
 });
-test('scheduler principal may recover and schedule but cannot dispatch or retire', async () => {
+test('scheduler principal may recover, schedule, and reconcileWarmPool but cannot dispatch or retire', async () => {
   const principal={verified:true,audience:authority.expectedAudience,subject:authority.schedulerSubject,role:'scheduler'};
   const f=fixture({principal});assert.equal((await f.invoke('recover')).answer.status,200);
   const scheduled=await f.invoke('scheduled',{});assert.equal(scheduled.answer.status,200);
   assert.equal(f.calls[1].method,'runScheduled');assert.equal(f.calls[1].input,scheduled.req);
+  const warm=await f.invoke('reconcileWarmPool',{});assert.equal(warm.answer.status,200);
+  assert.equal(f.calls[2].method,'reconcileWarmPool');assert.equal(f.calls[2].input,warm.req);
+  assert.equal((await f.invoke('reconcileWarmPool',{request:ownership})).answer.status,400);
   for (const op of ['requestDrain','prepareStop','dispatchDrain','dispatchStop','retire','reconcileOrphan'])
     assert.equal((await f.invoke(op)).answer.status,403);
-  assert.equal(f.calls.length,2);
+  assert.equal(f.calls.length,3);
 });
 test('unknown route query method and content type cannot invoke controller', async () => {
   const f=fixture();

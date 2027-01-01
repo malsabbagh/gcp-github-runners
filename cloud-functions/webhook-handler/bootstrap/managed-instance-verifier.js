@@ -49,7 +49,23 @@ function createManagedInstanceVerifier({ audience, clock = Date.now,
             (n.ipv6AccessConfigs || []).length)) reject();
       const attrs = metadata(instance);
       let expected;
-      if (allocation.reusedVm === true) {
+      if (allocation.warmStandby === true) {
+        const expectedRunnerCount = Number.isSafeInteger(allocation.runnersPerVm) && allocation.runnersPerVm >= 1
+          ? allocation.runnersPerVm
+          : 1;
+        if (expectedRunnerCount > 16 ||
+            typeof allocation.warmAnchorId !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(allocation.warmAnchorId)) reject();
+        expected = {
+          'warm-standby': 'true',
+          'warm-anchor-id': allocation.warmAnchorId,
+          'repo-owner': allocation.repositoryOwner,
+          'repo-name': allocation.repositoryName,
+          'allocation-broker-url': audience,
+          'runner-count': String(expectedRunnerCount),
+        };
+      } else if (allocation.reusedVm === true) {
+        if (attrs.get('warm-standby') === 'true') reject();
         if (!Number.isSafeInteger(allocation.runnersPerVm) || allocation.runnersPerVm <= 1 ||
             typeof allocation.hostAllocationKey !== 'string' ||
             !/^[a-f0-9]{64}$/.test(allocation.hostAllocationKey)) reject();
@@ -62,6 +78,7 @@ function createManagedInstanceVerifier({ audience, clock = Date.now,
           'vm-id': allocation.name,
         };
       } else {
+        if (attrs.get('warm-standby') === 'true') reject();
         expected = {
           'allocation-key': allocation.allocationKey,
           'reservation-token': allocation.reservationToken,

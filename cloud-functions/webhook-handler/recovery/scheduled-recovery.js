@@ -1,7 +1,8 @@
 'use strict';
 const {authorityConfiguration, principalRole, validRequest} = require('../runtime/management-http');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function createScheduledRecovery({firestore, recovery, retirement, dispatcher, waitingRecovery, enabled = false, batchSize = 20,
+function createScheduledRecovery({firestore, recovery, retirement, dispatcher, waitingRecovery, warmPoolReconciler,
+                                  enabled = false, batchSize = 20,
                                   authenticateInvocation = async () => null,
                                   logger = entry => console.log(JSON.stringify(entry)), ...authority}) {
   const configuration = enabled === true ? authorityConfiguration(authority) : null;
@@ -28,7 +29,7 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
       const entries = entriesFrom(pool.data());
       const after = cursor.exists ? cursor.data().after : '';
       if (typeof after !== 'string' || after !== '' && !/^[a-f0-9]{64}$/.test(after)) throw Error('SCHEDULED_CURSOR_UNKNOWN');
-      const all = Object.keys(entries).sort();
+      const all = Object.keys(entries).filter(key => entries[key]?.warmAnchor !== true).sort();
       const batch = [...all.filter(key => key > after), ...all.filter(key => key <= after)].slice(0, batchSize);
       // Read all selected original-demand documents before writing the cursor.
       // Existing receipt/association data is never rewritten by this scheduler.
@@ -184,7 +185,27 @@ function createScheduledRecovery({firestore, recovery, retirement, dispatcher, w
               !Number.isSafeInteger(waiting.failures) || waiting.failures < 0) failures++;
           else failures += waiting.failures;
         }
+        if (warmPoolReconciler && typeof warmPoolReconciler.reconcileWarmPools === 'function') {
+          const warm = await warmPoolReconciler.reconcileWarmPools();
+          if (!object(warm) || !['completed', 'disabled', 'preserved'].includes(warm.status) ||
+              !Number.isSafeInteger(warm.failures) || warm.failures < 0) failures++;
+          else failures += warm.failures;
+        }
         return {status: 'completed', processed: keys.length, failures};
+      } catch (_) {return preserved();}
+    },
+    async reconcileWarmPool(invocation) {
+      if (enabled !== true) return {status: 'disabled'};
+      try {
+        if (!principalRole(await authenticateInvocation(invocation), configuration)) return {status: 'denied'};
+        if (!warmPoolReconciler || typeof warmPoolReconciler.reconcileWarmPools !== 'function') {
+          return {status: 'disabled'};
+        }
+        const warm = await warmPoolReconciler.reconcileWarmPools();
+        if (!object(warm) || !['completed', 'disabled', 'preserved'].includes(warm.status)) {
+          return preserved();
+        }
+        return {status: warm.status};
       } catch (_) {return preserved();}
     }
   };

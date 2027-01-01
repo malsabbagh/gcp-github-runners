@@ -73,7 +73,10 @@ function readTerminalProof(state, repositoryOwner, repositoryName, allowedReposi
   const isReusedSlot = state.entry.reusedVm === true &&
     Number.isSafeInteger(state.entry.runnersPerVm) && state.entry.runnersPerVm > 1 &&
     typeof state.entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(state.entry.hostAllocationKey);
-  if (owner.key !== state.key || (!isReusedSlot && owner.name !== state.entry.name)) return false;
+  const isWarmSlot = state.entry.warmStandby === true &&
+    typeof state.entry.warmAnchorId === 'string' && /^[a-f0-9]{64}$/.test(state.entry.warmAnchorId) &&
+    typeof state.entry.name === 'string' && state.entry.name.startsWith('warm-');
+  if (owner.key !== state.key || (!isReusedSlot && !isWarmSlot && owner.name !== state.entry.name)) return false;
   const repoScope = createRepositoryScope(allowedRepositories || [{owner: repositoryOwner, repo: repositoryName}]);
   const actual = state.entry.actualJob;
   if (actual || state.job.actualJob || state.job.actualCompletion) {

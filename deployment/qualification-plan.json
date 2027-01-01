@@ -29,8 +29,8 @@
     "commit": "98da2b30b11bd40048728b66776152422622699b",
     "tree": "81e9fbcad1bec5b249e33f01505cea6ad98d48cb",
     "sha256": {
-      "deployment/archive-manifest.json": "031a946a42375f5dc1fb4d522a72b93f1e1ecdb0fdb2e6e7f887494d4e6757d2",
-      "deployment/archive-source-map.json": "2dc42a6701fc3d01dd9f8181ceaaebf0c635cbde1d9fee4120230e54853676b0",
+      "deployment/archive-manifest.json": "21f48cc78927e6254335455cdbd2c5e5c8b99c9bcc22083273ad320098fabd8b",
+      "deployment/archive-source-map.json": "444d3fb9a5c5f22c6763f14b64bfd66e143fbf9fc8244db558486df90132d4af",
       "deployment/dependency-inventory.json": "2d3221e3a0dd91fcd27cb5950bb3b0534138e7ad24ddd97c2c7555eb6adf0ad4",
       "packaging/worker-image-source.json": "dd00e46e415782bc67719417cfd4928dc5b7ba586e26c5d1820b5e864070be20",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",

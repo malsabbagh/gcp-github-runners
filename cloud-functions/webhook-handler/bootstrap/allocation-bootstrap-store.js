@@ -139,6 +139,10 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
   async function vmTenantConsistent(tx, entries, allocationKey, entry, binding, profile) {
     if (!tenantAffinityMatches(entry, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
     const expectedProfile = profile?.name || DEFAULT_PROFILE_NAME;
+    const isWarm = entry.warmStandby === true;
+    if (isWarm && (typeof entry.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(entry.warmAnchorId))) {
+      return false;
+    }
     for (const [otherKey, other] of Object.entries(entries)) {
       if (otherKey !== allocationKey && object(other) && other.zone === entry.zone && other.name === entry.name) {
         if (!tenantAffinityMatches(other, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
@@ -146,8 +150,11 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         if (entry.instanceTemplateName !== undefined || other.instanceTemplateName !== undefined) {
           if (other.instanceTemplateName !== entry.instanceTemplateName) return false;
         }
+        if (isWarm && (other.warmStandby !== true || other.warmAnchorId !== entry.warmAnchorId)) return false;
+        if (!isWarm && other.warmStandby === true) return false;
       }
     }
+    if (isWarm) return true;
     if (typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey) &&
         entry.hostAllocationKey !== allocationKey) {
       const hostEntry = entries[entry.hostAllocationKey];
@@ -202,6 +209,9 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         !Number.isFinite(Date.parse(entry.instanceCreationTimestamp))) deny('BOOTSTRAP_BINDING_REJECTED');
     const expectedRunnerName = entry.runnerName || entry.name;
     const isMultiRunner = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm > 1;
+    const isWarm = entry.warmStandby === true;
+    if (isWarm && (typeof entry.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(entry.warmAnchorId) ||
+        !entry.name.startsWith('warm-'))) deny('BOOTSTRAP_BINDING_REJECTED');
     if (isMultiRunner) {
       if (request.slotIndex !== entry.slotIndex ||
           !Number.isSafeInteger(entry.slotIndex) || entry.slotIndex < 0 || entry.slotIndex >= entry.runnersPerVm ||
@@ -209,8 +219,10 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         deny('BOOTSTRAP_BINDING_REJECTED');
       if (!evidenceOnly && !(await vmTenantConsistent(tx, entries, request.allocationKey, entry, binding, profile)))
         deny('BOOTSTRAP_BINDING_REJECTED');
-    } else if (Object.hasOwn(request, 'slotIndex')) {
-      deny('BOOTSTRAP_BINDING_REJECTED');
+    } else {
+      if (Object.hasOwn(request, 'slotIndex')) deny('BOOTSTRAP_BINDING_REJECTED');
+      if (isWarm && !evidenceOnly && !(await vmTenantConsistent(tx, entries, request.allocationKey, entry, binding, profile)))
+        deny('BOOTSTRAP_BINDING_REJECTED');
     }
     const now = saneNow(clock);
     if (!Number.isSafeInteger(entry.bootstrapExpiresAtMs) || (!evidenceOnly && entry.bootstrapExpiresAtMs <= now))
@@ -223,6 +235,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         name: entry.name, runnerName: expectedRunnerName,
         ...(profile.name !== DEFAULT_PROFILE_NAME ? { profileName: profile.name } : {}),
         ...(entry.instanceTemplateName !== undefined ? { instanceTemplateName: entry.instanceTemplateName } : {}),
+        ...(isWarm ? { warmStandby: true, warmAnchorId: entry.warmAnchorId } : {}),
         ...(isMultiRunner ? {
           slotIndex: entry.slotIndex,
           runnersPerVm: entry.runnersPerVm,
@@ -265,21 +278,29 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         const entries = decode(poolSnap.data().entries);
         const now = saneNow(clock);
         const matches = Object.entries(entries).filter(([, e]) => {
-          if (!object(e)) return false;
+          if (!object(e) || e.warmAnchor === true) return false;
           const profile = profileForEntry(e);
-          return profile && e.name === request.vmName && e.instanceId === request.instanceId &&
-            e.project === project && profile.zones.has(e.zone) &&
-            e.workerServiceAccountEmail === workerServiceAccountEmail &&
-            e.workerServiceAccountUniqueId === workerServiceAccountUniqueId &&
-            Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
+          if (!profile || e.name !== request.vmName || e.instanceId !== request.instanceId ||
+              e.project !== project || !profile.zones.has(e.zone) ||
+              e.workerServiceAccountEmail !== workerServiceAccountEmail ||
+              e.workerServiceAccountUniqueId !== workerServiceAccountUniqueId ||
+              typeof e.instanceCreationTimestamp !== 'string' ||
+              !Number.isFinite(Date.parse(e.instanceCreationTimestamp)) ||
+              e.state !== 'active' || e.demandDone === true ||
+              e.bootstrap !== undefined ||
+              !Number.isSafeInteger(e.bootstrapExpiresAtMs) || e.bootstrapExpiresAtMs <= now) return false;
+          const isWarm = e.warmStandby === true &&
+            typeof e.warmAnchorId === 'string' && /^[a-f0-9]{64}$/.test(e.warmAnchorId) &&
+            e.name.startsWith('warm-');
+          const effectiveRunnersPerVm = Number.isSafeInteger(e.runnersPerVm) ? e.runnersPerVm : 1;
+          if (isWarm) {
+            return effectiveRunnersPerVm >= 1 && effectiveRunnersPerVm <= 16 &&
+              request.slotIndex < effectiveRunnersPerVm && e.slotIndex === request.slotIndex;
+          }
+          return Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
             request.slotIndex < e.runnersPerVm &&
             e.slotIndex === request.slotIndex &&
-            typeof e.instanceCreationTimestamp === 'string' &&
-            Number.isFinite(Date.parse(e.instanceCreationTimestamp)) &&
-            typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
-            e.state === 'active' && e.demandDone !== true &&
-            e.bootstrap === undefined &&
-            Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs > now;
+            typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey);
         });
         if (matches.length !== 1) return null;
         const [allocationKey, entry] = matches[0];
@@ -295,12 +316,15 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
             profile.requiredLabels.some(label => !binding.labels.includes(label)) ||
             binding.labels.some(label => !profile.registeredLabels.includes(label))) return null;
         if (!(await vmTenantConsistent(tx, entries, allocationKey, entry, binding, profile))) return null;
+        const effectiveRunnersPerVm = Number.isSafeInteger(entry.runnersPerVm) ? entry.runnersPerVm : 1;
         return { ...binding, allocationKey, reservationToken: entry.token,
           name: entry.name, runnerName: entry.runnerName || entry.name,
           ...(profile.name !== DEFAULT_PROFILE_NAME ? { profileName: profile.name } : {}),
           ...(entry.instanceTemplateName !== undefined ? { instanceTemplateName: entry.instanceTemplateName } : {}),
-          slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
-          reusedVm: entry.reusedVm === true, hostAllocationKey: entry.hostAllocationKey,
+          ...(entry.warmStandby === true ? { warmStandby: true, warmAnchorId: entry.warmAnchorId } : {}),
+          slotIndex: entry.slotIndex, runnersPerVm: effectiveRunnersPerVm,
+          reusedVm: entry.reusedVm === true,
+          ...(typeof entry.hostAllocationKey === 'string' ? { hostAllocationKey: entry.hostAllocationKey } : {}),
           project, zone: entry.zone, instanceId: entry.instanceId,
           incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
           workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,

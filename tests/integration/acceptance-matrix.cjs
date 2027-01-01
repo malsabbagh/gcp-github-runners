@@ -1105,3 +1105,144 @@ test('scenario 11: multi-profile pools enforce independent capacity, template-pi
     err => err.code === 'RUNNER_PROFILE_AMBIGUOUS'
   );
 });
+
+test('scenario 12: warm-standby fast pool instant slot-0 claim, async replenishment, and off-hours scale-to-zero drain', async () => {
+  const { createWarmPoolReconciler } = require('../../cloud-functions/webhook-handler/recovery/warm-pool-reconciler');
+  const { resolveRunnerProfile } = require('../../cloud-functions/shared-domain/allocation-domain');
+  let now = Date.parse('2026-10-05T15:00:00.000Z'); // Monday inside 13..23 UTC warm window
+  const compute = createFakeCompute(() => now);
+  const telemetry = [];
+  const fastProfile = {
+    name: 'fast',
+    instanceTemplateName: 'runner-fast-tpl',
+    routingLabel: 'gcp-fast',
+    requiredRunnerLabels: ['self-hosted', 'gcp-fast'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-fast'],
+    maxRunnerVms: 3,
+    runnersPerVm: 4,
+    zones: [ZONE],
+    minWarmVms: 1,
+    warmWindowCronStart: '0 13 * * 1-5',
+    warmWindowCronEnd: '0 23 * * 1-5',
+    warmWindowTimezone: 'UTC',
+  };
+  const allowedRepo = { owner: OWNER, repo: REPO, repositoryId: 123456, appId: 111111, installationId: 222222 };
+  const makeWarmInstance = ({ name, warmAnchorId }) => {
+    const base = `https://www.googleapis.com/compute/v1/projects/${PROJECT}/zones/${ZONE}`;
+    const vm = {
+      id: String(80000 + compute.vms.size + 1),
+      name,
+      status: 'RUNNING',
+      creationTimestamp: new Date(now).toISOString(),
+      zone: base,
+      selfLink: `${base}/instances/${name}`,
+      labels: { purpose: 'github-runner', 'worker-pool': 'fast' },
+      scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE', automaticRestart: false },
+      serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+      networkInterfaces: [{ networkIP: '10.0.0.5', network: 'private-network', subnetwork: 'private-subnet', accessConfigs: [] }],
+      metadata: {
+        items: [
+          { key: 'warm-standby', value: 'true' },
+          { key: 'warm-anchor-id', value: warmAnchorId },
+          { key: 'repo-owner', value: OWNER },
+          { key: 'repo-name', value: REPO },
+          { key: 'vm-id', value: name },
+          { key: 'worker-pool', value: 'fast' },
+          { key: 'worker-profile', value: 'trusted-private-multi-runner' },
+          { key: 'runner-count', value: '4' },
+          { key: 'allocation-broker-url', value: BROKER_URL },
+        ],
+      },
+    };
+    compute.vms.set(name, vm);
+    return vm;
+  };
+  const reconciler = createWarmPoolReconciler({
+    firestore: db,
+    compute,
+    createWarmVm: async req => {
+      makeWarmInstance({ name: req.name, warmAnchorId: req.warmAnchorId });
+      return { requestId: `warm-req-${req.warmAnchorId.slice(0, 8)}` };
+    },
+    project: PROJECT,
+    zone: ZONE,
+    allowedRepositories: [allowedRepo],
+    runnerProfiles: [fastProfile],
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    logger: e => telemetry.push(e),
+    enabled: true,
+    approvedQuiescence: true,
+  });
+
+  // 1. Business-hours reconciliation pre-boots and hydrates 1 warm VM.
+  const boot = await reconciler.reconcileWarmPools();
+  assert.equal(boot.created, 1);
+  const hydrate = await reconciler.reconcileWarmPools();
+  assert.equal(hydrate.hydrated, 1);
+  const [warmId, warmEntry] = Object.entries(await readPool())[0];
+  assert.equal(warmEntry.state, 'warm_idle');
+
+  // 2. Incoming job claims Slot 0 instantaneously without a cold build.
+  const prov = coordinator({
+    firestore: db,
+    compute,
+    project: PROJECT,
+    zone: ZONE,
+    limit: 1,
+    runnersPerVm: 1,
+    instanceTemplateName: 'runner-default-tpl',
+    allowedRepositories: [allowedRepo],
+    runnerProfiles: [fastProfile],
+    resolveProfile: ev => resolveRunnerProfile(ev.labels, [fastProfile], null),
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    logger: e => telemetry.push(e),
+    createBuild: async () => assert.fail('warm hit must not trigger cold build'),
+  });
+  const ev = { ...makeEvent(12001), labels: ['self-hosted', 'gcp-fast'] };
+  const jobKey = identity(ev).key;
+  assert.equal(await prov.provision(ev), 'active');
+  const poolAfterClaim = await readPool();
+  assert.equal(poolAfterClaim[warmId], undefined);
+  assert.equal(poolAfterClaim[jobKey].warmStandby, true);
+  assert.equal(poolAfterClaim[jobKey].slotIndex, 0);
+  assert.equal(poolAfterClaim[jobKey].name, warmEntry.name);
+  assert.ok(telemetry.some(t => t.event === 'warm_slot_hit_count' && t.profileName === 'fast'));
+
+  // Verify /bootstrap slot-readiness returns Slot 0 assignment for warm-standby VM.
+  const store = createAllocationBootstrapStore({
+    ...baseProfile(),
+    firestore: db,
+    allowedRepositories: [allowedRepo],
+    runnerProfiles: [fastProfile],
+    clock: () => now,
+  });
+  const slot0 = await store.readSlotAssignment({ vmName: warmEntry.name, instanceId: warmEntry.instanceId, slotIndex: 0 });
+  assert.equal(slot0.allocationKey, jobKey);
+  assert.equal(slot0.slotIndex, 0);
+  assert.equal(slot0.warmStandby, true);
+
+  // 3. Reconciler verifies warm VM still has 3 free slots -> no extra VM booted.
+  const steady = await reconciler.reconcileWarmPools();
+  assert.equal(steady.created, 0);
+
+  // 4. Simulate warm VM drained (no running job slots, new idle anchor ready), then transition off-hours.
+  await poolRef().set({ entries: JSON.stringify({}) });
+  const replenish = await reconciler.reconcileWarmPools();
+  assert.equal(replenish.created, 1);
+  await reconciler.reconcileWarmPools();
+  const [replenishedId, replenishedEntry] = Object.entries(await readPool())[0];
+  assert.equal(replenishedEntry.state, 'warm_idle');
+
+  now = Date.parse('2026-10-05T23:30:00.000Z'); // Outside warm window
+  const drain = await reconciler.reconcileWarmPools();
+  assert.equal(drain.expired, 1);
+  assert.equal((await readPool())[replenishedId], undefined);
+  assert.equal(compute.vms.has(replenishedEntry.name), false);
+  assert.ok(telemetry.some(t => t.event === 'warm_vm_idle_expired_count' && t.profileName === 'fast'));
+});

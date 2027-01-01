@@ -326,7 +326,7 @@ def make_opener():
 
 
 def run_slot(slot_index, runner_count, stop_event, active_children, children_lock, register_signals=True,
-             slot_poll_timeout_ms=SLOT_POLL_TIMEOUT_MS):
+             slot_poll_timeout_ms=SLOT_POLL_TIMEOUT_MS, warm_standby=False):
     is_multi = runner_count > 1
     if is_multi:
         slot_state, slot_runner = prepare_slot_dirs(STATE, RUNNER, slot_index)
@@ -349,10 +349,11 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             headers={'Authorization': 'Bearer ' + assertion, 'Content-Type': 'application/json',
                 'X-Bootstrap-Operation': operation})
 
-    # Write durable consumed marker before any exchange for slot 0 / single-runner.
-    # For secondary slots (1..N-1), poll slot-readiness first and write
-    # consumed-startup.json immediately before the single exchange.
-    if slot_index == 0:
+    # Write durable consumed marker before any exchange for cold slot 0 / single-runner.
+    # For secondary slots (1..N-1) and warm-standby slot 0, poll slot-readiness first
+    # and write consumed-startup.json immediately before the single exchange (zero
+    # pre-minted JIT tokens on warm standby boot).
+    if slot_index == 0 and not warm_standby:
         marker('consumed-startup.json', {'state': 'started', 'at_ms': int(time.time() * 1000)})
         attrs = {key: metadata('instance/attributes/' + key) for key in (
             'allocation-key', 'reservation-token', 'repo-owner', 'repo-name',
@@ -438,8 +439,9 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             'allocationKey': assigned['allocationKey'], 'reservationToken': assigned['reservationToken'],
             'repositoryOwner': assigned['repositoryOwner'], 'repositoryName': assigned['repositoryName'],
             'runId': number(str(assigned['runId'])), 'jobId': number(str(assigned['jobId'])),
-            'attempt': number(str(assigned['attempt'])), 'instanceId': instance_id,
-            'slotIndex': slot_index}
+            'attempt': number(str(assigned['attempt'])), 'instanceId': instance_id}
+        if is_multi:
+            body['slotIndex'] = slot_index
         assertion = fresh_assertion()
 
     request = broker_request('exchange', body, assertion)
@@ -588,15 +590,31 @@ def read_runner_count():
     return parse_runner_count(raw)
 
 
+def read_warm_standby():
+    try:
+        raw = metadata('instance/attributes/warm-standby')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        fail()
+    if not raw or raw == 'false':
+        return False
+    if raw == 'true':
+        return True
+    fail()
+
+
 def main():
     os.umask(0o077)
     validate_base_dirs()
     runner_count = read_runner_count()
+    warm_standby = read_warm_standby()
     stop_event = threading.Event()
     active_children = []
     children_lock = threading.Lock()
     if runner_count == 1:
-        return run_slot(0, 1, None, active_children, children_lock, register_signals=True)
+        return run_slot(0, 1, None, active_children, children_lock, register_signals=True,
+                        warm_standby=warm_standby)
 
     def stop_all(signum, frame):
         stop_event.set()
@@ -617,7 +635,8 @@ def main():
 
     def worker_thread(index):
         try:
-            code = run_slot(index, runner_count, stop_event, active_children, children_lock, register_signals=False)
+            code = run_slot(index, runner_count, stop_event, active_children, children_lock,
+                            register_signals=False, warm_standby=warm_standby)
             with results_lock:
                 results[index] = code
         except Exception as error:
