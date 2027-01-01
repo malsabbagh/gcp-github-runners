@@ -74,7 +74,7 @@ fi
 if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # Generic rootless Docker and everyday CI CLI utilities using only the pinned snapshot.
   apt-get install -y --no-install-recommends \
-    docker.io uidmap slirp4netns dbus-user-session jq \
+    docker.io uidmap slirp4netns dbus-user-session acl jq \
     unzip zip xz-utils zstd bzip2 gnupg \
     python3-venv python3-pip python-is-python3 \
     gh rsync patch file lsb-release openssh-client procps iproute2 dnsutils netcat-openbsd wget
@@ -152,6 +152,7 @@ APPARMOR
   # Pre-create 16 isolated unprivileged system accounts (runner-docker-0..15) with
   # disjoint /etc/subuid and /etc/subgid ranges (100000 + i * 65536 : 65536).
   install -d -m 0755 /var/lib/ephemeral-docker
+  getent group runner-docker >/dev/null || groupadd --system runner-docker
   touch /etc/subuid /etc/subgid
   chmod 0644 /etc/subuid /etc/subgid
   for i in $(seq 0 15); do
@@ -159,6 +160,7 @@ APPARMOR
     sub_start=$((100000 + i * 65536))
     getent passwd "$slot_user" >/dev/null && exit 1
     useradd --system --user-group --home-dir "/var/lib/ephemeral-docker/slot-${i}" --shell /usr/sbin/nologin "$slot_user"
+    usermod -aG runner-docker "$slot_user"
     usermod -aG "$slot_user" runner
     install -d -m 0700 -o "$slot_user" -g "$slot_user" "/var/lib/ephemeral-docker/slot-${i}"
     printf '%s:%s:65536\n' "$slot_user" "$sub_start" >> /etc/subuid
@@ -167,8 +169,34 @@ APPARMOR
   install -d -m 0755 /etc/tmpfiles.d
   printf 'd /run/ephemeral-docker 0755 root root -\n' > /etc/tmpfiles.d/ephemeral-docker.conf
   chmod 0644 /etc/tmpfiles.d/ephemeral-docker.conf
-  # Install per-slot rootless Docker systemd template unit (do not enable instances at bake time).
+  # Install per-slot rootless Docker systemd template unit (do not enable instances at bake time)
+  # and boot-time launcher (starts docker-slot@0..N-1.service before one-job-worker.service).
   install -m 0644 /tmp/worker-build/startup/docker-slot@.service /etc/systemd/system/docker-slot@.service
+  install -m 0644 /tmp/worker-build/startup/docker-slots-prep.service /etc/systemd/system/docker-slots-prep.service
+  systemctl daemon-reload
+  systemctl enable docker-slots-prep.service
+  # Bake-time smoke test: verify slot-0 rootless Docker starts under AppArmor and answers docker info as runner.
+  if [ "$WORKER_OS" = "ubuntu-24.04" ]; then
+    apparmor_parser -r /etc/apparmor.d/usr.local.bin.rootlesskit
+  fi
+  systemd-tmpfiles --create /etc/tmpfiles.d/ephemeral-docker.conf
+  systemctl start docker-slot@0.service
+  docker_ready=0
+  for _ in $(seq 1 60); do
+    if [ -S /run/ephemeral-docker/slot-0/docker.sock ]; then
+      docker_ready=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "$docker_ready" -ne 1 ]; then
+    journalctl -u docker-slot@0.service --no-pager -n 50 >&2 || true
+    echo "rootless Docker smoke test failed: slot-0 socket did not appear" >&2
+    exit 1
+  fi
+  su -s /bin/sh runner -c 'DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock /usr/local/bin/docker info >/dev/null'
+  systemctl stop docker-slot@0.service
+  rm -rf /var/lib/ephemeral-docker/slot-0/* /run/ephemeral-docker/slot-0
   # Install pinned SHA-256-verified Docker CLI plugins (compose + buildx)
   # matching GitHub-hosted ubuntu-latest parity.
   install -d -m 0755 -o root -g root /usr/local/lib/docker/cli-plugins
@@ -191,8 +219,8 @@ APPARMOR
   install -d -m 0755 /etc/systemd/system/one-job-worker.service.d
   cat > /etc/systemd/system/one-job-worker.service.d/ci-docker.conf <<'DROPIN'
 [Unit]
-After=network-online.target
-Wants=network-online.target
+After=network-online.target docker-slots-prep.service
+Wants=network-online.target docker-slots-prep.service
 
 [Service]
 InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock

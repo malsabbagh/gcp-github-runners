@@ -19,10 +19,12 @@ REQUIRED = {
     'docker/install-runner.py', 'docker/runner-release-arm64.json',
     'docker/runner-release.json',
     'startup/docker-slot@.service',
+    'startup/docker-slots-prep.service',
     'startup/ephemeral-nvme-prep.service',
     'startup/one-job-worker.py', 'startup/one-job-worker.service',
     'startup/prepare-ephemeral-nvme.py',
-    'startup/shutdown-worker.py', 'startup/worker-control.py',
+    'startup/shutdown-worker.py', 'startup/start-docker-slots.py',
+    'startup/worker-control.py',
 }
 
 
@@ -180,8 +182,10 @@ class ImageSourceTests(unittest.TestCase):
                               'assert Path("docker/install-runner.py").is_file()\n' +
                               'assert Path("docker/runner-release.json").is_file()\n' +
                               'assert Path("docker/runner-release-arm64.json").is_file()\n' +
-                              'assert len(list(Path("startup").glob("*.py"))) == 4\n' +
+                              'assert len(list(Path("startup").glob("*.py"))) == 5\n' +
                               'assert Path("startup/docker-slot@.service").is_file()\n' +
+                              'assert Path("startup/docker-slots-prep.service").is_file()\n' +
+                              'assert Path("startup/start-docker-slots.py").is_file()\n' +
                               'assert Path("startup/ephemeral-nvme-prep.service").is_file()\n' +
                               'assert Path("startup/prepare-ephemeral-nvme.py").is_file()\n' +
                               'assert Path("startup/one-job-worker.service").is_file()\n')

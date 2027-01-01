@@ -144,6 +144,7 @@ class RootlessDockerUnitTests(unittest.TestCase):
             'RestartSec=5',
             'UMask=0007',
             'ProtectSystem=strict',
+            'ReadWritePaths=-/var/lib/ephemeral-runner',
             'ProtectHome=yes',
             'PrivateTmp=yes',
             'TasksMax=512',
@@ -307,6 +308,8 @@ class RootlessDockerUnitTests(unittest.TestCase):
         contract = json.loads(CONTRACT_PATH.read_text(encoding='utf-8'))
         rows = {row['path']: row['mode'] for row in contract['files']}
         self.assertEqual(rows.get('startup/docker-slot@.service'), '0644')
+        self.assertEqual(rows.get('startup/docker-slots-prep.service'), '0644')
+        self.assertEqual(rows.get('startup/start-docker-slots.py'), '0644')
 
         actual_sha = hashlib.sha256(CONTRACT_PATH.read_bytes()).hexdigest()
         plan = json.loads(PLAN_PATH.read_text(encoding='utf-8'))
@@ -331,6 +334,115 @@ class RootlessDockerUnitTests(unittest.TestCase):
         ):
             self.assertIn(token, docs)
         self.assertNotIn('preventing cross-slot daemon access', docs)
+
+    def test_docker_slots_prep_unit_and_launcher(self):
+        prep_unit = (ROOT / 'startup' / 'docker-slots-prep.service').read_text(encoding='utf-8')
+        for token in (
+            'Type=oneshot',
+            'RemainAfterExit=yes',
+            'After=network-online.target ephemeral-nvme-prep.service apparmor.service',
+            'Before=one-job-worker.service',
+            'ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/start-docker-slots.py',
+        ):
+            self.assertIn(token, prep_unit)
+
+        spec = importlib.util.spec_from_file_location('start_docker_slots', ROOT / 'startup' / 'start-docker-slots.py')
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+
+        self.assertEqual(launcher.parse_runner_count(None), 1)
+        self.assertEqual(launcher.parse_runner_count(''), 1)
+        self.assertEqual(launcher.parse_runner_count('4'), 4)
+        for bad in ('0', '17', 'abc', '-1'):
+            with self.assertRaises(RuntimeError):
+                launcher.parse_runner_count(bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / 'state'
+            state_dir.mkdir(mode=0o700)
+            docker_root = root / 'docker'
+            docker_root.mkdir(mode=0o755)
+            slot0 = docker_root / 'slot-0'
+            slot0.mkdir(mode=0o750)
+            sock0 = slot0 / 'docker.sock'
+            srv0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv0.bind(str(sock0))
+                slot1 = docker_root / 'slot-1'
+                slot1.mkdir(mode=0o750)
+                sock1 = slot1 / 'docker.sock'
+                srv1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    srv1.bind(str(sock1))
+                    started = []
+                    chmods = []
+                    rc = launcher.start_docker_slots(
+                        runner_count=2,
+                        state_dir=state_dir,
+                        docker_root=docker_root,
+                        run_fn=lambda cmd, **kw: started.append(cmd),
+                        grnam_fn=lambda name: types.SimpleNamespace(gr_gid=990),
+                        chown_fn=lambda p, u, g: None,
+                        chmod_fn=lambda p, m: chmods.append((p, m)),
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(started, [['systemctl', 'start', '--no-block', 'docker-slot@0.service', 'docker-slot@1.service']])
+                    self.assertIn((state_dir, 0o710), chmods)
+                finally:
+                    srv1.close()
+            finally:
+                srv0.close()
+
+            # Reject symlink state directory.
+            link_state = root / 'link-state'
+            link_state.symlink_to(state_dir)
+            with self.assertRaises(RuntimeError):
+                launcher.ensure_traverse_dir(link_state)
+
+            # Reject symlink socket.
+            sym_root = root / 'sym-docker'
+            sym_root.mkdir()
+            sym_slot = sym_root / 'slot-0'
+            sym_slot.mkdir()
+            (sym_slot / 'docker.sock').symlink_to(root / 'nope')
+            self.assertFalse(launcher.is_valid_unix_socket(sym_root, 0))
+
+    def test_prepare_slot_docker_workspace_sets_traverse_only_parents(self):
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slots = root / 'slots'
+            slots.mkdir(mode=0o700)
+            slot_state = slots / 'slot-1'
+            slot_state.mkdir(mode=0o700)
+            runner_dir = slot_state / 'runner'
+            runner_dir.mkdir(mode=0o700)
+            chowns = []
+            chmods = []
+            cmds = []
+            gids = {'runner-docker-1': 1101, 'runner-docker': 1100}
+            ok = worker.prepare_slot_docker_workspace(
+                slot_state,
+                runner_dir,
+                1,
+                True,
+                grnam_fn=lambda name: types.SimpleNamespace(gr_gid=gids[name]),
+                chown_fn=lambda p, u, g: chowns.append((p, g)),
+                chmod_fn=lambda p, m: chmods.append((p, m)),
+                run_fn=lambda cmd, **kw: cmds.append(cmd),
+                setfacl_path=__file__,
+            )
+            self.assertTrue(ok)
+            self.assertIn((slots, 1100), chowns)
+            self.assertIn((slots, 0o710), chmods)
+            self.assertIn((slot_state, 1101), chowns)
+            self.assertIn((slot_state, 0o710), chmods)
+            self.assertIn((runner_dir, 1101), chowns)
+            self.assertIn((runner_dir, 0o710), chmods)
+            self.assertIn((runner_dir / '_work', 1101), chowns)
+            self.assertIn((runner_dir / '_work', 0o2775), chmods)
+            self.assertTrue((runner_dir / '_work').is_dir())
 
 
 if __name__ == '__main__':
