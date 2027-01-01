@@ -602,7 +602,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const entries = entriesFrom(pool.data()), job = jobSnap.data(), entry = entries[request.key];
       if (entry) {
         if (!same(entry, request)) return null;
-        return {key: request.key, entry, job, archived: false};
+        return {key: request.key, entries, entry, job, archived: false};
       }
       const pending = typeof job?.pendingCleanup === 'string' ? JSON.parse(job.pendingCleanup) : [];
       const history = typeof job?.bootstrapHistory === 'string' ? JSON.parse(job.bootstrapHistory) : [];
@@ -615,7 +615,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
         item.instanceCreationTimestamp === old.instanceCreationTimestamp && item.reservationToken === old.token &&
         isDeepStrictEqual(item.bootstrap, old.bootstrap));
       if (receipts.length !== 1) return null;
-      return {key: request.key, entry: old, job: {...job, bootstrap: JSON.stringify(receipts[0].bootstrap)},
+      return {key: request.key, entries, entry: old, job: {...job, bootstrap: JSON.stringify(receipts[0].bootstrap)},
         archived: true, archiveIndex: index, archiveRecord: value};
     });
   }
@@ -702,7 +702,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const repo = repoTarget(state);
       if (!repo) return preserve('orphan_repository_target_unknown');
       const rows = await inventory(repo);
-      if (!registrationSafe(rows, state.entry, receipt)) return preserve('orphan_registration_unknown_or_busy');
+      if (!registrationSafe(rows, state.entry, receipt, state.entries, request.key)) return preserve('orphan_registration_unknown_or_busy');
       const exact = rows.find(row => row.id === receipt.runnerId);
       if (exact && !labelsMatch(exact, receipt)) return preserve('orphan_registration_labels_changed');
       const inspectionById = await runnerAdapter.inspectOwnedRunner({runnerId: receipt.runnerId,
@@ -716,7 +716,7 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
             !(await inspectVm(fresh.entry)).absent)
           return preserve('orphan_predelete_proof_changed');
         const currentRows = await inventory(repo), currentRunner = currentRows.find(row => row.id === receipt.runnerId);
-        if (!registrationSafe(currentRows, fresh.entry, receipt) || (currentRunner && !labelsMatch(currentRunner, receipt)))
+        if (!registrationSafe(currentRows, fresh.entry, receipt, fresh.entries, request.key) || (currentRunner && !labelsMatch(currentRunner, receipt)))
           return preserve('orphan_predelete_proof_changed');
         // Provider observations above await external reads. Re-read the entire
         // owned execution proof AFTER them, immediately before the App method.
@@ -736,8 +736,10 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       const exactAfter = await runnerAdapter.inspectOwnedRunner({runnerId: receipt.runnerId,
         expectedName: receipt.runnerName, expectedLabels: receipt.labels, ...(allowedRepositories ? repo : {})});
       const after = await inventory(repo);
-      if (exactAfter?.status !== 'absent' || after.some(row => row.id === receipt.runnerId ||
-          row.name === state.entry.name || row.name.startsWith(state.entry.name + '-')) ||
+      const postState = await readOrphanState(request);
+      if (!postState || !same(postState.entry, state.entry)) return result('orphan_ownership_changed');
+      if (exactAfter?.status !== 'absent' ||
+          registrationRemains(after, postState.entry, {id: receipt.runnerId, name: receipt.runnerName}, postState.entries, request.key) ||
           !(await inspectVm(state.entry)).absent) return preserve('orphan_absence_unconfirmed');
       if (!await recordOrphan(request, state, 'reconciled', 'both_provider_absences_verified')) return result('orphan_ownership_changed');
       return state.archived ? {status: 'orphan_reconciled', accountingGap: true, capacityAlreadyReleased: true} :
