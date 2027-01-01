@@ -24,6 +24,7 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ExecStartPre=/usr/bin/install -d -m 0700 /run/ephemeral-docker/slot-%i/xdg
 ExecStart=/usr/local/bin/dockerd-rootless.sh \
   --group=0 \
+  --exec-opt native.cgroupdriver=cgroupfs \
   --host=unix:///run/ephemeral-docker/slot-%i/docker.sock \
   --data-root=/var/lib/ephemeral-docker/slot-%i/data \
   --exec-root=/run/ephemeral-docker/slot-%i/exec \

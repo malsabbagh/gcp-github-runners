@@ -140,6 +140,7 @@ class RootlessDockerUnitTests(unittest.TestCase):
             'ExecStartPre=/usr/bin/install -d -m 0700 /run/ephemeral-docker/slot-%i/xdg',
             'ExecStart=/usr/local/bin/dockerd-rootless.sh',
             '--group=0',
+            '--exec-opt native.cgroupdriver=cgroupfs',
             '--host=unix:///run/ephemeral-docker/slot-%i/docker.sock',
             'chgrp runner-docker-%i /run/ephemeral-docker/slot-%i/docker.sock',
             'chmod 0660 /run/ephemeral-docker/slot-%i/docker.sock',
@@ -382,19 +383,24 @@ class RootlessDockerUnitTests(unittest.TestCase):
                     sock1.chmod(0o660)
                     started = []
                     chmods = []
+                    chowns = []
                     sock_gid = sock0.lstat().st_gid
+                    state_uid = state_dir.lstat().st_uid
                     rc = launcher.start_docker_slots(
                         runner_count=2,
                         state_dir=state_dir,
                         docker_root=docker_root,
                         run_fn=lambda cmd, **kw: started.append(cmd),
                         grnam_fn=lambda name: types.SimpleNamespace(gr_gid=sock_gid),
-                        chown_fn=lambda p, u, g: None,
+                        chown_fn=lambda p, u, g: chowns.append((p, u, g)),
                         chmod_fn=lambda p, m: chmods.append((p, m)),
                     )
                     self.assertEqual(rc, 0)
                     self.assertEqual(started, [['systemctl', 'start', '--no-block', 'docker-slot@0.service', 'docker-slot@1.service']])
                     self.assertIn((state_dir, 0o710), chmods)
+                    self.assertTrue((state_dir / 'slots').is_dir())
+                    self.assertIn((state_dir / 'slots', state_uid, sock_gid), chowns)
+                    self.assertIn((state_dir / 'slots', 0o710), chmods)
                     # Reject socket with mismatched group ownership (e.g. subordinate docker GID).
                     self.assertFalse(launcher.is_valid_unix_socket(
                         docker_root,
@@ -446,8 +452,8 @@ class RootlessDockerUnitTests(unittest.TestCase):
                 setfacl_path=__file__,
             )
             self.assertTrue(ok)
-            self.assertIn((slots, 1100), chowns)
-            self.assertIn((slots, 0o710), chmods)
+            self.assertNotIn((slots, 1100), chowns)
+            self.assertNotIn((slots, 0o710), chmods)
             self.assertIn((slot_state, 1101), chowns)
             self.assertIn((slot_state, 0o710), chmods)
             self.assertIn((runner_dir, 1101), chowns)

@@ -60,19 +60,24 @@ def read_runner_count(metadata_url=METADATA_RUNNER_COUNT_URL, timeout=15):
         raise RuntimeError('RUNNER_COUNT_METADATA_UNAVAILABLE') from error
 
 
-def ensure_traverse_dir(path, group_name=TRAVERSE_GROUP, grnam_fn=grp.getgrnam,
-                        chown_fn=os.chown, chmod_fn=os.chmod):
+def ensure_traverse_dir(path, group_name=TRAVERSE_GROUP, create_owner_uid=None,
+                        grnam_fn=grp.getgrnam, chown_fn=os.chown, chmod_fn=os.chmod):
     if path.is_symlink():
-        raise RuntimeError('DOCKER_SLOTS_UNSAFE_PATH')
-    if not path.exists():
-        return False
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode):
         raise RuntimeError('DOCKER_SLOTS_UNSAFE_PATH')
     try:
         gid = grnam_fn(group_name).gr_gid
     except KeyError:
         return False
+    if not path.exists():
+        if create_owner_uid is None:
+            return False
+        path.mkdir(mode=0o710, exist_ok=False)
+        chown_fn(path, create_owner_uid, gid)
+        chmod_fn(path, 0o710)
+        return True
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError('DOCKER_SLOTS_UNSAFE_PATH')
     chown_fn(path, -1, gid)
     chmod_fn(path, 0o710)
     return True
@@ -131,7 +136,16 @@ def start_docker_slots(
 ):
     count = read_count_fn() if runner_count is None else parse_runner_count(str(runner_count))
     ensure_traverse_dir(state_dir, grnam_fn=grnam_fn, chown_fn=chown_fn, chmod_fn=chmod_fn)
-    ensure_traverse_dir(state_dir / 'slots', grnam_fn=grnam_fn, chown_fn=chown_fn, chmod_fn=chmod_fn)
+    owner_uid = None
+    if state_dir.exists() and not state_dir.is_symlink():
+        owner_uid = state_dir.lstat().st_uid
+    ensure_traverse_dir(
+        state_dir / 'slots',
+        create_owner_uid=owner_uid,
+        grnam_fn=grnam_fn,
+        chown_fn=chown_fn,
+        chmod_fn=chmod_fn,
+    )
 
     units = [f'docker-slot@{i}.service' for i in range(count)]
     run_fn(['systemctl', 'start', '--no-block', *units], check=True, timeout=30)

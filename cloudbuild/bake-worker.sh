@@ -200,8 +200,21 @@ APPARMOR
     journalctl -u docker-slot@0.service --no-pager -n 50 >&2 || true
     exit 1
   fi
+  # Also verify container execution (no user-slice cgroup error) and bind-mounting
+  # a umask 077 nested workspace path under /var/lib/ephemeral-runner/slots/slot-0.
+  install -d -m 0710 -o runner -g runner-docker /var/lib/ephemeral-runner /var/lib/ephemeral-runner/slots
+  install -d -m 0710 -o runner -g runner-docker-0 /var/lib/ephemeral-runner/slots/slot-0 /var/lib/ephemeral-runner/slots/slot-0/runner
+  install -d -m 2775 -o runner -g runner-docker-0 /var/lib/ephemeral-runner/slots/slot-0/runner/_work
+  setfacl -d -m u::rwx,g::rwx,o::r-x /var/lib/ephemeral-runner/slots/slot-0/runner/_work
+  if ! su -s /bin/sh runner -c 'set -eu; umask 077; export DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock; mkdir -p /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub; tar -cf - -C /usr/local/bin docker | /usr/local/bin/docker import - smoke:local >/dev/null; /usr/local/bin/docker run --rm -v /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub:/work smoke:local /docker --version >/dev/null; /usr/local/bin/docker rmi smoke:local >/dev/null'; then
+    ls -la /var/lib/ephemeral-runner /var/lib/ephemeral-runner/slots /var/lib/ephemeral-runner/slots/slot-0 /var/lib/ephemeral-runner/slots/slot-0/runner /var/lib/ephemeral-runner/slots/slot-0/runner/_work >&2 || true
+    journalctl -u docker-slot@0.service --no-pager -n 50 >&2 || true
+    systemctl stop docker-slot@0.service || true
+    rm -rf /var/lib/ephemeral-docker/slot-0/* /run/ephemeral-docker/slot-0 /var/lib/ephemeral-runner/slots
+    exit 1
+  fi
   systemctl stop docker-slot@0.service
-  rm -rf /var/lib/ephemeral-docker/slot-0/* /run/ephemeral-docker/slot-0
+  rm -rf /var/lib/ephemeral-docker/slot-0/* /run/ephemeral-docker/slot-0 /var/lib/ephemeral-runner/slots
   # Install pinned SHA-256-verified Docker CLI plugins (compose + buildx)
   # matching GitHub-hosted ubuntu-latest parity.
   install -d -m 0755 -o root -g root /usr/local/lib/docker/cli-plugins

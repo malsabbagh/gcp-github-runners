@@ -278,13 +278,6 @@ def prepare_slot_docker_workspace(slot_state, runner_dir, slot_index, is_multi,
     except KeyError:
         return False
     if is_multi:
-        try:
-            traverse_gid = grnam_fn('runner-docker').gr_gid
-        except KeyError:
-            traverse_gid = None
-        if traverse_gid is not None and not slot_state.parent.is_symlink():
-            chown_fn(slot_state.parent, -1, traverse_gid)
-            chmod_fn(slot_state.parent, 0o710)
         if slot_state.is_symlink():
             fail()
         chown_fn(slot_state, -1, slot_gid)
@@ -521,12 +514,14 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     slot_docker_sock = DOCKER_SLOTS_ROOT / f'slot-{slot_index}' / 'docker.sock'
     if not DOCKER_SLOTS_ROOT.is_symlink() and not slot_docker_sock.parent.is_symlink() and \
             not slot_docker_sock.is_symlink():
+        is_docker_sock = False
         try:
-            if stat.S_ISSOCK(slot_docker_sock.stat().st_mode):
-                child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
-                prepare_slot_docker_workspace(slot_state, slot_runner.parent, slot_index, is_multi)
+            is_docker_sock = stat.S_ISSOCK(slot_docker_sock.stat().st_mode)
         except OSError:
-            pass
+            is_docker_sock = False
+        if is_docker_sock:
+            child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
+            prepare_slot_docker_workspace(slot_state, slot_runner.parent, slot_index, is_multi)
     if gcs_cache_token_value is not None:
         token_path = write_gcs_cache_token(slot_state, gcs_cache_token_value)
         gcs_cache_token_value = None
