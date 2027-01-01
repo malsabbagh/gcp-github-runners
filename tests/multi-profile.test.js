@@ -19,6 +19,7 @@ const {
   validateTemplate,
 } = require('../cloud-functions/webhook-handler/provisioning/direct-provisioner');
 const { createAllocationBootstrapStore } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store');
+const { createAllocationBootstrapBroker } = require('../cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
 const { createManagedInstanceVerifier } = require('../cloud-functions/webhook-handler/bootstrap/managed-instance-verifier');
 const { createWaitingRecovery } = require('../cloud-functions/webhook-handler/recovery/waiting-recovery');
 const { createAllocationRecovery } = require('../cloud-functions/webhook-handler/recovery/allocation-recovery');
@@ -558,6 +559,50 @@ test('bootstrap store, managed-instance verifier, and waiting recovery enforce m
   const slot = await store.readSlotAssignment({ vmName: hostAlloc.name, instanceId: '501', slotIndex: 1 });
   assert.equal(slot.profileName, 'fast');
   assert.deepEqual(slot.registeredLabels, FAST_PROFILE.registeredRunnerLabels);
+
+  // broker.inspectSlot must preserve profileName for named profiles and omit it for default.
+  const broker = createAllocationBootstrapBroker({
+    store,
+    verifyIdentity: async (_assertion, assignment) => ({
+      incarnation: assignment.incarnation,
+      instanceId: assignment.instanceId,
+      name: assignment.name,
+    }),
+    github: { mintJit: async () => { throw new Error('unused'); } },
+    jitProviderLifetimeQualified: true,
+    clock: () => now,
+  });
+  const namedInspect = await broker.inspectSlot({ vmName: hostAlloc.name, instanceId: '501', slotIndex: 1 }, 'tok');
+  assert.equal(namedInspect.ok, true);
+  assert.equal(namedInspect.ready, true);
+  assert.equal(namedInspect.profileName, 'fast');
+  assert.equal(namedInspect.slotIndex, 1);
+
+  const defaultBroker = createAllocationBootstrapBroker({
+    store: {
+      readBootstrapAllocation: async () => null,
+      readSlotAssignment: async () => ({
+        allocationKey: alloc.key, reservationToken: token, repositoryOwner: OWNER, repositoryName: REPO,
+        runId: '100', jobId: '77', attempt: '1', slotIndex: 1,
+        bootstrapExpiresAtMs: now + 60000, incarnation: inc, instanceId: '501', name: hostAlloc.name,
+      }),
+      claimBootstrap: async () => null,
+      recordBootstrapMintEvidence: async () => null,
+      commitBootstrapReceipt: async () => null,
+    },
+    verifyIdentity: async (_assertion, assignment) => ({
+      incarnation: assignment.incarnation,
+      instanceId: assignment.instanceId,
+      name: assignment.name,
+    }),
+    github: { mintJit: async () => { throw new Error('unused'); } },
+    jitProviderLifetimeQualified: true,
+    clock: () => now,
+  });
+  const defaultInspect = await defaultBroker.inspectSlot({ vmName: hostAlloc.name, instanceId: '501', slotIndex: 1 }, 'tok');
+  assert.equal(defaultInspect.ok, true);
+  assert.equal(defaultInspect.ready, true);
+  assert.equal(Object.hasOwn(defaultInspect, 'profileName'), false);
 
   // Claim + evidence + receipt record profile-specific labels.
   const req = {

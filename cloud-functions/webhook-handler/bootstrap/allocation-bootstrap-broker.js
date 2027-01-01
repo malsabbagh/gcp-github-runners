@@ -34,6 +34,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           reservationToken: assignment.reservationToken, repositoryOwner: assignment.repositoryOwner,
           repositoryName: assignment.repositoryName, runId: assignment.runId,
           jobId: assignment.jobId, attempt: assignment.attempt, slotIndex: assignment.slotIndex,
+          ...(assignment.profileName ? { profileName: assignment.profileName } : {}),
           bootstrapExpiresAtMs: assignment.bootstrapExpiresAtMs };
       } catch (error) {
         return { ok: false, code: redactedBootstrapCode(error) };

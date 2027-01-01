@@ -1,9 +1,12 @@
 """Unit tests for multi-profile worker startup hardlinking, pool checks, and slot cleanup."""
 import importlib.util
+import json
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -120,6 +123,117 @@ class WorkerProfileTests(unittest.TestCase):
 
             self.assertEqual(operations, ['slot-readiness'])
             self.assertFalse((base / 'slots' / 'slot-1' / 'consumed-startup.json').exists())
+
+    def test_broker_inspect_slot_named_profile_passes_worker_run_slot(self):
+        worker = load_worker()
+        repo_root = Path(__file__).resolve().parents[2]
+        now_ms = int(time.time() * 1000)
+        expires_ms = now_ms + 60000
+        alloc_key = 'a' * 64
+        res_token = '11111111-1111-4111-8111-111111111111'
+        js = f"""
+const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+(async () => {{
+  const assignment = {{
+    allocationKey: '{alloc_key}',
+    reservationToken: '{res_token}',
+    repositoryOwner: 'example',
+    repositoryName: 'repo',
+    runId: '1',
+    jobId: '2',
+    attempt: '1',
+    slotIndex: 1,
+    profileName: 'fast',
+    bootstrapExpiresAtMs: {expires_ms},
+    incarnation: '2026-10-05T00:00:00.000Z',
+    instanceId: '12345',
+    name: 'runner-vm-1',
+  }};
+  const broker = createAllocationBootstrapBroker({{
+    store: {{
+      readBootstrapAllocation: async () => null,
+      readSlotAssignment: async () => assignment,
+      claimBootstrap: async () => null,
+      recordBootstrapMintEvidence: async () => null,
+      commitBootstrapReceipt: async () => null,
+    }},
+    verifyIdentity: async (_assertion, a) => ({{ incarnation: a.incarnation, instanceId: a.instanceId, name: a.name }}),
+    github: {{ mintJit: async () => {{ throw new Error('unused'); }} }},
+    jitProviderLifetimeQualified: true,
+    clock: () => {now_ms},
+  }});
+  const out = await broker.inspectSlot({{ vmName: 'runner-vm-1', instanceId: '12345', slotIndex: 1 }}, 'tok');
+  process.stdout.write(JSON.stringify(out));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        raw_slot = subprocess.check_output(['node', '-e', js], cwd=repo_root)
+        parsed_slot = json.loads(raw_slot.decode())
+        self.assertEqual(parsed_slot.get('profileName'), 'fast')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner_dir = base / 'runner'
+            runner_dir.mkdir(mode=0o755)
+            runner = runner_dir / 'run.sh'
+            runner.write_text('#!/bin/sh\n')
+            operations = []
+
+            def fake_metadata(path):
+                values = {
+                    'instance/name': 'runner-vm-1',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                    'instance/attributes/repo-owner': 'example',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/worker-pool': 'fast',
+                    'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                }
+                return values[path]
+
+            def fake_bounded(_opener, request, limit=131072):
+                op = request.headers.get('X-bootstrap-operation')
+                operations.append(op)
+                if op == 'slot-readiness':
+                    return raw_slot
+                return json.dumps({
+                    'ok': True,
+                    'allocationKey': alloc_key,
+                    'instanceId': '12345',
+                    'encodedJitConfig': 'AAAA',
+                    'runnerId': 99,
+                    'runnerName': 'runner-vm-1-s1',
+                    'incarnation': '2026-10-05T00:00:00.000Z',
+                    'releaseBeforeMs': expires_ms,
+                }).encode()
+
+            fake_child = types.SimpleNamespace(pid=4242, wait=lambda: 0, poll=lambda: 0)
+            fake_control = types.SimpleNamespace(supervise=lambda *a, **kw: None)
+            orig_spec_from_file = importlib.util.spec_from_file_location
+            orig_module_from_spec = importlib.util.module_from_spec
+
+            def fake_spec(name, location, *args, **kwargs):
+                if name == 'worker_control':
+                    return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                return orig_spec_from_file(name, location, *args, **kwargs)
+
+            def fake_mod(spec):
+                if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                    return fake_control
+                return orig_module_from_spec(spec)
+
+            with patch.object(worker, 'STATE', base), \
+                    patch.object(worker, 'RUNNER', runner), \
+                    patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                    patch.object(worker, 'bounded', side_effect=fake_bounded), \
+                    patch.object(worker.subprocess, 'Popen', return_value=fake_child), \
+                    patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
+                    patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod):
+                rc = worker.run_slot(1, 2, threading.Event(), [], threading.Lock(), register_signals=False)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(operations, ['slot-readiness', 'exchange'])
+            self.assertTrue((base / 'slots' / 'slot-1' / 'consumed-startup.json').is_file())
 
 
 if __name__ == '__main__':

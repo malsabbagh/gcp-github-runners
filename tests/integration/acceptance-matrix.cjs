@@ -1054,6 +1054,41 @@ test('scenario 11: multi-profile pools enforce independent capacity, template-pi
   assert.equal(poolAfterFast2[identity(fast2).key].profileName, 'fast');
   assert.equal(poolAfterFast2[identity(fast2).key].instanceTemplateName, 'runner-fast-tpl');
 
+  // Verify /bootstrap slot-readiness (broker.inspectSlot) forwards profileName for named multi-runner profile.
+  const fastStore = createAllocationBootstrapStore({
+    firestore: db,
+    project: PROJECT,
+    zone: ZONE,
+    repositoryOwner: OWNER,
+    repositoryName: REPO,
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    registeredLabels: LABELS,
+    routingLabel: ROUTE_LABEL,
+    runnerProfiles: profiles,
+    clock: () => now,
+  });
+  const fastBroker = createAllocationBootstrapBroker({
+    store: fastStore,
+    verifyIdentity: async (_assertion, assignment) => ({
+      incarnation: assignment.incarnation,
+      instanceId: assignment.instanceId,
+      name: assignment.name,
+    }),
+    github: { mintJit: async () => { throw new Error('unused'); } },
+    jitProviderLifetimeQualified: true,
+    clock: () => now,
+  });
+  const fastSlotReadiness = await fastBroker.inspectSlot(
+    { vmName: fastVm.name, instanceId: fastVm.id, slotIndex: 1 },
+    'synthetic-assertion'
+  );
+  assert.equal(fastSlotReadiness.ok, true);
+  assert.equal(fastSlotReadiness.ready, true);
+  assert.equal(fastSlotReadiness.slotIndex, 1);
+  assert.equal(fastSlotReadiness.profileName, 'fast');
+  assert.equal(fastSlotReadiness.allocationKey, identity(fast2).key);
+
   // Ambiguous label match (matches two profiles) must fail closed.
   const overlapping = {
     name: 'fast-dup',
