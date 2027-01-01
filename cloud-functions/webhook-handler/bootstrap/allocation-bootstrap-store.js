@@ -1,6 +1,6 @@
 'use strict';
 const { validRoutingLabels } = require('../admission/runner-labels');
-const { createRepositoryScope } = require('../../shared-domain/allocation-domain');
+const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 
 // New adaptation: only the canonical pool and existing demand document are used.
 // Do not instantiate a second Firestore database or allocation collection here.
@@ -86,10 +86,40 @@ function assertSlotRequest(request) {
 
 function createAllocationBootstrapStore({ firestore, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail,
-  workerServiceAccountUniqueId, registeredLabels, routingLabel, clock = Date.now }) {
+  workerServiceAccountUniqueId, registeredLabels, routingLabel, runnerProfiles = [], clock = Date.now }) {
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const isMultiRepo = repoScope.entries.length > 1;
+  const profileMap = new Map();
+  if (Array.isArray(runnerProfiles)) {
+    for (const p of runnerProfiles) {
+      if (p && typeof p.name === 'string') profileMap.set(p.name, p);
+    }
+  }
+  function profileForEntry(entry) {
+    const profileName = normalizeProfileName(entry?.profileName);
+    if (!profileName) return null;
+    if (profileName === DEFAULT_PROFILE_NAME) {
+      return {
+        name: DEFAULT_PROFILE_NAME,
+        registeredLabels: [...registeredLabels],
+        routingLabel,
+        zones: allowedZones,
+      };
+    }
+    const p = profileMap.get(profileName);
+    if (!p) return null;
+    if (entry.instanceTemplateName !== undefined && entry.instanceTemplateName !== p.instanceTemplateName) {
+      return null;
+    }
+    return {
+      name: p.name,
+      registeredLabels: [...p.registeredRunnerLabels],
+      routingLabel: p.routingLabel,
+      instanceTemplateName: p.instanceTemplateName,
+      zones: new Set(Array.isArray(p.zones) && p.zones.length ? p.zones : [...allowedZones]),
+    };
+  }
   function tenantAffinityMatches(entry, owner, repo, strict) {
     const scoped = repoScope.find(owner, repo);
     if (!scoped) return false;
@@ -103,14 +133,24 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
     }
     return true;
   }
-  async function vmTenantConsistent(tx, entries, allocationKey, entry, binding) {
+  async function vmTenantConsistent(tx, entries, allocationKey, entry, binding, profile) {
     if (!tenantAffinityMatches(entry, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
+    const expectedProfile = profile?.name || DEFAULT_PROFILE_NAME;
     for (const [otherKey, other] of Object.entries(entries)) {
-      if (otherKey !== allocationKey && object(other) && other.zone === entry.zone && other.name === entry.name &&
-          !tenantAffinityMatches(other, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
+      if (otherKey !== allocationKey && object(other) && other.zone === entry.zone && other.name === entry.name) {
+        if (!tenantAffinityMatches(other, binding.repositoryOwner, binding.repositoryName, isMultiRepo)) return false;
+        if (normalizeProfileName(other.profileName) !== expectedProfile) return false;
+        if (entry.instanceTemplateName !== undefined || other.instanceTemplateName !== undefined) {
+          if (other.instanceTemplateName !== entry.instanceTemplateName) return false;
+        }
+      }
     }
     if (typeof entry.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(entry.hostAllocationKey) &&
         entry.hostAllocationKey !== allocationKey) {
+      const hostEntry = entries[entry.hostAllocationKey];
+      if (hostEntry && (normalizeProfileName(hostEntry.profileName) !== expectedProfile ||
+          ((entry.instanceTemplateName !== undefined || hostEntry.instanceTemplateName !== undefined) &&
+           hostEntry.instanceTemplateName !== entry.instanceTemplateName))) return false;
       const hostSnap = await tx.get(firestore.collection('job_provisioning').doc(entry.hostAllocationKey));
       if (!hostSnap.exists) return false;
       try {
@@ -143,12 +183,14 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         ['completed', 'cancelled', 'retiring'].includes(job.state) ||
         entry.state !== 'active'))) deny('BOOTSTRAP_UNAVAILABLE');
     const binding = eventBinding(decode(job.event));
+    const profile = profileForEntry(entry);
+    if (!profile) deny('BOOTSTRAP_BINDING_REJECTED');
     if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
         ['repositoryOwner', 'repositoryName', 'runId', 'jobId', 'attempt'].some(k => binding[k] !== request[k]) ||
-        !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
-        binding.labels.some(label => !registeredLabels.includes(label)) ||
+        !binding.labels.includes('self-hosted') || !binding.labels.includes(profile.routingLabel) ||
+        binding.labels.some(label => !profile.registeredLabels.includes(label)) ||
         entry.token !== request.reservationToken || entry.instanceId !== request.instanceId ||
-        entry.project !== project || !allowedZones.has(entry.zone) ||
+        entry.project !== project || !profile.zones.has(entry.zone) ||
         entry.workerServiceAccountEmail !== workerServiceAccountEmail ||
         entry.workerServiceAccountUniqueId !== workerServiceAccountUniqueId ||
         typeof entry.name !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(entry.name) ||
@@ -161,7 +203,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
           !Number.isSafeInteger(entry.slotIndex) || entry.slotIndex < 0 || entry.slotIndex >= entry.runnersPerVm ||
           typeof expectedRunnerName !== 'string' || !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(expectedRunnerName))
         deny('BOOTSTRAP_BINDING_REJECTED');
-      if (!evidenceOnly && !(await vmTenantConsistent(tx, entries, request.allocationKey, entry, binding)))
+      if (!evidenceOnly && !(await vmTenantConsistent(tx, entries, request.allocationKey, entry, binding, profile)))
         deny('BOOTSTRAP_BINDING_REJECTED');
     } else if (Object.hasOwn(request, 'slotIndex')) {
       deny('BOOTSTRAP_BINDING_REJECTED');
@@ -175,6 +217,8 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
     return { poolRef, jobRef, entries, entry, bootstrap, now, binding, expectedRunnerName,
       allocation: { ...binding, allocationKey: request.allocationKey, reservationToken: entry.token,
         name: entry.name, runnerName: expectedRunnerName,
+        ...(profile.name !== DEFAULT_PROFILE_NAME ? { profileName: profile.name } : {}),
+        ...(entry.instanceTemplateName !== undefined ? { instanceTemplateName: entry.instanceTemplateName } : {}),
         ...(isMultiRunner ? {
           slotIndex: entry.slotIndex,
           runnersPerVm: entry.runnersPerVm,
@@ -184,7 +228,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         project, zone: entry.zone, instanceId: entry.instanceId,
         incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
         workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
-        registeredLabels: [...registeredLabels] } };
+        registeredLabels: [...profile.registeredLabels] } };
   };
   function identityMatches(state, identity) {
     const a = state.allocation;
@@ -216,22 +260,26 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
         if (!poolSnap.exists) return null;
         const entries = decode(poolSnap.data().entries);
         const now = saneNow(clock);
-        const matches = Object.entries(entries).filter(([, e]) =>
-          object(e) && e.name === request.vmName && e.instanceId === request.instanceId &&
-          e.project === project && allowedZones.has(e.zone) &&
-          e.workerServiceAccountEmail === workerServiceAccountEmail &&
-          e.workerServiceAccountUniqueId === workerServiceAccountUniqueId &&
-          Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
-          request.slotIndex < e.runnersPerVm &&
-          e.slotIndex === request.slotIndex &&
-          typeof e.instanceCreationTimestamp === 'string' &&
-          Number.isFinite(Date.parse(e.instanceCreationTimestamp)) &&
-          typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
-          e.state === 'active' && e.demandDone !== true &&
-          e.bootstrap === undefined &&
-          Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs > now);
+        const matches = Object.entries(entries).filter(([, e]) => {
+          if (!object(e)) return false;
+          const profile = profileForEntry(e);
+          return profile && e.name === request.vmName && e.instanceId === request.instanceId &&
+            e.project === project && profile.zones.has(e.zone) &&
+            e.workerServiceAccountEmail === workerServiceAccountEmail &&
+            e.workerServiceAccountUniqueId === workerServiceAccountUniqueId &&
+            Number.isSafeInteger(e.runnersPerVm) && e.runnersPerVm > 1 &&
+            request.slotIndex < e.runnersPerVm &&
+            e.slotIndex === request.slotIndex &&
+            typeof e.instanceCreationTimestamp === 'string' &&
+            Number.isFinite(Date.parse(e.instanceCreationTimestamp)) &&
+            typeof e.hostAllocationKey === 'string' && /^[a-f0-9]{64}$/.test(e.hostAllocationKey) &&
+            e.state === 'active' && e.demandDone !== true &&
+            e.bootstrap === undefined &&
+            Number.isSafeInteger(e.bootstrapExpiresAtMs) && e.bootstrapExpiresAtMs > now;
+        });
         if (matches.length !== 1) return null;
         const [allocationKey, entry] = matches[0];
+        const profile = profileForEntry(entry);
         const jobRef = firestore.collection('job_provisioning').doc(allocationKey);
         const jobSnap = await tx.get(jobRef);
         if (!jobSnap.exists) return null;
@@ -240,17 +288,19 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
             job.bootstrap !== undefined) return null;
         const binding = eventBinding(decode(job.event));
         if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
-            !binding.labels.includes('self-hosted') || !binding.labels.includes(routingLabel) ||
-            binding.labels.some(label => !registeredLabels.includes(label))) return null;
-        if (!(await vmTenantConsistent(tx, entries, allocationKey, entry, binding))) return null;
+            !binding.labels.includes('self-hosted') || !binding.labels.includes(profile.routingLabel) ||
+            binding.labels.some(label => !profile.registeredLabels.includes(label))) return null;
+        if (!(await vmTenantConsistent(tx, entries, allocationKey, entry, binding, profile))) return null;
         return { ...binding, allocationKey, reservationToken: entry.token,
           name: entry.name, runnerName: entry.runnerName || entry.name,
+          ...(profile.name !== DEFAULT_PROFILE_NAME ? { profileName: profile.name } : {}),
+          ...(entry.instanceTemplateName !== undefined ? { instanceTemplateName: entry.instanceTemplateName } : {}),
           slotIndex: entry.slotIndex, runnersPerVm: entry.runnersPerVm,
           reusedVm: entry.reusedVm === true, hostAllocationKey: entry.hostAllocationKey,
           project, zone: entry.zone, instanceId: entry.instanceId,
           incarnation: entry.instanceCreationTimestamp, workerServiceAccountEmail,
           workerServiceAccountUniqueId, bootstrapExpiresAtMs: entry.bootstrapExpiresAtMs,
-          registeredLabels: [...registeredLabels] };
+          registeredLabels: [...profile.registeredLabels] };
       });
     },
     async claimBootstrap(request, identity, claimId) {
@@ -275,7 +325,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
             (b.runnerId !== undefined && b.runnerId !== material.runnerId))
           deny('BOOTSTRAP_COMMIT_REJECTED');
         const evidence = { ...b, runnerId: material.runnerId,
-          runnerName: material.runnerName, runnerLabels: [...registeredLabels], mintOutcome: 'observed' };
+          runnerName: material.runnerName, runnerLabels: [...state.allocation.registeredLabels], mintOutcome: 'observed' };
         if (Number.isSafeInteger(material.releaseBeforeMs)) evidence.releaseBeforeMs = material.releaseBeforeMs;
         if (material.providerExpiresAtMs === null || Number.isSafeInteger(material.providerExpiresAtMs))
           evidence.providerExpiresAtMs = material.providerExpiresAtMs;
@@ -297,7 +347,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
             material.runnerId <= 0 || material.runnerName !== state.expectedRunnerName)
           deny('BOOTSTRAP_COMMIT_REJECTED');
         const runnerIdentity = { id: material.runnerId, name: material.runnerName,
-          labels: [...registeredLabels] };
+          labels: [...state.allocation.registeredLabels] };
         writeBootstrap(tx, state, { ...b, state: 'issued', issuedAtMs: state.now,
           releaseBeforeMs: material.releaseBeforeMs,
           providerExpiresAtMs: material.providerExpiresAtMs, runnerId: material.runnerId,

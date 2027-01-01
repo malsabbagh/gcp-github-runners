@@ -82,3 +82,18 @@ By default, one deployment serves the primary repository configured by `reposito
 - In `runners_per_vm > 1` mode (including with `ci-docker`), slot packing enforces strict **per-repository and per-installation** VM affinity across four layers: the coordinator stamps `repoOwner`, `repoName`, `repositoryId`, `appId`, and `installationId` onto every reservation and fails closed on untagged/mismatched anchors in multi-repo mode; `/bootstrap` (`readSlotAssignment` and `claimBootstrap`) verifies sibling entries and the `hostAllocationKey` document; recovery, lifecycle dispatch, and retirement verify GCE metadata `repo-owner`/`repo-name` on reused VMs; and `startup/one-job-worker.py` verifies secondary slot assignments against VM metadata before writing `consumed-startup.json` or exchanging a JIT token. Two different repositories or GitHub App installations never share a Spot VM, kernel, `/tmp`, or `docker` group; concurrent slots of the *same* repository on `runners_per_vm > 1` share that repository's VM.
 
 Before changing a workload repository's visibility, stop new demand, drain/reconcile the deployment and verify absence of registered runners and cloud workers. The App adapter refuses public repositories even for runner cleanup; changing visibility first can leave work that requires explicit operator reconciliation. Preserve uncertain capacity and incarnation evidence rather than deleting it. Publishing this project's source requires no cloud deployment or Actions activation.
+
+## Multi-profile runner pools (`runner_profiles`)
+
+Leave `runner_profiles = {}` (default) to keep single-profile behavior with zero template churn and `RUNNER_PROFILES_JSON` omitted from runtime environments. To route jobs across distinct Spot VM sizes, densities, or architectures (such as `fast`, `heavy`, and `arm64`), define named entries in `runner_profiles` with `provisioning_transport = "cloud_run_direct"`.
+
+### Disk sizing and density guidelines
+
+- **Dense `fast` pools (`runners_per_vm = 8..12`):** size `worker_disk_size_gb` at **60–80 GiB**. Worker startup hardlinks immutable `runner/bin` and `runner/externals` trees per slot and purges per-slot `_work/` and `tmp/` directories after `worker-control.py` completes (preserving `consumed-startup.json` and `local-exit.json` tombstones).
+- **Heavy / build pools (`runners_per_vm = 1..2`):** size `worker_disk_size_gb` at **100+ GiB** (use `pd-ssd` or `hyperdisk-balanced` for I/O-heavy builds).
+- **Gen4 machine families (`c4-*`, `c4a-*`):** always set `worker_disk_type = "hyperdisk-balanced"` (`pd-balanced` and `pd-standard` are rejected by Terraform validation).
+- **Aggregate ceiling:** total `max_runner_vms` across the default pool plus all `runner_profiles` entries must not exceed `250`.
+
+### Instance template rotation (`hashicorp/google` 6.50.0)
+
+`google_compute_instance_template.worker` stays untouched when `runner_profiles = {}`. Named pools use `google_compute_instance_template.worker_profile` with `for_each = var.runner_profiles`, `name_prefix = "${var.name_prefix}-${each.key}-"`, and `create_before_destroy = true`. With `hashicorp/google` `6.50.0`, modifying a profile rotates only that profile's template; active VMs launched from the prior template remain pinned to their recorded `(repositoryId, installationId, profileName, instanceTemplateName)` 4-tuple for slot reuse, `/bootstrap` verification, recovery, and retirement until they naturally drain and retire. Do not force-delete an in-use template while active slots still reference it.

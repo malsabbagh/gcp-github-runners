@@ -74,6 +74,9 @@ function createManagedInstanceVerifier({ audience, clock = Date.now,
           expected['runner-count'] = String(allocation.runnersPerVm);
       }
       for (const [key, value] of Object.entries(expected)) if (attrs.get(key) !== value) reject();
+      const expectedPool = allocation.profileName || 'default';
+      const actualPool = attrs.has('worker-pool') ? attrs.get('worker-pool') : 'default';
+      if (actualPool !== expectedPool) reject();
       return { audience, project: allocation.project, zone: allocation.zone,
         name: instance.name, instanceId: String(instance.id), incarnation: instance.creationTimestamp,
         serviceAccountEmail: payload.email, serviceAccountUniqueId: payload.sub,

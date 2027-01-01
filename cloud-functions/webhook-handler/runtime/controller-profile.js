@@ -6,7 +6,7 @@ const { createActualJobAssociation } = require('../worker-control/actual-job-ass
 const { createAllocationRecovery } = require('../recovery/allocation-recovery');
 const { createLifecycleDispatcher } = require('../../cleanup-function/lifecycle-dispatcher');
 const { createScheduledRecovery } = require('../recovery/scheduled-recovery');
-const { createRepositoryScope, parseAllowedRepositories } = require('../../shared-domain/allocation-domain');
+const { createRepositoryScope, parseAllowedRepositories, resolveRunnerProfile, DEFAULT_PROFILE_NAME } = require('../../shared-domain/allocation-domain');
 
 // Source-only composition for the management identity. The caller supplies the
 // controller's existing clients and canonical labels; no parallel state store.
@@ -67,6 +67,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     project: infrastructureConfig.PROJECT_ID, zone: infrastructureConfig.DEFAULT_ZONE,
     zones: infrastructureConfig.RUNNER_ZONES,
     repositoryOwner, repositoryName, allowedRepositories: repoScope.entries,
+    runnerProfiles: infrastructureConfig.RUNNER_PROFILES,
     workerServiceAccountEmail: infrastructureConfig.WORKER_SERVICE_ACCOUNT,
     workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
     brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
@@ -76,7 +77,24 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries,
     dispatchEnabled, workerDrainQualified, workerStopQualified, approvedQuiescence});
-  const waitingRecovery = require('../recovery/waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
+  const runnerProfiles = infrastructureConfig.RUNNER_PROFILES || [];
+  const resolveProfile = runnerProfiles.length > 0 ? event => {
+    const reqText = environment.REQUIRED_RUNNER_LABELS_B64
+      ? Buffer.from(environment.REQUIRED_RUNNER_LABELS_B64, 'base64').toString('utf8')
+      : environment.REQUIRED_RUNNER_LABELS;
+    const defaultProfile = {
+      name: DEFAULT_PROFILE_NAME,
+      instanceTemplateName: infrastructureConfig.INSTANCE_TEMPLATE_NAME,
+      routingLabel: environment.RUNNER_ROUTING_LABEL,
+      requiredRunnerLabels: JSON.parse(reqText || '[]'),
+      registeredRunnerLabels: registeredLabels,
+      maxRunnerVms: infrastructureConfig.MAX_RUNNER_VMS,
+      runnersPerVm: infrastructureConfig.RUNNERS_PER_VM,
+      zones: infrastructureConfig.RUNNER_ZONES,
+    };
+    return resolveRunnerProfile(event.labels, runnerProfiles, defaultProfile);
+  } : null;
+  const waitingRecovery = require('../recovery/waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,resolveProfile,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
   const scheduler = createScheduledRecovery({firestore, recovery, retirement, dispatcher,waitingRecovery,
     enabled: scheduledEnabled, batchSize: infrastructureConfig.RECONCILIATION_BATCH_SIZE,
     authenticateInvocation, expectedAudience, expectedCallerSubject, adminSubject, schedulerSubject});

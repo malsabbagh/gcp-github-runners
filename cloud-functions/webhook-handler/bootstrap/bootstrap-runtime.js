@@ -47,7 +47,7 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
         allowedRepositories: repoScope.entries,
         workerServiceAccountEmail: cfg.WORKER_SERVICE_ACCOUNT,
         workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
-        registeredLabels, routingLabel });
+        registeredLabels, routingLabel, runnerProfiles: cfg.RUNNER_PROFILES });
       const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
       const apps = new Map();
       const getApp = (owner, repo) => {
