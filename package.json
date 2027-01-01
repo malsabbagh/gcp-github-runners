@@ -1,6 +1,6 @@
 {
   "name": "gcp-github-runners",
-  "version": "0.1.0-rc.2",
+  "version": "0.3.0",
   "description": "GitHub Runner Infrastructure with Cloud Functions",
   "private": true,
   "workspaces": [
