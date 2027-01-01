@@ -19,7 +19,9 @@ REQUIRED = {
     'docker/install-runner.py', 'docker/runner-release-arm64.json',
     'docker/runner-release.json',
     'startup/docker-slot@.service',
+    'startup/ephemeral-nvme-prep.service',
     'startup/one-job-worker.py', 'startup/one-job-worker.service',
+    'startup/prepare-ephemeral-nvme.py',
     'startup/shutdown-worker.py', 'startup/worker-control.py',
 }
 
@@ -178,8 +180,10 @@ class ImageSourceTests(unittest.TestCase):
                               'assert Path("docker/install-runner.py").is_file()\n' +
                               'assert Path("docker/runner-release.json").is_file()\n' +
                               'assert Path("docker/runner-release-arm64.json").is_file()\n' +
-                              'assert len(list(Path("startup").glob("*.py"))) == 3\n' +
+                              'assert len(list(Path("startup").glob("*.py"))) == 4\n' +
                               'assert Path("startup/docker-slot@.service").is_file()\n' +
+                              'assert Path("startup/ephemeral-nvme-prep.service").is_file()\n' +
+                              'assert Path("startup/prepare-ephemeral-nvme.py").is_file()\n' +
                               'assert Path("startup/one-job-worker.service").is_file()\n')
         executable.chmod(0o755)
         result = subprocess.run(['sh', '-ec', '\n'.join(commands)], cwd=self.stage,
@@ -289,6 +293,8 @@ class ImageSourceTests(unittest.TestCase):
         self.assertNotIn('usermod -aG docker runner', bake)
         self.assertNotIn('SupplementaryGroups=docker', ci_block)
         self.assertNotIn('systemctl enable docker.socket docker.service', bake)
+        self.assertIn('cryptsetup mdadm', bake)
+        self.assertIn('systemctl enable ephemeral-nvme-prep.service', bake)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
         self.assertNotIn('download.docker.com/linux/debian', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)

@@ -1,11 +1,12 @@
 locals {
-  function_name          = "${var.name_prefix}-controller"
-  provisioner_name       = "${var.name_prefix}-provisioner"
-  controller_url         = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
-  provisioner_url        = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
-  queue_name             = "${var.name_prefix}-provisioning"
-  queue_path             = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
-  effective_runner_zones = length(var.runner_zones) > 0 ? var.runner_zones : [var.zone]
+  function_name               = "${var.name_prefix}-controller"
+  provisioner_name            = "${var.name_prefix}-provisioner"
+  controller_url              = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
+  provisioner_url             = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
+  queue_name                  = "${var.name_prefix}-provisioning"
+  queue_path                  = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
+  gcs_build_cache_bucket_name = var.enable_gcs_build_cache ? "${substr(var.project_id, 0, 20)}-${substr("${var.name_prefix}-cache", 0, 25)}-${substr(sha256("${var.project_id}/${var.name_prefix}-cache"), 0, 16)}" : null
+  effective_runner_zones      = length(var.runner_zones) > 0 ? var.runner_zones : [var.zone]
   primary_repository = {
     owner                = var.repository_owner
     repo                 = var.repository_name
@@ -188,6 +189,8 @@ locals {
     ORG_ADMISSION_MODE = var.org_admission_mode
     }, !var.org_runner_registration ? {} : {
     ORG_RUNNER_REGISTRATION = "true"
+    }, !var.enable_gcs_build_cache ? {} : {
+    GCS_BUILD_CACHE_BUCKET = google_storage_bucket.build_cache[0].name
   })
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id
@@ -333,6 +336,17 @@ resource "google_compute_instance_template" "worker_profile" {
     disk_size_gb = each.value.worker_disk_size_gb
     disk_type    = each.value.worker_disk_type
   }
+  dynamic "disk" {
+    for_each = range(each.value.local_ssd_count)
+    content {
+      auto_delete  = true
+      boot         = false
+      disk_size_gb = 375
+      disk_type    = "local-ssd"
+      interface    = "NVME"
+      type         = "SCRATCH"
+    }
+  }
   network_interface { subnetwork = google_compute_subnetwork.workers.id }
   service_account {
     email  = google_service_account.runtime["worker"].email
@@ -366,13 +380,41 @@ resource "google_compute_instance_template" "worker_profile" {
   }
   lifecycle { create_before_destroy = true }
 }
+resource "google_storage_bucket" "build_cache" {
+  count                       = var.enable_gcs_build_cache ? 1 : 0
+  name                        = local.gcs_build_cache_bucket_name
+  project                     = var.project_id
+  location                    = var.region
+  storage_class               = "STANDARD"
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = !var.deletion_protection
+  lifecycle_rule {
+    condition {
+      age = 7
+    }
+    action {
+      type = "Delete"
+    }
+  }
+  lifecycle_rule {
+    condition {
+      age = 1
+    }
+    action {
+      type = "AbortIncompleteMultipartUpload"
+    }
+  }
+  depends_on = [google_project_service.required]
+}
 module "iam" {
-  source                = "./modules/iam"
-  project_id            = var.project_id
-  service_accounts      = { for role, account in google_service_account.runtime : role => account.email }
-  name_prefix           = var.name_prefix
-  firestore_database_id = google_firestore_database.state.name
-  depends_on            = [google_project_service.required]
+  source                 = "./modules/iam"
+  project_id             = var.project_id
+  service_accounts       = { for role, account in google_service_account.runtime : role => account.email }
+  name_prefix            = var.name_prefix
+  firestore_database_id  = google_firestore_database.state.name
+  gcs_build_cache_bucket = var.enable_gcs_build_cache ? google_storage_bucket.build_cache[0].name : null
+  depends_on             = [google_project_service.required]
 }
 module "controller" {
   source                    = "./modules/cloud-function"

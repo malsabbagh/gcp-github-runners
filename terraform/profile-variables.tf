@@ -481,3 +481,9 @@ variable "org_runner_registration" {
     error_message = "org_runner_registration = true requires github_org_login and github_org_id."
   }
 }
+
+variable "enable_gcs_build_cache" {
+  type        = bool
+  default     = false
+  description = "When true, provision a private regional GCS build cache bucket in var.region and grant controller_sa scoped cache-broker IAM only (worker_sa holds zero bucket IAM)."
+}

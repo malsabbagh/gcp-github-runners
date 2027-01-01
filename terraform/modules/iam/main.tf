@@ -62,6 +62,12 @@ resource "google_service_account_iam_member" "provisioner_worker_read" {
   role               = "roles/iam.serviceAccountViewer"
   member             = "serviceAccount:${var.service_accounts.provisioner}"
 }
+resource "google_storage_bucket_iam_member" "controller_build_cache" {
+  count  = var.gcs_build_cache_bucket == null ? 0 : 1
+  bucket = var.gcs_build_cache_bucket
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${var.service_accounts.controller}"
+}
 # No worker project IAM, Compute, Firestore, Secret Manager, actAs or management
 # authority; cleanup owns only its scheduler OIDC identity, not retirement.
 
@@ -72,6 +78,15 @@ output "project_role_members" {
     state               = [for binding in google_project_iam_member.state : binding.member]
     logs                = [for binding in google_project_iam_member.logs : binding.member]
   }
+}
+output "gcs_build_cache_members" {
+  value = [for binding in google_storage_bucket_iam_member.controller_build_cache : binding.member]
+}
+output "gcs_build_cache_bindings" {
+  value = [for binding in google_storage_bucket_iam_member.controller_build_cache : {
+    bucket = binding.bucket
+    role   = binding.role
+  }]
 }
 output "role_permissions" {
   value = {

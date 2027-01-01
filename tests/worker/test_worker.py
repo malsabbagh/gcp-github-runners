@@ -352,6 +352,109 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             worker_module.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://other.invalid')
 
+    def test_gcs_cache_token_file_mode_env_export_and_exit_purge(self):
+        class Done(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, runner, metadata, result = self.fixture(tmp)
+            result['gcsCache'] = {
+                'bucket': 'example-project-runner-cache-0123456789abcdef',
+                'objectPrefix': 'repos/12345/',
+                'accessToken': 'synthetic_cache_bearer_token',
+                'expiresAtMs': 190000,
+            }
+            observed = {}
+
+            def bounded(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+
+            child = types.SimpleNamespace(wait=lambda: 0, poll=lambda: 0, pid=999999)
+
+            def popen(argv, **kwargs):
+                token_path = Path(kwargs['env']['GCS_CACHE_TOKEN_FILE'])
+                observed['argv'] = argv
+                observed['env'] = kwargs['env']
+                observed['token_path'] = token_path
+                observed['token_mode'] = token_path.stat().st_mode & 0o777
+                observed['token_content'] = token_path.read_text(encoding='utf-8')
+                return child
+
+            def supervise(*args):
+                observed['exists_after_wait'] = observed['token_path'].exists()
+                raise Done()
+
+            control_module = types.SimpleNamespace(supervise=supervise)
+            spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None))
+            with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'TOOL_CACHE', Path(tmp) / 'no-tc'), \
+                    patch.object(worker_module, 'CARGO_HOME', Path(tmp) / 'no-cargo'), \
+                    patch.object(worker_module, 'RUSTUP_HOME', Path(tmp) / 'no-rustup'), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']), \
+                    patch.object(worker_module.subprocess, 'Popen', popen), patch.object(worker_module.signal, 'signal'), \
+                    patch.object(worker_module.importlib.util, 'spec_from_file_location', lambda *args: spec), \
+                    patch.object(worker_module.importlib.util, 'module_from_spec', lambda *args: control_module):
+                with self.assertRaises(Done):
+                    worker_module.main()
+
+            self.assertEqual(observed['token_path'], state / '.gcs-cache-token')
+            self.assertEqual(observed['token_mode'], 0o600)
+            self.assertEqual(observed['token_content'], 'synthetic_cache_bearer_token')
+            self.assertEqual(observed['env']['GCS_CACHE_BUCKET'], 'example-project-runner-cache-0123456789abcdef')
+            self.assertEqual(observed['env']['GCS_CACHE_OBJECT_PREFIX'], 'repos/12345/')
+            self.assertFalse(observed['exists_after_wait'])
+            self.assertNotIn('synthetic_cache_bearer_token', ' '.join(observed['argv']))
+            self.assertNotIn('synthetic_cache_bearer_token', ' '.join(observed['env'].values()))
+
+    def test_gcs_cache_token_purged_when_popen_fails_and_rejects_malformed(self):
+        for bad_cache in (
+            {'bucket': 'BAD', 'objectPrefix': 'repos/1/', 'accessToken': 'tok', 'expiresAtMs': 190000},
+            {'bucket': 'valid-bucket-123', 'objectPrefix': '../other/', 'accessToken': 'tok', 'expiresAtMs': 190000},
+            {'bucket': 'valid-bucket-123', 'objectPrefix': 'repos/1/', 'accessToken': 'bad\ntok', 'expiresAtMs': 190000},
+            {'bucket': 'valid-bucket-123', 'objectPrefix': 'repos/1/', 'accessToken': 'tok', 'expiresAtMs': 190001},
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                state, runner, metadata, result = self.fixture(tmp)
+                result['gcsCache'] = bad_cache
+
+                def bounded(opener, request):
+                    op = request.get_header('X-bootstrap-operation')
+                    return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+
+                with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                        patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                        patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']):
+                    with self.assertRaisesRegex(RuntimeError, 'WORKER_BOOTSTRAP_UNAVAILABLE'):
+                        worker_module.main()
+                self.assertFalse((state / '.gcs-cache-token').exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, runner, metadata, result = self.fixture(tmp)
+            result['gcsCache'] = {
+                'bucket': 'valid-bucket-123',
+                'objectPrefix': 'repos/9/',
+                'accessToken': 'ephemeral_tok',
+                'expiresAtMs': 190000,
+            }
+
+            def bounded(opener, request):
+                op = request.get_header('X-bootstrap-operation')
+                return json.dumps({'ok': True, 'ready': True} if op == 'readiness' else result).encode()
+
+            def boom(*args, **kwargs):
+                self.assertTrue((state / '.gcs-cache-token').exists())
+                raise OSError('spawn failed')
+
+            with patch.object(worker_module, 'STATE', state), patch.object(worker_module, 'RUNNER', runner), \
+                    patch.object(worker_module, 'metadata', metadata), patch.object(worker_module, 'bounded', bounded), \
+                    patch.object(worker_module.time, 'time', lambda: 100), patch.object(worker_module.sys, 'argv', ['worker']), \
+                    patch.object(worker_module.subprocess, 'Popen', boom):
+                with self.assertRaises(OSError):
+                    worker_module.main()
+            self.assertFalse((state / '.gcs-cache-token').exists())
+
 
 class ImageInstallerTests(unittest.TestCase):
     def node_archive(self, directory, *, name='externals/node24/bin/npm',

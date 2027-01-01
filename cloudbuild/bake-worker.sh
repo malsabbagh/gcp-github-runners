@@ -36,7 +36,7 @@ deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.g
 EOF
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1
+apt-get install -y --no-install-recommends ca-certificates curl python3 git libicu72 libssl3 zlib1g libkrb5-3 liblttng-ust1 cryptsetup mdadm
 getent passwd runner >/dev/null && exit 1
 useradd --system --user-group --home-dir /var/lib/ephemeral-runner --shell /usr/sbin/nologin runner
 install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
@@ -194,9 +194,11 @@ python3 /tmp/worker-build/docker/install-runner.py "$RUNNER_LOCKFILE" /tmp/runne
 chown -R runner:runner /var/lib/ephemeral-runner
 chmod -R go-w /var/lib/ephemeral-runner/runner
 install -m 0644 /tmp/worker-build/startup/*.py /opt/runner-bootstrap/
+install -m 0644 /tmp/worker-build/startup/ephemeral-nvme-prep.service /etc/systemd/system/
 install -m 0644 /tmp/worker-build/startup/one-job-worker.service /etc/systemd/system/
 systemctl daemon-reload
 # Do not start: build VM has no allocation, job, broker or worker identity.
+systemctl enable ephemeral-nvme-prep.service
 systemctl enable one-job-worker.service
 install -d -m 0755 /usr/share/one-job-worker
 cp "$RUNNER_LOCKFILE" /usr/share/one-job-worker/runner-release.json

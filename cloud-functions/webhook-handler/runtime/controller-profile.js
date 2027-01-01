@@ -111,7 +111,11 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
             return (await getAdapter(input.repositoryOwner, input.repositoryName, input.profileName)).mintJit(input);
           },
         };
-        const broker = createAllocationBootstrapBroker({ store, verifyIdentity, github, jitProviderLifetimeQualified });
+        const broker = createAllocationBootstrapBroker({ store, verifyIdentity, github,
+          jitProviderLifetimeQualified,
+          gcsCacheBucket: cfg.GCS_BUILD_CACHE_BUCKET || null,
+          runnerProfiles: cfg.RUNNER_PROFILES,
+          allowedRepositories: repoScope.entries });
         return { broker, handler: createBootstrapHttpHandler({ broker, transportGuard }) };
       })();
       return initialized;

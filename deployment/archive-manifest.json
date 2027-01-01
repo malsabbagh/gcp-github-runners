@@ -44,7 +44,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
-      "sha256": "e5856ca54521a472172aa1cf703a54f2ce778d84cad51bec8b37495bd3745e36"
+      "sha256": "6186f930251791a6046799976522dcdb76df2ce2827c374755e6666551d4f058"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
@@ -56,7 +56,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/bootstrap-runtime.js",
-      "sha256": "0ce2a3292e2dc72546a7908e003663b455654bd2132e2094855cc15fdb1f5ded"
+      "sha256": "1a640dd3f4f0cbf06d60b8925a3a3113ce6072dabc5b8806dcad558093084747"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/managed-instance-verifier.js",
@@ -92,7 +92,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/controller-profile.js",
-      "sha256": "3d523775f94a837a557691226c1e709d0680d2eff0ba388d6cfb5438908db73a"
+      "sha256": "4e8b403180fd81b1c8487e2ece798cc8a3e1052440dd4594edbf9c3096da1eca"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/controller-runtime.js",
@@ -104,7 +104,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/infrastructure-config.js",
-      "sha256": "8fce0c4cd659f8db842f2e4bcb34d4b4c510cc364bb06095e47e06b4deefd48f"
+      "sha256": "8dc1d61ba9e7e40ac5c170f0e7650ca2404599c54581098adf88cb345893fb5d"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/invocation-auth.js",

@@ -31,6 +31,37 @@ TOOL_CACHE = Path('/var/lib/ephemeral-runner/toolcache')
 CARGO_HOME = STATE / '.cargo'
 RUSTUP_HOME = STATE / '.rustup'
 DOCKER_SLOTS_ROOT = Path('/run/ephemeral-docker')
+GCS_CACHE_TOKEN_FILENAME = '.gcs-cache-token'
+GCS_BUCKET_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$')
+GCS_PREFIX_RE = re.compile(r'^repos/[1-9][0-9]{0,15}/$')
+
+
+def write_gcs_cache_token(slot_state, token):
+    token_path = slot_state / GCS_CACHE_TOKEN_FILENAME
+    if token_path.is_symlink() or token_path.exists():
+        fail()
+    fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(token)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception:
+        try:
+            token_path.unlink()
+        except OSError:
+            pass
+        raise
+    return token_path
+
+
+def remove_gcs_cache_token(slot_state):
+    token_path = slot_state / GCS_CACHE_TOKEN_FILENAME
+    try:
+        if not token_path.is_symlink() and token_path.exists():
+            token_path.unlink()
+    except OSError:
+        pass
 
 
 def _safe_owned_dir(path):
@@ -199,6 +230,7 @@ def prepare_slot_toolcache(slot_state, base_toolcache):
 
 
 def cleanup_slot_mutable_dirs(slot_state):
+    remove_gcs_cache_token(slot_state)
     for name in ('_work', 'tmp'):
         target = slot_state / name
         if target.is_symlink() or not target.exists():
@@ -395,6 +427,30 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
         'runnerName': result['runnerName'], 'incarnation': result['incarnation'],
         **({'slotIndex': slot_index} if is_multi else {})})
     material = result.pop('encodedJitConfig')
+    gcs_cache_raw = result.pop('gcsCache', None)
+    gcs_cache_bucket = None
+    gcs_cache_prefix = None
+    gcs_cache_token_value = None
+    if gcs_cache_raw is not None:
+        # Absent gcsCache degrades gracefully (cache disabled or broker STS
+        # unavailable/timed out). Present-but-malformed gcsCache fails closed
+        # as defense-in-depth against invalid prefixes, tokens, or deadlines.
+        if (isinstance(gcs_cache_raw, dict)
+                and isinstance(gcs_cache_raw.get('bucket'), str)
+                and GCS_BUCKET_RE.fullmatch(gcs_cache_raw['bucket'])
+                and isinstance(gcs_cache_raw.get('objectPrefix'), str)
+                and GCS_PREFIX_RE.fullmatch(gcs_cache_raw['objectPrefix'])
+                and isinstance(gcs_cache_raw.get('accessToken'), str)
+                and 0 < len(gcs_cache_raw['accessToken']) <= 16384
+                and not any(c.isspace() for c in gcs_cache_raw['accessToken'])
+                and type(gcs_cache_raw.get('expiresAtMs')) is int
+                and int(time.time() * 1000) < gcs_cache_raw['expiresAtMs'] <= result['releaseBeforeMs']):
+            gcs_cache_bucket = gcs_cache_raw['bucket']
+            gcs_cache_prefix = gcs_cache_raw['objectPrefix']
+            gcs_cache_token_value = gcs_cache_raw['accessToken']
+        else:
+            fail()
+    gcs_cache_raw = None
     assertion = None
     raw = None
     request = None
@@ -426,27 +482,38 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
                 child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
         except OSError:
             pass
-    child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
-        env=child_env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True)
-    material = None
-    with children_lock:
-        active_children.append(child)
-    if register_signals:
-        def stop(signum, frame):
-            if stop_event is not None:
-                stop_event.set()
-            try:
-                if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGTERM)
-                else:
-                    raise SystemExit(0)
-            except ProcessLookupError:
-                pass
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGINT, stop)
-    code = child.wait()
+    if gcs_cache_token_value is not None:
+        token_path = write_gcs_cache_token(slot_state, gcs_cache_token_value)
+        gcs_cache_token_value = None
+        child_env['GCS_CACHE_BUCKET'] = gcs_cache_bucket
+        child_env['GCS_CACHE_OBJECT_PREFIX'] = gcs_cache_prefix
+        child_env['GCS_CACHE_TOKEN_FILE'] = str(token_path)
+    try:
+        child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
+            env=child_env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        material = None
+        with children_lock:
+            active_children.append(child)
+        if register_signals:
+            def stop(signum, frame):
+                if stop_event is not None:
+                    stop_event.set()
+                try:
+                    if child.poll() is None:
+                        os.killpg(child.pid, signal.SIGTERM)
+                    else:
+                        raise SystemExit(0)
+                except ProcessLookupError:
+                    pass
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
+        code = child.wait()
+    finally:
+        material = None
+        gcs_cache_token_value = None
+        remove_gcs_cache_token(slot_state)
     marker('local-exit.json', {'state': 'exited', 'exit_code': code,
         'at_ms': int(time.time() * 1000), 'completion_proof': False})
     # No second run, deregistration, poweroff, capacity change, or retirement claim.

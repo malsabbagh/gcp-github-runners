@@ -74,7 +74,10 @@ function createBootstrapRuntime({ infrastructureConfig, firestore,
       // This is called only after durable claim. Readiness never retrieves a key.
       const github = { async mintJit(input) { return (await getApp(input.repositoryOwner, input.repositoryName)).mintJit(input); } };
       const broker = createAllocationBootstrapBroker({ store, verifyIdentity, github,
-        jitProviderLifetimeQualified });
+        jitProviderLifetimeQualified,
+        gcsCacheBucket: cfg.GCS_BUILD_CACHE_BUCKET || null,
+        runnerProfiles: cfg.RUNNER_PROFILES,
+        allowedRepositories: repoScope.entries });
       return { broker, handler: createBootstrapHttpHandler({ broker, transportGuard }) };
     })();
     return initialized;
