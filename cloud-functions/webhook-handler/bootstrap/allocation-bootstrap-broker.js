@@ -141,16 +141,27 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (cacheProfile?.enableGcsCache === true) {
           cacheTokenPromise = (async () => {
             let timer;
+            let rejectTimeout;
             try {
-              const repoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null
-                ? claimed.repositoryId
-                : repoIdMap.get(`${claimed.repositoryOwner.toLowerCase()}/${claimed.repositoryName.toLowerCase()}`);
+              const expectedRepoId = repoIdMap.get(
+                `${claimed.repositoryOwner.toLowerCase()}/${claimed.repositoryName.toLowerCase()}`
+              );
+              const hasClaimedRepoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null;
+              if (hasClaimedRepoId && expectedRepoId !== undefined &&
+                  String(claimed.repositoryId) !== String(expectedRepoId)) {
+                return { error: true };
+              }
+              const repoId = hasClaimedRepoId ? claimed.repositoryId : expectedRepoId;
               const boundary = buildGcsCacheBoundary(gcsCacheBucket, repoId);
               const timeoutPromise = new Promise((_, reject) => {
+                rejectTimeout = reject;
                 timer = setTimeout(() => reject(new Error('GCS_CACHE_TIMEOUT')), gcsCacheTokenTimeoutMs);
                 if (typeof timer.unref === 'function') timer.unref();
               });
-              cancelCacheTimer = () => clearTimeout(timer);
+              cancelCacheTimer = () => {
+                if (timer !== undefined) clearTimeout(timer);
+                if (rejectTimeout) rejectTimeout(new Error('GCS_CACHE_CANCELLED'));
+              };
               const tokenResult = await Promise.race([
                 Promise.resolve().then(() => gcsCacheTokenMinter({ boundary, allocation: claimed })),
                 timeoutPromise,
@@ -165,24 +176,33 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           })();
         }
         let material;
+        let cacheOutcome = null;
+        let mintCommittedEvidence = false;
         try {
-          material = await github.mintJit({
-            repositoryOwner: claimed.repositoryOwner, repositoryName: claimed.repositoryName,
-            runnerName: claimed.runnerName || claimed.name,
-            labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs,
-            ...(claimed.profileName ? { profileName: claimed.profileName } : {}) });
-        } catch (error) {
-          if (cancelCacheTimer) cancelCacheTimer();
-          if (error instanceof BootstrapMintFailure)
-            await store.recordBootstrapMintEvidence(request, claimId, error.observedRunner);
-          throw error;
+          try {
+            material = await github.mintJit({
+              repositoryOwner: claimed.repositoryOwner, repositoryName: claimed.repositoryName,
+              runnerName: claimed.runnerName || claimed.name,
+              labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs,
+              ...(claimed.profileName ? { profileName: claimed.profileName } : {}) });
+          } catch (error) {
+            if (error instanceof BootstrapMintFailure)
+              await store.recordBootstrapMintEvidence(request, claimId, error.observedRunner);
+            throw error;
+          }
+          // Retain known provider identity before rejecting material or deadlines.
+          // The store accepts identity evidence only under the same durable claim.
+          await store.recordBootstrapMintEvidence(request, claimId, material);
+          mintCommittedEvidence = true;
+          // Settle the bounded parallel cache token mint BEFORE commitBootstrapReceipt
+          // so there is zero async wait after commit that could strand JIT delivery.
+          cacheOutcome = cacheTokenPromise ? await cacheTokenPromise : null;
+        } finally {
+          if (!mintCommittedEvidence && cacheTokenPromise) {
+            if (cancelCacheTimer) cancelCacheTimer();
+            await cacheTokenPromise;
+          }
         }
-        // Retain known provider identity before rejecting material or deadlines.
-        // The store accepts identity evidence only under the same durable claim.
-        await store.recordBootstrapMintEvidence(request, claimId, material);
-        // Settle the bounded parallel cache token mint BEFORE commitBootstrapReceipt
-        // so there is zero async wait after commit that could strand JIT delivery.
-        const cacheOutcome = cacheTokenPromise ? await cacheTokenPromise : null;
         const mintedAt = saneNow(clock);
         if (mintedAt < claimed.claimedAtMs || !material ||
             typeof material.encodedJitConfig !== 'string' || !material.encodedJitConfig ||

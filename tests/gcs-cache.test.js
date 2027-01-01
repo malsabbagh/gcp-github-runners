@@ -545,3 +545,122 @@ test('infrastructure-config validates optional GCS_BUILD_CACHE_BUCKET', () => {
     /Invalid GCS_BUILD_CACHE_BUCKET/,
   );
 });
+
+test('RS-2D9A4F: mismatched claimed.repositoryId vs repoIdMap refuses to mint CAB token', async () => {
+  let minted = false;
+  const logs = [];
+  const broker = createAllocationBootstrapBroker({
+    store: {
+      readBootstrapAllocation: async () => ({ allocationKey: 'a'.repeat(64) }),
+      claimBootstrap: async () => ({
+        repositoryOwner: 'example',
+        repositoryName: 'fixture',
+        repositoryId: '999999', // mismatches allowedRepositories entry id '42'
+        name: 'fixture-worker',
+        registeredLabels: ['self-hosted', 'gcp-fast'],
+        bootstrapExpiresAtMs: 250000,
+        claimedAtMs: 100000,
+        profileName: 'fast',
+      }),
+      recordBootstrapMintEvidence: async () => {},
+      commitBootstrapReceipt: async () => ({
+        allocationKey: 'a'.repeat(64),
+        instanceId: '3',
+        incarnation: '2026-10-05T00:00:00.000Z',
+      }),
+    },
+    verifyIdentity: async () => ({
+      instanceId: '3',
+      incarnation: '2026-10-05T00:00:00.000Z',
+      name: 'fixture-worker',
+    }),
+    github: {
+      mintJit: async () => ({
+        encodedJitConfig: 'jit-ok',
+        releaseBeforeMs: 200000,
+        runnerId: 1,
+        runnerName: 'fixture-worker',
+      }),
+    },
+    clock: () => 100000,
+    jitProviderLifetimeQualified: true,
+    logger: entry => logs.push(entry),
+    gcsCacheBucket: BUCKET,
+    runnerProfiles: [{ name: 'fast', enableGcsCache: true }],
+    allowedRepositories: [{ owner: 'example', repo: 'fixture', repositoryId: '42' }],
+    gcsCacheTokenMinter: async () => {
+      minted = true;
+      return { accessToken: 'must_not_mint', expiresAtMs: 150000 };
+    },
+  });
+  const res = await broker.exchange({
+    allocationKey: 'a'.repeat(64),
+    reservationToken: '00000000-0000-4000-8000-000000000001',
+    repositoryOwner: 'example',
+    repositoryName: 'fixture',
+    runId: '1',
+    jobId: '2',
+    attempt: '1',
+    instanceId: '3',
+  }, 'fixture');
+  assert.equal(res.ok, true);
+  assert.equal(minted, false);
+  assert.equal(Object.hasOwn(res, 'gcsCache'), false);
+  assert.equal(logs.some(e => e.event === 'gcs_cache_token_unavailable'), true);
+});
+
+test('RS-0FFE7B: hung cache minter is cancelled and settled cleanly when recordBootstrapMintEvidence throws', async () => {
+  let evidenceCalled = false;
+  const broker = createAllocationBootstrapBroker({
+    store: {
+      readBootstrapAllocation: async () => ({ allocationKey: 'a'.repeat(64) }),
+      claimBootstrap: async () => ({
+        repositoryOwner: 'example',
+        repositoryName: 'fixture',
+        repositoryId: '42',
+        name: 'fixture-worker',
+        registeredLabels: ['self-hosted', 'gcp-fast'],
+        bootstrapExpiresAtMs: 250000,
+        claimedAtMs: 100000,
+        profileName: 'fast',
+      }),
+      recordBootstrapMintEvidence: async () => {
+        evidenceCalled = true;
+        throw new Error('store_evidence_failed');
+      },
+      commitBootstrapReceipt: async () => ({}),
+    },
+    verifyIdentity: async () => ({
+      instanceId: '3',
+      incarnation: '2026-10-05T00:00:00.000Z',
+      name: 'fixture-worker',
+    }),
+    github: {
+      mintJit: async () => ({
+        encodedJitConfig: 'jit-ok',
+        releaseBeforeMs: 200000,
+        runnerId: 1,
+        runnerName: 'fixture-worker',
+      }),
+    },
+    clock: () => 100000,
+    jitProviderLifetimeQualified: true,
+    gcsCacheBucket: BUCKET,
+    runnerProfiles: [{ name: 'fast', enableGcsCache: true }],
+    allowedRepositories: [{ owner: 'example', repo: 'fixture', repositoryId: '42' }],
+    gcsCacheTokenTimeoutMs: 5000,
+    gcsCacheTokenMinter: () => new Promise(() => {}), // hangs indefinitely unless cancelled
+  });
+  const res = await broker.exchange({
+    allocationKey: 'a'.repeat(64),
+    reservationToken: '00000000-0000-4000-8000-000000000001',
+    repositoryOwner: 'example',
+    repositoryName: 'fixture',
+    runId: '1',
+    jobId: '2',
+    attempt: '1',
+    instanceId: '3',
+  }, 'fixture');
+  assert.equal(res.ok, false);
+  assert.equal(evidenceCalled, true);
+});
