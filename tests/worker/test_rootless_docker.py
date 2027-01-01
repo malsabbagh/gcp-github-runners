@@ -440,6 +440,9 @@ class RootlessDockerUnitTests(unittest.TestCase):
             chmods = []
             cmds = []
             gids = {'runner-docker-1': 1101, 'runner-docker': 1100}
+            fake_setfacl = root / 'setfacl'
+            fake_setfacl.write_text('#!/bin/sh\nexit 0\n')
+            fake_setfacl.chmod(0o755)
             ok = worker.prepare_slot_docker_workspace(
                 slot_state,
                 runner_dir,
@@ -449,7 +452,7 @@ class RootlessDockerUnitTests(unittest.TestCase):
                 chown_fn=lambda p, u, g: chowns.append((p, g)),
                 chmod_fn=lambda p, m: chmods.append((p, m)),
                 run_fn=lambda cmd, **kw: cmds.append(cmd),
-                setfacl_path=__file__,
+                setfacl_path=str(fake_setfacl),
             )
             self.assertTrue(ok)
             self.assertNotIn((slots, 1100), chowns)
@@ -459,8 +462,11 @@ class RootlessDockerUnitTests(unittest.TestCase):
             self.assertIn((runner_dir, 1101), chowns)
             self.assertIn((runner_dir, 0o710), chmods)
             self.assertIn((runner_dir / '_work', 1101), chowns)
-            self.assertIn((runner_dir / '_work', 0o2775), chmods)
+            self.assertIn((runner_dir / '_work', 0o775), chmods)
             self.assertTrue((runner_dir / '_work').is_dir())
+            expected_acl = 'u::rwx,g::rwx,g:runner-docker-1:rwx,m::rwx,o::r-x'
+            self.assertIn([str(fake_setfacl), '-m', expected_acl, str(runner_dir / '_work')], cmds)
+            self.assertIn([str(fake_setfacl), '-d', '-m', expected_acl, str(runner_dir / '_work')], cmds)
 
 
 if __name__ == '__main__':

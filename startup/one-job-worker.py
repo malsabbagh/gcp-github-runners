@@ -290,13 +290,16 @@ def prepare_slot_docker_workspace(slot_state, runner_dir, slot_index, is_multi,
     if work_dir.is_symlink():
         fail()
     if not work_dir.exists():
-        work_dir.mkdir(mode=0o2775, exist_ok=True)
+        work_dir.mkdir(mode=0o775, exist_ok=True)
     if work_dir.is_symlink() or not work_dir.is_dir():
         fail()
     chown_fn(work_dir, -1, slot_gid)
-    chmod_fn(work_dir, 0o2775)
+    chmod_fn(work_dir, 0o775)
+    acl_spec = f'u::rwx,g::rwx,g:runner-docker-{slot_index}:rwx,m::rwx,o::r-x'
     if os.path.isfile(setfacl_path) and os.access(setfacl_path, os.X_OK):
-        run_fn([setfacl_path, '-d', '-m', 'u::rwx,g::rwx,o::r-x', str(work_dir)],
+        run_fn([setfacl_path, '-m', acl_spec, str(work_dir)],
+               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run_fn([setfacl_path, '-d', '-m', acl_spec, str(work_dir)],
                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True
 

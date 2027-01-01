@@ -201,12 +201,18 @@ APPARMOR
     exit 1
   fi
   # Also verify container execution (no user-slice cgroup error) and bind-mounting
-  # a umask 077 nested workspace path under /var/lib/ephemeral-runner/slots/slot-0.
+  # a umask 077 nested workspace path prepared under one-job-worker.service's exact
+  # hardening (including RestrictSUIDSGID=yes).
   install -d -m 0710 -o runner -g runner-docker /var/lib/ephemeral-runner /var/lib/ephemeral-runner/slots
-  install -d -m 0710 -o runner -g runner-docker-0 /var/lib/ephemeral-runner/slots/slot-0 /var/lib/ephemeral-runner/slots/slot-0/runner
-  install -d -m 2775 -o runner -g runner-docker-0 /var/lib/ephemeral-runner/slots/slot-0/runner/_work
-  setfacl -d -m u::rwx,g::rwx,o::r-x /var/lib/ephemeral-runner/slots/slot-0/runner/_work
-  if ! su -s /bin/sh runner -c 'set -eu; umask 077; export DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock; mkdir -p /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub; tar -cf - -C /usr/local/bin docker | /usr/local/bin/docker import - smoke:local >/dev/null; /usr/local/bin/docker run --rm -v /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub:/work smoke:local /docker --version >/dev/null; /usr/local/bin/docker rmi smoke:local >/dev/null'; then
+  install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner/slots/slot-0 /var/lib/ephemeral-runner/slots/slot-0/runner
+  install -m 0644 -o runner -g runner /tmp/worker-build/startup/one-job-worker.py /var/lib/ephemeral-runner/slots/slot-0/probe-worker.py
+  if ! systemd-run --wait --pipe --collect \
+      -p User=runner -p Group=runner -p UMask=0077 \
+      -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+      -p ProtectSystem=strict -p ReadWritePaths=/var/lib/ephemeral-runner \
+      -p RestrictSUIDSGID=yes \
+      /usr/bin/python3 -I -B -c 'import importlib.util; from pathlib import Path; spec = importlib.util.spec_from_file_location("w", "/var/lib/ephemeral-runner/slots/slot-0/probe-worker.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); ok = m.prepare_slot_docker_workspace(Path("/var/lib/ephemeral-runner/slots/slot-0"), Path("/var/lib/ephemeral-runner/slots/slot-0/runner"), 0, True); assert ok' \
+    || ! su -s /bin/sh runner -c 'set -eu; umask 077; export DOCKER_HOST=unix:///run/ephemeral-docker/slot-0/docker.sock; mkdir -p /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub; printf ok >/var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub/probe.txt; tar -cf - -C /usr/local/bin docker | /usr/local/bin/docker import - smoke:local >/dev/null; /usr/local/bin/docker run --rm -v /var/lib/ephemeral-runner/slots/slot-0/runner/_work/smoke/sub:/work smoke:local /docker --version >/dev/null; /usr/local/bin/docker rmi smoke:local >/dev/null'; then
     ls -la /var/lib/ephemeral-runner /var/lib/ephemeral-runner/slots /var/lib/ephemeral-runner/slots/slot-0 /var/lib/ephemeral-runner/slots/slot-0/runner /var/lib/ephemeral-runner/slots/slot-0/runner/_work >&2 || true
     journalctl -u docker-slot@0.service --no-pager -n 50 >&2 || true
     systemctl stop docker-slot@0.service || true
