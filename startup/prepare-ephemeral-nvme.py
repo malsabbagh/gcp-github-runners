@@ -7,8 +7,12 @@ into RAID0 via mdadm, formats LUKS2 using 32 random bytes piped exclusively
 via stdin (never written to disk, argv, environment, or logs), formats ext4
 without journaling, mounts at /var/lib/ephemeral-runner-nvme with
 noatime,nosuid,nodev, and bind-mounts nvme/slots onto
-/var/lib/ephemeral-runner/slots (0o700, runner:runner) while preserving
-boot-disk runner/ and toolcache/.
+/var/lib/ephemeral-runner/slots (0o700, runner:runner), nvme/work onto
+/var/lib/ephemeral-runner/runner/_work (0o700, runner:runner), nvme/tmp onto
+/var/lib/ephemeral-runner/tmp (0o700, runner:runner), and (when present)
+nvme/ephemeral-docker onto /var/lib/ephemeral-docker (0o755 root traversal
+with per-slot 0o700 runner-docker-* directories) while preserving boot-disk
+runner/ and toolcache/.
 """
 import grp
 import os
@@ -27,6 +31,8 @@ MAPPER_NAME = 'ephemeral-runner-nvme'
 MAPPER_DEVICE = Path('/dev/mapper') / MAPPER_NAME
 NVME_MOUNT = Path('/var/lib/ephemeral-runner-nvme')
 BASE_STATE = Path('/var/lib/ephemeral-runner')
+DOCKER_STATE = Path('/var/lib/ephemeral-docker')
+MAX_DOCKER_SLOTS = 16
 RUNNER_USER = 'runner'
 RUNNER_GROUP = 'runner'
 PROC_MOUNTS = Path('/proc/mounts')
@@ -70,6 +76,14 @@ def _resolve_runner_ids(runner_user=RUNNER_USER, runner_group=RUNNER_GROUP):
     return pwd.getpwnam(runner_user).pw_uid, grp.getgrnam(runner_group).gr_gid
 
 
+def _lookup_docker_slot_ids(slot_index):
+    slot_name = f'runner-docker-{slot_index}'
+    try:
+        return pwd.getpwnam(slot_name).pw_uid, grp.getgrnam(slot_name).gr_gid
+    except KeyError:
+        return None
+
+
 def _ensure_safe_dir(path, mode, owner_ids=None, chown_fn=os.chown, chmod_fn=os.chmod):
     if path.is_symlink():
         raise RuntimeError('NVME_PREP_UNSAFE_PATH')
@@ -83,6 +97,20 @@ def _ensure_safe_dir(path, mode, owner_ids=None, chown_fn=os.chown, chmod_fn=os.
     chmod_fn(path, mode)
 
 
+def _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn):
+    for slot_index in range(MAX_DOCKER_SLOTS):
+        slot_ids = docker_slot_id_lookup_fn(slot_index)
+        if slot_ids is None:
+            continue
+        _ensure_safe_dir(
+            docker_state / f'slot-{slot_index}',
+            0o700,
+            owner_ids=slot_ids,
+            chown_fn=chown_fn,
+            chmod_fn=chmod_fn,
+        )
+
+
 def prepare_ephemeral_nvme(
     *,
     by_id_dir=NVME_BY_ID_DIR,
@@ -91,12 +119,14 @@ def prepare_ephemeral_nvme(
     mapper_device=MAPPER_DEVICE,
     nvme_mount=NVME_MOUNT,
     base_state=BASE_STATE,
+    docker_state=DOCKER_STATE,
     proc_mounts=PROC_MOUNTS,
     stat_fn=os.stat,
     run_fn=subprocess.run,
     key_fn=os.urandom,
     euid_fn=os.geteuid,
     id_lookup_fn=_resolve_runner_ids,
+    docker_slot_id_lookup_fn=_lookup_docker_slot_ids,
     chown_fn=os.chown,
     chmod_fn=os.chmod,
 ):
@@ -105,19 +135,37 @@ def prepare_ephemeral_nvme(
     if not devices:
         return 0
 
+    if base_state.is_symlink() or not base_state.is_dir():
+        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
+    runner_dir = base_state / 'runner'
+    if runner_dir.is_symlink() or not runner_dir.is_dir():
+        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
+    if docker_state.is_symlink() or (docker_state.exists() and not docker_state.is_dir()):
+        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
+
     slots_target = base_state / 'slots'
+    work_target = runner_dir / '_work'
+    tmp_target = base_state / 'tmp'
+    if slots_target.is_symlink() or work_target.is_symlink() or tmp_target.is_symlink() or nvme_mount.is_symlink():
+        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
+
+    include_docker = docker_state.is_dir()
+    active_targets = [slots_target, work_target, tmp_target]
+    if include_docker:
+        active_targets.append(docker_state)
+
     nvme_mounted = is_mounted(nvme_mount, proc_mounts=proc_mounts)
-    slots_mounted = is_mounted(slots_target, proc_mounts=proc_mounts)
-    if nvme_mounted and slots_mounted:
+    mounted_map = {target: is_mounted(target, proc_mounts=proc_mounts) for target in active_targets}
+    if nvme_mounted and all(mounted_map.values()):
+        if include_docker:
+            if euid_fn() != 0:
+                raise RuntimeError('NVME_PREP_REQUIRES_ROOT')
+            _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn)
         return 0
 
     if euid_fn() != 0:
         raise RuntimeError('NVME_PREP_REQUIRES_ROOT')
-    if base_state.is_symlink() or not base_state.is_dir():
-        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
-    if slots_target.is_symlink() or nvme_mount.is_symlink():
-        raise RuntimeError('NVME_PREP_UNSAFE_PATH')
-    if not nvme_mounted and slots_mounted:
+    if not nvme_mounted and any(mounted_map.values()):
         raise RuntimeError('NVME_PREP_PARTIAL_SLOTS_MOUNT')
 
     if not nvme_mounted:
@@ -242,19 +290,31 @@ def prepare_ephemeral_nvme(
         )
 
     runner_ids = id_lookup_fn()
-    nvme_slots = nvme_mount / 'slots'
-    _ensure_safe_dir(nvme_slots, 0o700, owner_ids=runner_ids, chown_fn=chown_fn, chmod_fn=chmod_fn)
-    _ensure_safe_dir(slots_target, 0o700, owner_ids=runner_ids, chown_fn=chown_fn, chmod_fn=chmod_fn)
+    bind_specs = [
+        (nvme_mount / 'slots', slots_target, 0o700, runner_ids),
+        (nvme_mount / 'work', work_target, 0o700, runner_ids),
+        (nvme_mount / 'tmp', tmp_target, 0o700, runner_ids),
+    ]
+    if include_docker:
+        bind_specs.append((nvme_mount / 'ephemeral-docker', docker_state, 0o755, (0, 0)))
 
-    run_fn(
-        ['mount', '--bind', str(nvme_slots), str(slots_target)],
-        check=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    chown_fn(slots_target, runner_ids[0], runner_ids[1])
-    chmod_fn(slots_target, 0o700)
+    for src, target, mode, owner_ids in bind_specs:
+        if mounted_map.get(target):
+            continue
+        _ensure_safe_dir(src, mode, owner_ids=owner_ids, chown_fn=chown_fn, chmod_fn=chmod_fn)
+        _ensure_safe_dir(target, mode, owner_ids=owner_ids, chown_fn=chown_fn, chmod_fn=chmod_fn)
+        run_fn(
+            ['mount', '--bind', str(src), str(target)],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        chown_fn(target, owner_ids[0], owner_ids[1])
+        chmod_fn(target, mode)
+
+    if include_docker:
+        _ensure_docker_slot_dirs(docker_state, docker_slot_id_lookup_fn, chown_fn, chmod_fn)
     return 0
 
 
