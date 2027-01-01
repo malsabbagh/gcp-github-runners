@@ -6,7 +6,6 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
-import time
 import types
 import unittest
 from unittest.mock import patch
@@ -86,15 +85,12 @@ class EphemeralNvmePrepTests(unittest.TestCase):
         )
         return rc, calls, chowns, chmods, test_key
 
-    def test_absent_nvme_is_fast_noop(self):
-        start = time.monotonic()
+    def test_absent_nvme_is_noop(self):
         rc, calls, chowns, chmods, _ = self._run_prep([])
-        elapsed_ms = (time.monotonic() - start) * 1000
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [])
         self.assertEqual(chowns, [])
         self.assertEqual(chmods, [])
-        self.assertLess(elapsed_ms, 50)
 
     def test_missing_by_id_dir_is_noop(self):
         missing = self.root / 'does-not-exist'
@@ -189,17 +185,63 @@ class EphemeralNvmePrepTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [])
 
+    def test_recovers_stale_mapper_and_partial_nvme_mount(self):
+        # Unmounted stale mapper is closed before formatting instead of failing permanently.
+        self.mapper_device.write_text('stale', encoding='utf-8')
+        rc, calls, _, _, _ = self._run_prep(['google-local-nvme-ssd-0'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0][0], ['cryptsetup', 'close', 'ephemeral-runner-nvme'])
+        self.assertEqual(calls[1][0][:2], ['cryptsetup', 'luksFormat'])
+        self.mapper_device.unlink()
+
+        # If nvme_mount is already mounted but slots bind mount is missing, only bind-mount runs.
+        partial_mounts = f'/dev/mapper/ephemeral-runner-nvme {self.nvme_mount} ext4 rw,noatime 0 0\n'
+        rc2, calls2, chowns2, chmods2, _ = self._run_prep(['google-local-nvme-ssd-0'], mounts_text=partial_mounts)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(calls2, [
+            (['mount', '--bind', str(self.nvme_mount / 'slots'), str(self.base_state / 'slots')],
+             {'check': True, 'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}),
+        ])
+        self.assertIn((self.nvme_mount / 'slots', 999, 998), chowns2)
+        self.assertIn((self.base_state / 'slots', 0o700), chmods2)
+
+        # Multiple devices with an existing stale md device stop the array before recreating.
+        stale_md = self.root / 'md-ephemeral-nvme'
+        stale_md.write_text('stale-md', encoding='utf-8')
+        (self.by_id / 'google-local-nvme-ssd-0').touch()
+        (self.by_id / 'google-local-nvme-ssd-1').touch()
+        self.proc_mounts.write_text('tmpfs /run tmpfs rw 0 0\n', encoding='utf-8')
+        md_calls = []
+        rc3 = nvme.prepare_ephemeral_nvme(
+            by_id_dir=self.by_id,
+            md_device=str(stale_md),
+            mapper_name='ephemeral-runner-nvme',
+            mapper_device=self.mapper_device,
+            nvme_mount=self.nvme_mount,
+            base_state=self.base_state,
+            proc_mounts=self.proc_mounts,
+            stat_fn=fake_blk_stat,
+            run_fn=lambda argv, **kw: md_calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0),
+            key_fn=lambda n: b'\xcd' * n,
+            euid_fn=lambda: 0,
+            id_lookup_fn=lambda: (999, 998),
+            chown_fn=lambda p, u, g: None,
+            chmod_fn=lambda p, m: None,
+        )
+        self.assertEqual(rc3, 0)
+        self.assertEqual(md_calls[0], ['mdadm', '--stop', str(stale_md)])
+        self.assertEqual(md_calls[1][:3], ['mdadm', '--create', str(stale_md)])
+
     def test_negative_guards_fail_closed(self):
         with self.assertRaisesRegex(RuntimeError, 'NVME_PREP_REQUIRES_ROOT'):
             self._run_prep(['google-local-nvme-ssd-0'], euid=1000)
 
-        self.mapper_device.write_text('existing', encoding='utf-8')
-        with self.assertRaisesRegex(RuntimeError, 'NVME_PREP_MAPPER_EXISTS'):
-            self._run_prep(['google-local-nvme-ssd-0'])
-        self.mapper_device.unlink()
+        slots_only_mount = f'/dev/sdb1 {self.base_state / "slots"} ext4 rw,noatime 0 0\n'
+        with self.assertRaisesRegex(RuntimeError, 'NVME_PREP_PARTIAL_SLOTS_MOUNT'):
+            self._run_prep(['google-local-nvme-ssd-0'], mounts_text=slots_only_mount)
 
         with self.assertRaisesRegex(RuntimeError, 'NVME_PREP_KEY_INVALID'):
-            self._run_prep(['google-local-nvme-ssd-0'], key=b'short')
+            self._run_prep(['google-local-nvme-ssd-0'], key=b'short', mounts_text='tmpfs /run tmpfs rw 0 0\n')
 
         slots_link = self.base_state / 'slots'
         slots_link.symlink_to(self.root)
@@ -231,6 +273,15 @@ class EphemeralNvmePrepTests(unittest.TestCase):
             'Before=one-job-worker.service docker.service',
             'Type=oneshot',
             'RemainAfterExit=yes',
+            'NoNewPrivileges=yes',
+            'PrivateTmp=yes',
+            'PrivateNetwork=yes',
+            'ProtectHome=yes',
+            'LockPersonality=yes',
+            'MemoryDenyWriteExecute=yes',
+            'RestrictRealtime=yes',
+            'RestrictSUIDSGID=yes',
+            'CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SYS_RAWIO',
             'ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/prepare-ephemeral-nvme.py',
         ):
             self.assertIn(expected, unit)

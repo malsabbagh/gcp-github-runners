@@ -1,8 +1,8 @@
 locals {
-  function_name          = "${var.name_prefix}-controller"
-  provisioner_name       = "${var.name_prefix}-provisioner"
-  controller_url         = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
-  provisioner_url        = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
+  function_name               = "${var.name_prefix}-controller"
+  provisioner_name            = "${var.name_prefix}-provisioner"
+  controller_url              = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.function_name}"
+  provisioner_url             = "https://${var.region}-${var.project_id}.cloudfunctions.net/${local.provisioner_name}"
   queue_name                  = "${var.name_prefix}-provisioning"
   queue_path                  = "projects/${var.project_id}/locations/${var.region}/queues/${local.queue_name}"
   gcs_build_cache_bucket_name = var.enable_gcs_build_cache ? "${substr(var.project_id, 0, 20)}-${substr("${var.name_prefix}-cache", 0, 25)}-${substr(sha256("${var.project_id}/${var.name_prefix}-cache"), 0, 16)}" : null

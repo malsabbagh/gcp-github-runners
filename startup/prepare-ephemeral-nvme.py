@@ -106,7 +106,9 @@ def prepare_ephemeral_nvme(
         return 0
 
     slots_target = base_state / 'slots'
-    if is_mounted(nvme_mount, proc_mounts=proc_mounts) and is_mounted(slots_target, proc_mounts=proc_mounts):
+    nvme_mounted = is_mounted(nvme_mount, proc_mounts=proc_mounts)
+    slots_mounted = is_mounted(slots_target, proc_mounts=proc_mounts)
+    if nvme_mounted and slots_mounted:
         return 0
 
     if euid_fn() != 0:
@@ -115,108 +117,129 @@ def prepare_ephemeral_nvme(
         raise RuntimeError('NVME_PREP_UNSAFE_PATH')
     if slots_target.is_symlink() or nvme_mount.is_symlink():
         raise RuntimeError('NVME_PREP_UNSAFE_PATH')
-    if mapper_device.exists() or mapper_device.is_symlink():
-        raise RuntimeError('NVME_PREP_MAPPER_EXISTS')
+    if not nvme_mounted and slots_mounted:
+        raise RuntimeError('NVME_PREP_PARTIAL_SLOTS_MOUNT')
 
-    if len(devices) > 1:
+    if not nvme_mounted:
+        # On re-invocation after an interrupted prior run, close any unmounted
+        # stale dm-crypt mapper or MD array rather than failing permanently or
+        # formatting over an active mapping.
+        if mapper_device.exists() or mapper_device.is_symlink():
+            run_fn(
+                ['cryptsetup', 'close', mapper_name],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        if len(devices) > 1:
+            if Path(md_device).exists() or Path(md_device).is_symlink():
+                run_fn(
+                    ['mdadm', '--stop', str(md_device)],
+                    check=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            run_fn(
+                [
+                    'mdadm',
+                    '--create',
+                    str(md_device),
+                    '--level=0',
+                    f'--raid-devices={len(devices)}',
+                    '--force',
+                    '--run',
+                    *[str(d) for d in devices],
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            block_target = str(md_device)
+        else:
+            block_target = str(devices[0])
+
+        raw_key = key_fn(LUKS_KEY_BYTES)
+        if not isinstance(raw_key, (bytes, bytearray)) or len(raw_key) != LUKS_KEY_BYTES:
+            raise RuntimeError('NVME_PREP_KEY_INVALID')
+        key_buf = bytearray(raw_key)
+        del raw_key
+        try:
+            key_bytes = bytes(key_buf)
+            run_fn(
+                [
+                    'cryptsetup',
+                    'luksFormat',
+                    '--type',
+                    'luks2',
+                    '--cipher',
+                    'aes-xts-plain64',
+                    '--key-size',
+                    '512',
+                    '--batch-mode',
+                    '--key-file=-',
+                    block_target,
+                ],
+                input=key_bytes,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            run_fn(
+                [
+                    'cryptsetup',
+                    'open',
+                    '--key-file=-',
+                    block_target,
+                    mapper_name,
+                ],
+                input=key_bytes,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        finally:
+            for idx in range(len(key_buf)):
+                key_buf[idx] = 0
+            key_bytes = None
+            del key_buf
+
         run_fn(
             [
-                'mdadm',
-                '--create',
-                str(md_device),
-                '--level=0',
-                f'--raid-devices={len(devices)}',
-                '--force',
-                '--run',
-                *[str(d) for d in devices],
+                'mkfs.ext4',
+                '-m',
+                '0',
+                '-O',
+                '^has_journal',
+                '-E',
+                'lazy_itable_init=0',
+                str(mapper_device),
             ],
             check=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        block_target = str(md_device)
-    else:
-        block_target = str(devices[0])
 
-    raw_key = key_fn(LUKS_KEY_BYTES)
-    if not isinstance(raw_key, (bytes, bytearray)) or len(raw_key) != LUKS_KEY_BYTES:
-        raise RuntimeError('NVME_PREP_KEY_INVALID')
-    key_buf = bytearray(raw_key)
-    del raw_key
-    try:
-        key_bytes = bytes(key_buf)
+        _ensure_safe_dir(nvme_mount, 0o755, owner_ids=None, chown_fn=chown_fn, chmod_fn=chmod_fn)
         run_fn(
             [
-                'cryptsetup',
-                'luksFormat',
-                '--type',
-                'luks2',
-                '--cipher',
-                'aes-xts-plain64',
-                '--key-size',
-                '512',
-                '--batch-mode',
-                '--key-file=-',
-                block_target,
+                'mount',
+                '-t',
+                'ext4',
+                '-o',
+                'noatime,nosuid,nodev',
+                str(mapper_device),
+                str(nvme_mount),
             ],
-            input=key_bytes,
             check=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        run_fn(
-            [
-                'cryptsetup',
-                'open',
-                '--key-file=-',
-                block_target,
-                mapper_name,
-            ],
-            input=key_bytes,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    finally:
-        for idx in range(len(key_buf)):
-            key_buf[idx] = 0
-        key_bytes = None
-        del key_buf
-
-    run_fn(
-        [
-            'mkfs.ext4',
-            '-m',
-            '0',
-            '-O',
-            '^has_journal',
-            '-E',
-            'lazy_itable_init=0',
-            str(mapper_device),
-        ],
-        check=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    _ensure_safe_dir(nvme_mount, 0o755, owner_ids=None, chown_fn=chown_fn, chmod_fn=chmod_fn)
-    run_fn(
-        [
-            'mount',
-            '-t',
-            'ext4',
-            '-o',
-            'noatime,nosuid,nodev',
-            str(mapper_device),
-            str(nvme_mount),
-        ],
-        check=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
 
     runner_ids = id_lookup_fn()
     nvme_slots = nvme_mount / 'slots'

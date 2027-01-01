@@ -26,6 +26,7 @@ function makeFixture({
   releaseBeforeMs = 200000,
   gcsCacheBucket = BUCKET,
   gcsCacheTokenMinter = undefined,
+  gcsCacheTokenTimeoutMs = undefined,
 } = {}) {
   let now = 100000;
   const key = 'a'.repeat(64);
@@ -156,6 +157,7 @@ function makeFixture({
     runnerProfiles: profiles,
     allowedRepositories: repos,
     ...(gcsCacheTokenMinter !== undefined ? { gcsCacheTokenMinter } : {}),
+    ...(gcsCacheTokenTimeoutMs !== undefined ? { gcsCacheTokenTimeoutMs } : {}),
   });
   return { request, broker, logs, material };
 }
@@ -216,7 +218,62 @@ test('broker rejects invalid gcsCacheBucket or non-function minter', () => {
     github: { mintJit() {} },
     gcsCacheTokenMinter: 'not-a-function',
   }), /BOOTSTRAP_INVALID/);
+  for (const badTimeout of [0, -5, 10001, 1.5, '100']) {
+    assert.throws(() => createAllocationBootstrapBroker({
+      store: {
+        readBootstrapAllocation() {},
+        claimBootstrap() {},
+        recordBootstrapMintEvidence() {},
+        commitBootstrapReceipt() {},
+      },
+      verifyIdentity() {},
+      github: { mintJit() {} },
+      gcsCacheTokenTimeoutMs: badTimeout,
+    }), /BOOTSTRAP_INVALID/);
+  }
   assert.ok(f.broker);
+});
+
+test('exchange overlaps cache token mint with mintJit and times out cleanly without stranding JIT', async () => {
+  const f = makeFixture({
+    gcsCacheTokenTimeoutMs: 25,
+    gcsCacheTokenMinter: () => new Promise(() => {}),
+  });
+  const res = await f.broker.exchange(f.request, 'fixture');
+  assert.equal(res.ok, true);
+  assert.equal(res.encodedJitConfig, 'synthetic_jit_fixture');
+  assert.equal(Object.hasOwn(res, 'gcsCache'), false);
+  assert.equal(f.logs.some(e => e.event === 'gcs_cache_token_unavailable'), true);
+
+  // Verify mintJit failure cancels pending cache token timer cleanly.
+  const fFail = createAllocationBootstrapBroker({
+    store: {
+      readBootstrapAllocation: async () => ({ allocationKey: 'a'.repeat(64) }),
+      claimBootstrap: async () => ({
+        repositoryOwner: 'example',
+        repositoryName: 'fixture',
+        name: 'fixture-worker',
+        registeredLabels: ['self-hosted', 'gcp-fast'],
+        bootstrapExpiresAtMs: 250000,
+        claimedAtMs: 100000,
+        profileName: 'fast',
+        repositoryId: '12345',
+      }),
+      recordBootstrapMintEvidence: async () => {},
+      commitBootstrapReceipt: async () => { throw new Error('must_not_commit'); },
+    },
+    verifyIdentity: async () => ({}),
+    github: { mintJit: async () => { throw new Error('jit_boom'); } },
+    clock: () => 100000,
+    jitProviderLifetimeQualified: true,
+    logger: () => {},
+    gcsCacheBucket: BUCKET,
+    runnerProfiles: [{ name: 'fast', enableGcsCache: true }],
+    gcsCacheTokenTimeoutMs: 5000,
+    gcsCacheTokenMinter: () => new Promise(() => {}),
+  });
+  const rFail = await fFail.exchange(f.request, 'fixture');
+  assert.deepEqual(rFail, { ok: false, code: 'BOOTSTRAP_UNAVAILABLE' });
 });
 
 test('exchange returns CAB-downscoped gcsCache token clamped to releaseBeforeMs', async () => {

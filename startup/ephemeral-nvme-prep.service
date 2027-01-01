@@ -1,3 +1,6 @@
+# Fail-closed by design: when local NVMe SSDs are attached, aborting before
+# one-job-worker.service and docker.service prevents silently falling back to
+# unencrypted persistent boot-disk storage.
 [Unit]
 Description=Prepare encrypted ephemeral local NVMe scratch for runner slots
 After=local-fs.target systemd-udevd.service
@@ -8,6 +11,15 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/prepare-ephemeral-nvme.py
 UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_MKNOD CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SYS_RAWIO
 TimeoutStartSec=120
 StandardOutput=journal
 StandardError=journal

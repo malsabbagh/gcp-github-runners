@@ -4,6 +4,8 @@ const { BootstrapDenied, BootstrapMintFailure, redactedBootstrapCode, assertRequ
 
 const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
 const REPO_ID_RE = /^[1-9][0-9]{0,15}$/;
+const DEFAULT_GCS_CACHE_TOKEN_TIMEOUT_MS = 3000;
+const MAX_GCS_CACHE_TOKEN_TIMEOUT_MS = 10000;
 
 function buildGcsCacheBoundary(bucket, repositoryId) {
   if (typeof bucket !== 'string' || !GCS_BUCKET_RE.test(bucket)) {
@@ -52,11 +54,14 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
   clock = Date.now, newClaimId = randomUUID, jitProviderLifetimeQualified = false,
   logger = entry => console.log(JSON.stringify(entry)),
   gcsCacheBucket = null, runnerProfiles = [], allowedRepositories = [],
-  gcsCacheTokenMinter = defaultMintGcsCacheToken }) {
+  gcsCacheTokenMinter = defaultMintGcsCacheToken,
+  gcsCacheTokenTimeoutMs = DEFAULT_GCS_CACHE_TOKEN_TIMEOUT_MS }) {
   if (!store || !['readBootstrapAllocation', 'claimBootstrap', 'recordBootstrapMintEvidence', 'commitBootstrapReceipt']
     .every(k => typeof store[k] === 'function') || typeof verifyIdentity !== 'function' ||
     !github || typeof github.mintJit !== 'function' ||
-    typeof gcsCacheTokenMinter !== 'function') throw new BootstrapDenied('BOOTSTRAP_INVALID');
+    typeof gcsCacheTokenMinter !== 'function' ||
+    !Number.isSafeInteger(gcsCacheTokenTimeoutMs) ||
+    gcsCacheTokenTimeoutMs < 1 || gcsCacheTokenTimeoutMs > MAX_GCS_CACHE_TOKEN_TIMEOUT_MS) throw new BootstrapDenied('BOOTSTRAP_INVALID');
   if (gcsCacheBucket !== null && gcsCacheBucket !== undefined &&
       (typeof gcsCacheBucket !== 'string' || !GCS_BUCKET_RE.test(gcsCacheBucket))) {
     throw new BootstrapDenied('BOOTSTRAP_INVALID');
@@ -126,6 +131,39 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         }
         // One durable consumption before the provider side effect. No exception
         // below this point restores unused issuance or frees charged capacity.
+        // Start optional CAB-downscoped cache token minting in parallel with
+        // github.mintJit under a tight timeout so slow STS calls never block or
+        // strand committed JIT delivery inside the worker's 15s HTTP deadline.
+        const profileName = claimed.profileName || 'default';
+        const cacheProfile = gcsCacheBucket ? profileMap.get(profileName) : null;
+        let cancelCacheTimer = null;
+        let cacheTokenPromise = null;
+        if (cacheProfile?.enableGcsCache === true) {
+          cacheTokenPromise = (async () => {
+            let timer;
+            try {
+              const repoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null
+                ? claimed.repositoryId
+                : repoIdMap.get(`${claimed.repositoryOwner.toLowerCase()}/${claimed.repositoryName.toLowerCase()}`);
+              const boundary = buildGcsCacheBoundary(gcsCacheBucket, repoId);
+              const timeoutPromise = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('GCS_CACHE_TIMEOUT')), gcsCacheTokenTimeoutMs);
+                if (typeof timer.unref === 'function') timer.unref();
+              });
+              cancelCacheTimer = () => clearTimeout(timer);
+              const tokenResult = await Promise.race([
+                Promise.resolve().then(() => gcsCacheTokenMinter({ boundary, allocation: claimed })),
+                timeoutPromise,
+              ]);
+              return { boundary, tokenResult };
+            } catch (_) {
+              return { error: true };
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+              cancelCacheTimer = null;
+            }
+          })();
+        }
         let material;
         try {
           material = await github.mintJit({
@@ -134,6 +172,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
             labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs,
             ...(claimed.profileName ? { profileName: claimed.profileName } : {}) });
         } catch (error) {
+          if (cancelCacheTimer) cancelCacheTimer();
           if (error instanceof BootstrapMintFailure)
             await store.recordBootstrapMintEvidence(request, claimId, error.observedRunner);
           throw error;
@@ -145,46 +184,40 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (mintedAt < claimed.claimedAtMs || !material ||
             typeof material.encodedJitConfig !== 'string' || !material.encodedJitConfig ||
             material.encodedJitConfig.length > 65536 ||
-            !Number.isSafeInteger(material.releaseBeforeMs) || material.releaseBeforeMs <= mintedAt)
+            !Number.isSafeInteger(material.releaseBeforeMs) || material.releaseBeforeMs <= mintedAt) {
+          if (cancelCacheTimer) cancelCacheTimer();
           throw new BootstrapDenied('BOOTSTRAP_UNAVAILABLE');
+        }
         // Reinspect the live instance after async provider mint; status/incarnation
         // and durable cancellation are checked again before releasing material.
         const freshIdentity = await verifyIdentity(assertion, claimed);
         const receipt = await store.commitBootstrapReceipt(request, freshIdentity, claimId,
           material, mintedAt);
         let gcsCache;
-        if (gcsCacheBucket) {
-          const profileName = claimed.profileName || 'default';
-          const profile = profileMap.get(profileName);
-          if (profile?.enableGcsCache === true) {
-            try {
-              const repoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null
-                ? claimed.repositoryId
-                : repoIdMap.get(`${claimed.repositoryOwner.toLowerCase()}/${claimed.repositoryName.toLowerCase()}`);
-              const boundary = buildGcsCacheBoundary(gcsCacheBucket, repoId);
-              const tokenResult = await gcsCacheTokenMinter({ boundary, allocation: claimed });
-              const accessToken = tokenResult?.accessToken;
-              const rawExpiry = tokenResult?.expiresAtMs;
-              if (typeof accessToken === 'string' && accessToken.length > 0 &&
-                  accessToken.length <= 16384 && !/\s/.test(accessToken) &&
-                  Number.isSafeInteger(rawExpiry)) {
-                const expiresAtMs = Math.min(rawExpiry, material.releaseBeforeMs);
-                if (expiresAtMs > mintedAt) {
-                  gcsCache = {
-                    bucket: boundary.bucket,
-                    objectPrefix: boundary.objectPrefix,
-                    accessToken,
-                    expiresAtMs,
-                  };
-                }
-              }
-            } catch (_) {
-              if (typeof logger === 'function') {
-                logger({
-                  event: 'gcs_cache_token_unavailable',
-                  allocationId: request.allocationKey,
-                  profileName,
-                });
+        if (cacheTokenPromise) {
+          const outcome = await cacheTokenPromise;
+          if (outcome.error) {
+            if (typeof logger === 'function') {
+              logger({
+                event: 'gcs_cache_token_unavailable',
+                allocationId: request.allocationKey,
+                profileName,
+              });
+            }
+          } else {
+            const accessToken = outcome.tokenResult?.accessToken;
+            const rawExpiry = outcome.tokenResult?.expiresAtMs;
+            if (typeof accessToken === 'string' && accessToken.length > 0 &&
+                accessToken.length <= 16384 && !/\s/.test(accessToken) &&
+                Number.isSafeInteger(rawExpiry)) {
+              const expiresAtMs = Math.min(rawExpiry, material.releaseBeforeMs);
+              if (expiresAtMs > mintedAt) {
+                gcsCache = {
+                  bucket: outcome.boundary.bucket,
+                  objectPrefix: outcome.boundary.objectPrefix,
+                  accessToken,
+                  expiresAtMs,
+                };
               }
             }
           }

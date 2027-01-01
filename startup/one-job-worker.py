@@ -432,6 +432,9 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     gcs_cache_prefix = None
     gcs_cache_token_value = None
     if gcs_cache_raw is not None:
+        # Absent gcsCache degrades gracefully (cache disabled or broker STS
+        # unavailable/timed out). Present-but-malformed gcsCache fails closed
+        # as defense-in-depth against invalid prefixes, tokens, or deadlines.
         if (isinstance(gcs_cache_raw, dict)
                 and isinstance(gcs_cache_raw.get('bucket'), str)
                 and GCS_BUCKET_RE.fullmatch(gcs_cache_raw['bucket'])
