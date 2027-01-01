@@ -29,7 +29,7 @@
     "commit": "98da2b30b11bd40048728b66776152422622699b",
     "tree": "81e9fbcad1bec5b249e33f01505cea6ad98d48cb",
     "sha256": {
-      "deployment/archive-manifest.json": "f1b0ece0ae085e8bba4bd176a6ed592e84955db228b72e012d2e3cab4c382ac2",
+      "deployment/archive-manifest.json": "5e88773fda029ec9f9bdff63c1397f2ecb8aa427148da984bde4f544ae55da37",
       "deployment/archive-source-map.json": "fb43caf1f2b5eba694d0567723d9bbda402768f63ee1c8c35cc0075e893e0b71",
       "deployment/dependency-inventory.json": "adcb122e95c73eeed69f4fd19e9ac818eca795ffa8e7acadd2c8757cca7147fe",
       "packaging/worker-image-source.json": "94f7c4ef60382f0b4e074276cd5be8e02ff373aba773630965bb37c7a6dd0dae",

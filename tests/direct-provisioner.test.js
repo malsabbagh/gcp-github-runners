@@ -221,6 +221,16 @@ test('direct provisioner inserts with deterministic requestId, preserves subnetw
   assert.equal(lastInsert.requestId, deterministicRequestId(KEY, TOKEN, '1'));
   assert.equal(lastInsert.instanceResource.networkInterfaces[0].subnetwork, SUBNET);
   assert.equal(lastInsert.instanceResource.serviceAccounts[0].email, WORKER_SA);
+  assert.deepEqual(lastInsert.instanceResource.labels, {
+    purpose: 'github-runner',
+    managed_by: 'gcp-github-runners',
+    gh_profile: 'default',
+    gh_arch: 'x64',
+    gh_runners_per_vm: '1',
+    allocation: KEY.slice(0, 40),
+    gh_owner: 'example',
+    gh_repo: 'repo',
+  });
   const stored = JSON.parse(fs.docs.get('provisioning_pools/global').entries)[KEY];
   assert.equal(stored.state, 'active');
   assert.equal(stored.instanceId, '987654321');
@@ -613,4 +623,94 @@ test('direct provisioner falls back across runnerZones on Spot stockout and pers
   } finally {
     console.log = origLog;
   }
+});
+
+test('direct provisioner merges static template labels safely, forwards optional IDs, and enforces profile ACLs', async () => {
+  const entry = {
+    name: NAME, token: TOKEN, state: 'pending', zone: ZONE, project: PROJECT,
+    bootstrapExpiresAtMs: EXPIRES, creationStarted: false,
+  };
+  const fs = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [KEY]: entry }) },
+    [`job_provisioning/${KEY}`]: { done: false, state: 'pending' },
+  });
+  let lastInsert;
+  let tplCalls = 0;
+  const prov = createDirectProvisioner({
+    firestore: fs,
+    compute: {
+      insert: async req => { lastInsert = req; return [{ name: 'op-labels-1' }]; },
+      get: async () => [{ status: 'PROVISIONING' }],
+    },
+    instanceTemplates: {
+      get: async () => {
+        tplCalls++;
+        return [makeTemplate({
+          labels: { 'Cost.Center': 'Eng', purpose: 'spoofed', gh_owner: 'attacker', non_string: 123 },
+        })];
+      },
+    },
+    project: PROJECT,
+    instanceTemplateName: 'runner-tpl',
+    workerServiceAccount: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    allowedRepositories: [
+      { owner: 'example', repo: 'repo', allowedProfiles: ['default'] },
+      { owner: 'restricted', repo: 'repo', allowedProfiles: ['fast'] },
+    ],
+    authenticate: async () => ({ verified: true }),
+    clock: () => NOW,
+  });
+
+  // Invalid optional IDs rejected with 400.
+  const badRepoIdRes = makeRes();
+  await prov.handle({ method: 'POST', body: makePayload({ repositoryId: '0' }) }, badRepoIdRes);
+  assert.equal(badRepoIdRes.code, 400);
+  const badInstallIdRes = makeRes();
+  await prov.handle({ method: 'POST', body: makePayload({ installationId: 'abc' }) }, badInstallIdRes);
+  assert.equal(badInstallIdRes.code, 400);
+
+  // Repo denied for requested profile returns 403 and marks terminal failure before template fetch.
+  const deniedRes = makeRes();
+  await prov.handle({ method: 'POST', body: makePayload({ repoOwner: 'restricted' }) }, deniedRes);
+  assert.equal(deniedRes.code, 403);
+  assert.equal(deniedRes.body.code, 'PROVISIONER_PROFILE_DENIED');
+  assert.equal(tplCalls, 0);
+  assert.equal(JSON.parse(fs.docs.get('provisioning_pools/global').entries)[KEY].provisionerTerminalFailure, true);
+
+  // Allowed repo succeeds, forwards repositoryId/installationId, and preserves reserved labels.
+  const fs2 = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [KEY]: entry }) },
+    [`job_provisioning/${KEY}`]: { done: false, state: 'pending' },
+  });
+  const prov2 = createDirectProvisioner({
+    firestore: fs2,
+    compute: {
+      insert: async req => { lastInsert = req; return [{ name: 'op-labels-2' }]; },
+      get: async () => [{ status: 'PROVISIONING' }],
+    },
+    instanceTemplates: {
+      get: async () => [makeTemplate({
+        labels: { 'Cost.Center': 'Eng', purpose: 'spoofed', gh_owner: 'attacker', non_string: 123 },
+      })],
+    },
+    project: PROJECT,
+    instanceTemplateName: 'runner-tpl',
+    workerServiceAccount: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    allowedRepositories: [{ owner: 'example', repo: 'repo', allowedProfiles: ['default'] }],
+    authenticate: async () => ({ verified: true }),
+    clock: () => NOW,
+  });
+  const okRes = makeRes();
+  await prov2.handle({ method: 'POST', body: makePayload({ repositoryId: '111222', installationId: '333444' }) }, okRes);
+  assert.equal(okRes.code, 200);
+  assert.equal(lastInsert.instanceResource.labels['cost-center'], 'eng');
+  assert.equal(Object.hasOwn(lastInsert.instanceResource.labels, 'non_string'), false);
+  assert.equal(lastInsert.instanceResource.labels.purpose, 'github-runner');
+  assert.equal(lastInsert.instanceResource.labels.gh_owner, 'example');
+  assert.equal(lastInsert.instanceResource.labels.gh_repo_id, 'id-111222');
+  assert.equal(lastInsert.instanceResource.labels.gh_install_id, 'id-333444');
 });
