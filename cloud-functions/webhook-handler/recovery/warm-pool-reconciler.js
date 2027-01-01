@@ -164,7 +164,7 @@ function readPool(doc) {
   return entries;
 }
 
-function validWarmInstanceMetadata(vm, entry) {
+function validWarmInstanceMetadata(vm, entry, configuredBrokerUrl) {
   if (!object(vm) || !Array.isArray(vm.metadata?.items)) return false;
   const items = vm.metadata.items;
   if (items.some(it => !it || typeof it.key !== 'string' || typeof it.value !== 'string') ||
@@ -172,12 +172,22 @@ function validWarmInstanceMetadata(vm, entry) {
   const meta = Object.fromEntries(items.map(it => [it.key, it.value]));
   const expectedPool = normalizeProfileName(entry.profileName);
   const actualPool = meta['worker-pool'] || DEFAULT_PROFILE_NAME;
+  const expectedBrokerUrl = configuredBrokerUrl || entry.brokerUrl;
+  if (typeof expectedBrokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(expectedBrokerUrl) ||
+      (configuredBrokerUrl && entry.brokerUrl !== undefined && entry.brokerUrl !== configuredBrokerUrl)) {
+    return false;
+  }
+  const effectiveRunners = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm >= 1 ? entry.runnersPerVm : 1;
+  const expectedWorkerProfile = effectiveRunners === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
   return vm.name === entry.name &&
+    vm.zone?.split('/').pop() === entry.zone &&
     vm.labels?.purpose === 'github-runner' &&
     meta['warm-standby'] === 'true' &&
     meta['warm-anchor-id'] === entry.warmAnchorId &&
     meta['vm-id'] === entry.name &&
-    meta['runner-count'] === String(entry.runnersPerVm || 1) &&
+    meta['allocation-broker-url'] === expectedBrokerUrl &&
+    meta['worker-profile'] === expectedWorkerProfile &&
+    meta['runner-count'] === String(effectiveRunners) &&
     actualPool === expectedPool &&
     typeof meta['repo-owner'] === 'string' && meta['repo-owner'].toLowerCase() === String(entry.repoOwner).toLowerCase() &&
     typeof meta['repo-name'] === 'string' && meta['repo-name'].toLowerCase() === String(entry.repoName).toLowerCase();
@@ -320,7 +330,7 @@ function createWarmPoolReconciler({
       return { status: 'preserved' };
     }
     const vm = observed.vm;
-    if (vm?.status !== 'RUNNING' || !validWarmInstanceMetadata(vm, entry) ||
+    if (vm?.status !== 'RUNNING' || !validWarmInstanceMetadata(vm, entry, brokerUrl) ||
         !/^[1-9][0-9]*$/.test(String(vm.id || '')) ||
         typeof vm.creationTimestamp !== 'string' || !vm.creationTimestamp) {
       return { status: 'preserved' };
@@ -353,30 +363,32 @@ function createWarmPoolReconciler({
       const current = entries[anchorId];
       if (!current || current.warmAnchor !== true || current.token !== entry.token ||
           hasJobSlotsOnVm(entries, current)) {
-        return false;
+        return null;
       }
-      if (current.state !== 'retiring') {
-        entries[anchorId] = { ...current, state: 'retiring' };
+      const next = current.state === 'retiring' ? current : { ...current, state: 'retiring' };
+      if (next !== current) {
+        entries[anchorId] = next;
         tx.set(poolRef(), { entries: JSON.stringify(entries) });
       }
-      return true;
+      return { ...next };
     });
     if (!fenced) return { status: 'preserved' };
-    const observed = await inspectVm(entry);
+    const observed = await inspectVm(fenced);
     if (observed.kind === 'unknown') return { status: 'preserved' };
     if (observed.kind === 'live') {
-      if (!validWarmInstanceMetadata(observed.vm, entry) ||
-          (entry.instanceId !== undefined && String(observed.vm.id) !== entry.instanceId)) {
+      if (!validWarmInstanceMetadata(observed.vm, fenced, brokerUrl) ||
+          (fenced.instanceId !== undefined && String(observed.vm.id) !== fenced.instanceId) ||
+          (fenced.instanceCreationTimestamp !== undefined && observed.vm.creationTimestamp !== fenced.instanceCreationTimestamp)) {
         return { status: 'preserved' };
       }
-      await compute.delete({ project, zone: entry.zone, instance: entry.name });
-      const after = await inspectVm(entry);
+      await compute.delete({ project, zone: fenced.zone, instance: fenced.name });
+      const after = await inspectVm(fenced);
       if (after.kind !== 'absent') return { status: 'preserved' };
     } else {
-      const confirm = await inspectVm(entry);
+      const confirm = await inspectVm(fenced);
       if (confirm.kind !== 'absent') return { status: 'preserved' };
     }
-    const deleted = await releaseAbsentAnchor(anchorId, entry.token, true);
+    const deleted = await releaseAbsentAnchor(anchorId, fenced.token, true);
     return { status: deleted ? 'expired' : 'preserved' };
   }
 

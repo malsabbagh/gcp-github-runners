@@ -1209,3 +1209,160 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
     vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
   })).status, 'preserved');
 });
+
+test('RS-24D287 / RS-FD444A / RS-BB116C: reconciler validates brokerUrl/worker-profile/zone and fences fresh instance incarnation', async () => {
+  const now = Date.parse('2026-10-05T15:00:00Z');
+  const anchorId = '9'.repeat(64);
+  const vmName = `warm-fast-${anchorId.slice(0, 16)}`;
+  const makeAnchorEntry = (overrides = {}) => ({
+    name: vmName, vmName, warmStandby: true, warmAnchor: true, warmAnchorId: anchorId,
+    token: randomUUID(), state: 'pending', zone: ZONE, project: PROJECT,
+    repoOwner: OWNER, repoName: REPO, repositoryId: REPO_ID, installationId: INSTALL_ID,
+    profileName: 'fast', instanceTemplateName: FAST_TPL, runnersPerVm: 4,
+    brokerUrl: BROKER_URL, creationStarted: true,
+    ...overrides,
+  });
+
+  // RS-24D287: reject mismatched allocation-broker-url, worker-profile, zone, or entry.brokerUrl vs configured brokerUrl.
+  for (const [vmOverrides, entryOverrides] of [
+    [{ brokerUrl: 'https://evil.example.invalid/bootstrap' }, {}],
+    [{ dropMetaKeys: ['allocation-broker-url'] }, {}],
+    [{ extraMeta: { 'worker-profile': 'trusted-private-one-job' } }, {}],
+    [{ zone: 'us-central1-b' }, {}],
+    [{}, { brokerUrl: 'https://other.example.invalid/bootstrap' }],
+  ]) {
+    const db = makeFirestore({
+      'provisioning_pools/global': { entries: JSON.stringify({ [anchorId]: makeAnchorEntry(entryOverrides) }) },
+    });
+    const vm = makeWarmVm({ name: vmName, warmAnchorId: anchorId, id: '9601', ...vmOverrides });
+    const rec = createWarmPoolReconciler({
+      firestore: db,
+      compute: { get: async () => [vm], delete: async () => { throw new Error('must not delete'); } },
+      createWarmVm: async () => ({}),
+      project: PROJECT, zone: ZONE, allowedRepositories: [allowedRepo()],
+      runnerProfiles: [fastProfile({ minWarmVms: 1, maxRunnerVms: 1 })],
+      workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+      clock: () => now, logger: () => {}, enabled: true, approvedQuiescence: true,
+    });
+    assert.equal((await rec.reconcileWarmPools()).hydrated, 0);
+    assert.equal(makePool(db)[anchorId].state, 'pending');
+  }
+
+  // RS-FD444A: retireIdleAnchor must check post-transaction instanceId and instanceCreationTimestamp,
+  // not the stale pre-transaction snapshot.
+  const staleEntry = makeAnchorEntry({
+    state: 'warm_idle',
+    instanceId: '9701',
+    instanceCreationTimestamp: '2026-10-05T13:00:00.000Z',
+  });
+  const baseDb = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [anchorId]: staleEntry }) },
+  });
+  let deletedCount = 0;
+  let txCount = 0;
+  const raceDb = {
+    doc: baseDb.doc,
+    collection: baseDb.collection,
+    async runTransaction(fn) {
+      txCount++;
+      if (txCount === 1) {
+        // Simulate concurrent update replacing incarnation between initial pool read and fencing tx.
+        const current = makePool(baseDb);
+        current[anchorId] = {
+          ...current[anchorId],
+          instanceId: '9999',
+          instanceCreationTimestamp: '2026-10-05T14:55:00.000Z',
+        };
+        await baseDb.doc('provisioning_pools/global').set({ entries: JSON.stringify(current) });
+      }
+      return baseDb.runTransaction(fn);
+    },
+  };
+  const offRec = createWarmPoolReconciler({
+    firestore: raceDb,
+    compute: {
+      get: async () => [makeWarmVm({ name: vmName, warmAnchorId: anchorId, id: '9701', creationTimestamp: '2026-10-05T13:00:00.000Z' })],
+      delete: async () => { deletedCount++; },
+    },
+    createWarmVm: async () => ({}),
+    project: PROJECT, zone: ZONE, allowedRepositories: [allowedRepo()],
+    runnerProfiles: [fastProfile({ warmWindowCronStart: '0 22 * * *', warmWindowCronEnd: '0 23 * * *' })],
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+    clock: () => now, logger: () => {}, enabled: true, approvedQuiescence: true,
+  });
+  const offRes = await offRec.reconcileWarmPools();
+  assert.equal(offRes.expired, 0);
+  assert.equal(deletedCount, 0);
+
+  // Also reject creationTimestamp mismatch even when instanceId matches.
+  const tsDb = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [anchorId]: staleEntry }) },
+  });
+  let tsDeleted = 0;
+  const tsRec = createWarmPoolReconciler({
+    firestore: tsDb,
+    compute: {
+      get: async () => [makeWarmVm({ name: vmName, warmAnchorId: anchorId, id: '9701', creationTimestamp: '2026-10-05T14:59:00.000Z' })],
+      delete: async () => { tsDeleted++; },
+    },
+    createWarmVm: async () => ({}),
+    project: PROJECT, zone: ZONE, allowedRepositories: [allowedRepo()],
+    runnerProfiles: [fastProfile({ warmWindowCronStart: '0 22 * * *', warmWindowCronEnd: '0 23 * * *' })],
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+    clock: () => now, logger: () => {}, enabled: true, approvedQuiescence: true,
+  });
+  assert.equal((await tsRec.reconcileWarmPools()).expired, 0);
+  assert.equal(tsDeleted, 0);
+});
+
+test('RS-B26F07 / RS-BB116C: coordinator refuses warm anchor with mismatched project, brokerUrl, or worker SA', async () => {
+  const now = Date.parse('2026-10-05T15:00:00Z');
+  const warmAnchorId = 'c'.repeat(64);
+  const warmName = `warm-fast-${warmAnchorId.slice(0, 16)}`;
+  const vm = makeWarmVm({ name: warmName, warmAnchorId, id: '9801', runnersPerVm: 4 });
+  const profile = fastProfile({ maxRunnerVms: 2 });
+  const ev = {
+    repo_owner: OWNER, repo_name: REPO, run_id: '700', job_id: '800',
+    run_attempt: '1', action: 'queued', verifiedWebhook: true, labels: ['self-hosted', 'gcp-fast'],
+  };
+  for (const mismatch of [
+    { project: 'other-project' },
+    { brokerUrl: 'https://evil.example.invalid/bootstrap' },
+    { workerServiceAccountEmail: `wrong@${PROJECT}.iam.gserviceaccount.com` },
+    { workerServiceAccountUniqueId: '999999999999999999999' },
+  ]) {
+    const db = makeFirestore({
+      'provisioning_pools/global': {
+        entries: JSON.stringify({
+          [warmAnchorId]: {
+            name: warmName, vmName: warmName, warmStandby: true, warmAnchor: true, warmAnchorId,
+            token: randomUUID(), state: 'warm_idle', zone: ZONE, project: PROJECT,
+            repoOwner: OWNER, repoName: REPO, repositoryId: REPO_ID, appId: APP_ID, installationId: INSTALL_ID,
+            profileName: 'fast', instanceTemplateName: FAST_TPL, runnersPerVm: 4,
+            consumedSlotIndices: [], instanceId: vm.id, instanceCreationTimestamp: vm.creationTimestamp,
+            workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+            ...mismatch,
+          },
+        }),
+      },
+    });
+    let coldBoots = 0;
+    const prov = coordinator({
+      firestore: db,
+      compute: { async *aggregatedListAsync() { yield [`zones/${ZONE}`, { instances: [vm] }]; } },
+      project: PROJECT, zone: ZONE, limit: 1, runnersPerVm: 1,
+      instanceTemplateName: DEFAULT_TPL,
+      allowedRepositories: [allowedRepo()],
+      runnerProfiles: [profile],
+      resolveProfile: () => profile,
+      workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+      brokerUrl: BROKER_URL,
+      clock: () => now,
+      logger: () => {},
+      createBuild: async () => { coldBoots++; return { metadata: { build: { id: 'cold-fallback-1' } } }; },
+    });
+    assert.equal(await prov.provision(ev), 'pending');
+    assert.equal(coldBoots, 1);
+    assert.ok(makePool(db)[warmAnchorId]); // Mismatched warm anchor was NOT claimed or overwritten!
+  }
+});

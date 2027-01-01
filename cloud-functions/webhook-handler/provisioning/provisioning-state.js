@@ -88,7 +88,7 @@ function entryMatchesProfile(entry, targetProfile, strictMultiProfile = false) {
   }
   return entry.instanceTemplateName === undefined;
 }
-function findWarmStandbySlot(entries, live, runnersPerVm, tenant, targetProfile, strictMultiProfile = false) {
+function findWarmStandbySlot(entries, live, runnersPerVm, tenant, targetProfile, strictMultiProfile = false, expectedConfig = null) {
   if (!tenant || tenant.repositoryId === undefined || tenant.installationId === undefined) return null;
   const expectedProfile = normalizeProfileName(targetProfile?.name);
   const expectedTemplate = targetProfile?.instanceTemplateName;
@@ -123,6 +123,13 @@ function findWarmStandbySlot(entries, live, runnersPerVm, tenant, targetProfile,
       typeof e.instanceCreationTimestamp === 'string' && e.instanceCreationTimestamp);
     if (!anchorRow) continue;
     const [anchorKey, anchor] = anchorRow;
+    if (expectedConfig && (
+        anchor.project !== expectedConfig.project ||
+        anchor.brokerUrl !== expectedConfig.brokerUrl ||
+        anchor.workerServiceAccountEmail !== expectedConfig.workerServiceAccountEmail ||
+        anchor.workerServiceAccountUniqueId !== expectedConfig.workerServiceAccountUniqueId)) {
+      continue;
+    }
     if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
         !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
         (liveInfo.status !== null && liveInfo.status !== 'RUNNING')) continue;
@@ -345,7 +352,8 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
       };
       const warmSlot = findWarmStandbySlot(
         entries, live, profileRunnersPerVm, tenant,
-        targetProfile, hasProfiles
+        targetProfile, hasProfiles,
+        { project, brokerUrl, workerServiceAccountEmail, workerServiceAccountUniqueId }
       );
       if (warmSlot) {
         const { anchor, slotIndex, consumedSlotIndices, removeAnchorKey } = warmSlot;
