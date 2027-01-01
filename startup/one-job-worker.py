@@ -30,6 +30,7 @@ RUNNER = STATE / 'runner/run.sh'
 TOOL_CACHE = Path('/var/lib/ephemeral-runner/toolcache')
 CARGO_HOME = STATE / '.cargo'
 RUSTUP_HOME = STATE / '.rustup'
+DOCKER_SLOTS_ROOT = Path('/run/ephemeral-docker')
 
 
 def _safe_owned_dir(path):
@@ -417,6 +418,14 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             child_env['RUNNER_TOOL_CACHE'] = str(prepare_slot_toolcache(slot_state, TOOL_CACHE))
         else:
             child_env['RUNNER_TOOL_CACHE'] = str(TOOL_CACHE)
+    slot_docker_sock = DOCKER_SLOTS_ROOT / f'slot-{slot_index}' / 'docker.sock'
+    if not DOCKER_SLOTS_ROOT.is_symlink() and not slot_docker_sock.parent.is_symlink() and \
+            not slot_docker_sock.is_symlink():
+        try:
+            if stat.S_ISSOCK(slot_docker_sock.stat().st_mode):
+                child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
+        except OSError:
+            pass
     child = subprocess.Popen([str(slot_runner), '--jitconfig', material], cwd=str(slot_state),
         env=child_env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

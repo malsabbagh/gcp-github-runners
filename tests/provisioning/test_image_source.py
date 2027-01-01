@@ -18,6 +18,7 @@ REQUIRED = {
     'cloudbuild/cloudbuild-worker-image.yaml', 'cloudbuild/worker.pkr.hcl',
     'docker/install-runner.py', 'docker/runner-release-arm64.json',
     'docker/runner-release.json',
+    'startup/docker-slot@.service',
     'startup/one-job-worker.py', 'startup/one-job-worker.service',
     'startup/shutdown-worker.py', 'startup/worker-control.py',
 }
@@ -178,6 +179,7 @@ class ImageSourceTests(unittest.TestCase):
                               'assert Path("docker/runner-release.json").is_file()\n' +
                               'assert Path("docker/runner-release-arm64.json").is_file()\n' +
                               'assert len(list(Path("startup").glob("*.py"))) == 3\n' +
+                              'assert Path("startup/docker-slot@.service").is_file()\n' +
                               'assert Path("startup/one-job-worker.service").is_file()\n')
         executable.chmod(0o755)
         result = subprocess.run(['sh', '-ec', '\n'.join(commands)], cwd=self.stage,
@@ -227,6 +229,9 @@ class ImageSourceTests(unittest.TestCase):
         self.assertIn('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', bake)
         ci_block = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)[1].split('\nfi\n', 1)[0]
         for pkg in (
+            'uidmap',
+            'slirp4netns',
+            'dbus-user-session',
             'python3-yaml',
             'protobuf-compiler',
             'libprotobuf-dev',
@@ -256,7 +261,13 @@ class ImageSourceTests(unittest.TestCase):
             '62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125',
             'CARGO_HOME=/var/lib/ephemeral-runner/.cargo RUSTUP_HOME=/var/lib/ephemeral-runner/.rustup',
             'one-job-worker.service.d/ci-docker.conf',
-            'ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock',
+            'InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock',
+            'ReadWritePaths=/var/lib/ephemeral-runner -/run/ephemeral-docker',
+            'startup/docker-slot@.service',
+            '/etc/systemd/system/docker-slot@.service',
+            '0db2681d8825cfc0295033f282849b9aa4cfcc9178293061447ab5d1d8956fab',
+            '9cd2f32f303fc8b1de8efe5956bff3f649a66c79068a19e0b4cc4978373e1104',
+            'docker-rootless-extras',
             'chown -R runner:runner /var/lib/ephemeral-runner/.cargo /var/lib/ephemeral-runner/.rustup',
             'DOCKER_CLI_VERSION="28.5.2"',
             'ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d',
@@ -275,6 +286,9 @@ class ImageSourceTests(unittest.TestCase):
             '/usr/local/bin/docker buildx version',
         ):
             self.assertIn(token, ci_block)
+        self.assertNotIn('usermod -aG docker runner', bake)
+        self.assertNotIn('SupplementaryGroups=docker', ci_block)
+        self.assertNotIn('systemctl enable docker.socket docker.service', bake)
         self.assertIn('rm -rf /var/lib/docker/*', bake)
         self.assertNotIn('download.docker.com/linux/debian', bake)
         self.assertNotIn('curl -fsSL https://sh.rustup.rs', bake)
