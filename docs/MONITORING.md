@@ -12,6 +12,8 @@ Monitor the selected controller, provisioner, scheduler and named Firestore data
 | Busy/unknown retirement outcome | Preserve the runner and charge; investigate exact-incarnation evidence |
 | Managed instances without expected durable ownership | Use authenticated conservative inventory/orphan reconciliation; do not age-delete |
 | Cloud spend/Spot interruption | Alert using project budget/compute telemetry and test interruption recovery |
+| Warm-standby hit rate (`warm_slot_hit_count`, `cold_vm_boot_count`) | Structured delta metrics labeled by `profile_name`; compare warm claims vs cold boots to right-size `min_warm_vms` and warm window schedules |
+| Warm-standby idle expiration (`warm_vm_idle_expired_count`) | Structured delta metric labeled by `profile_name`; emitted when off-hours scale-to-zero drains an idle warm VM or an unclaimed warm anchor expires absent |
 
 Thresholds depend on authorized job duration, capacity limits, reconciliation interval and accepted provider latency. Choose them during target-environment qualification. Record stable reason/status codes and aggregate counts; do not export webhook bodies, tokens, raw JIT material, App keys or private job metadata to public alerts.
 

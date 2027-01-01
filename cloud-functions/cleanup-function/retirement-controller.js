@@ -132,12 +132,40 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     }
     return true;
   }
+  function validWarmMetadata(vm, metadata, entry, repo = null) {
+    if (entry.warmStandby !== true ||
+        typeof entry.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(entry.warmAnchorId) ||
+        typeof entry.name !== 'string' || !entry.name.startsWith('warm-')) return false;
+    const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
+      ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}
+      : null);
+    if (!effectiveRepo || typeof metadata['repo-owner'] !== 'string' || typeof metadata['repo-name'] !== 'string' ||
+        metadata['repo-owner'].toLowerCase() !== effectiveRepo.repositoryOwner.toLowerCase() ||
+        metadata['repo-name'].toLowerCase() !== effectiveRepo.repositoryName.toLowerCase()) return false;
+    const effectiveRunners = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm >= 1 ? entry.runnersPerVm : 1;
+    const expectedWorkerProfile = effectiveRunners === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
+    return vm.name === entry.name &&
+      vm.zone?.split('/').pop() === entry.zone &&
+      vm.labels?.purpose === 'github-runner' &&
+      (metadata['worker-pool'] || DEFAULT_PROFILE_NAME) === normalizeProfileName(entry.profileName) &&
+      metadata['warm-standby'] === 'true' &&
+      metadata['warm-anchor-id'] === entry.warmAnchorId &&
+      metadata['vm-id'] === entry.name &&
+      metadata['worker-profile'] === expectedWorkerProfile &&
+      metadata['runner-count'] === String(effectiveRunners);
+  }
   function ownedUnbootstrappedVm(vm, entry, key, repo = null, job = null) {
     if (!vm || typeof vm !== 'object' || Array.isArray(vm)) return false;
     const rows = vm.metadata?.items;
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row.key !== 'string' || typeof row.value !== 'string') ||
         new Set(rows.map(row => row.key)).size !== rows.length) return false;
     const metadata = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    if (entry.warmStandby === true) {
+      if (entry.instanceId !== undefined &&
+          (String(vm.id) !== entry.instanceId || vm.creationTimestamp !== entry.instanceCreationTimestamp)) return false;
+      return ['PROVISIONING', 'STAGING', 'RUNNING', 'STOPPING', 'TERMINATED'].includes(vm.status) &&
+        validWarmMetadata(vm, metadata, entry, repo);
+    }
     if (entry.reusedVm === true) {
       if (!validMultiRunnerSlot(entry)) return false;
       if (String(vm.id) !== entry.instanceId || vm.creationTimestamp !== entry.instanceCreationTimestamp) return false;
@@ -223,6 +251,10 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (!Array.isArray(rows) || rows.some(row => typeof row.key !== 'string' || typeof row.value !== 'string') ||
         new Set(rows.map(row => row.key)).size !== rows.length) return false;
     const metadata = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    if (entry.warmStandby === true) {
+      return String(vm.id) === entry.instanceId && vm.creationTimestamp === entry.instanceCreationTimestamp &&
+        statuses.includes(vm.status) && validWarmMetadata(vm, metadata, entry, repo);
+    }
     const isReused = entry.reusedVm === true && isMultiRunner(entry);
     const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
       ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}

@@ -88,6 +88,63 @@ function entryMatchesProfile(entry, targetProfile, strictMultiProfile = false) {
   }
   return entry.instanceTemplateName === undefined;
 }
+function findWarmStandbySlot(entries, live, runnersPerVm, tenant, targetProfile, strictMultiProfile = false) {
+  if (!tenant || tenant.repositoryId === undefined || tenant.installationId === undefined) return null;
+  const expectedProfile = normalizeProfileName(targetProfile?.name);
+  const expectedTemplate = targetProfile?.instanceTemplateName;
+  if (!expectedProfile || !expectedTemplate) return null;
+  const groups = new Map();
+  for (const [entryKey, entry] of Object.entries(entries)) {
+    const vmKey = `${entry.zone}/${entry.name}`;
+    if (!groups.has(vmKey)) groups.set(vmKey, []);
+    groups.get(vmKey).push([entryKey, entry]);
+  }
+  const sortedKeys = [...groups.keys()].sort();
+  for (const vmKey of sortedKeys) {
+    const liveInfo = live.get(vmKey);
+    if (!liveInfo) continue;
+    const rows = groups.get(vmKey);
+    // Strict 5-tuple isolation: (repositoryId, installationId, profileName, instanceTemplateName, warmStandby: true)
+    if (rows.some(([, e]) =>
+        e.warmStandby !== true ||
+        typeof e.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(e.warmAnchorId) ||
+        typeof e.name !== 'string' || !e.name.startsWith('warm-') ||
+        e.repositoryId !== tenant.repositoryId ||
+        e.installationId !== tenant.installationId ||
+        e.runnersPerVm !== runnersPerVm ||
+        ['submitting', 'pending', 'retiring', 'orphaned', 'unknown'].includes(e.state) ||
+        e.associationConflict || e.providerStop ||
+        !entryMatchesProfile(e, targetProfile, strictMultiProfile))) {
+      continue;
+    }
+    const anchorRow = rows.find(([, e]) =>
+      (e.warmAnchor === true ? e.state === 'warm_idle' : e.state === 'active') &&
+      typeof e.instanceId === 'string' && e.instanceId &&
+      typeof e.instanceCreationTimestamp === 'string' && e.instanceCreationTimestamp);
+    if (!anchorRow) continue;
+    const [anchorKey, anchor] = anchorRow;
+    if (!liveInfo.id || liveInfo.id !== anchor.instanceId ||
+        !liveInfo.creationTimestamp || liveInfo.creationTimestamp !== anchor.instanceCreationTimestamp ||
+        (liveInfo.status !== null && liveInfo.status !== 'RUNNING')) continue;
+    const used = new Set();
+    for (const [, e] of rows) {
+      if (e.warmAnchor !== true && Number.isSafeInteger(e.slotIndex)) used.add(e.slotIndex);
+      if (Array.isArray(e.consumedSlotIndices)) {
+        for (const idx of e.consumedSlotIndices) if (Number.isSafeInteger(idx)) used.add(idx);
+      }
+    }
+    for (let slotIndex = 0; slotIndex < runnersPerVm; slotIndex++) {
+      if (!used.has(slotIndex)) {
+        const consumedSlotIndices = [...used]
+          .filter(idx => !rows.some(([, e]) => e.warmAnchor !== true && e.slotIndex === idx))
+          .sort((a, b) => a - b);
+        const removeAnchorKey = anchor.warmAnchor === true ? anchorKey : null;
+        return { anchorKey, anchor, slotIndex, consumedSlotIndices, removeAnchorKey };
+      }
+    }
+  }
+  return null;
+}
 function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMultiRepo = false, targetProfile = null, strictMultiProfile = false) {
   const groups = new Map();
   for (const [entryKey, entry] of Object.entries(entries)) {
@@ -100,7 +157,7 @@ function findReusableVmSlot(entries, live, runnersPerVm, now, target, strictMult
     const liveInfo = live.get(vmKey);
     if (!liveInfo) continue;
     const rows = groups.get(vmKey);
-    if (rows.some(([, e]) => e.runnersPerVm !== runnersPerVm ||
+    if (rows.some(([, e]) => e.warmStandby === true || e.runnersPerVm !== runnersPerVm ||
         ["submitting", "retiring", "orphaned", "unknown"].includes(e.state) ||
         e.associationConflict || e.providerStop ||
         (!e.runnerIdentity && !e.bootstrap &&
@@ -142,7 +199,8 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
   recovery, workerServiceAccountEmail, workerServiceAccountUniqueId,
   allowedRepositories, runnerProfiles = [], instanceTemplateName, resolveProfile = null,
   brokerUrl, bootstrapTTLms = 600000, clock = Date.now, recoveryBatchSize = 20,
-  maxTransactionRetries = 4, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  maxTransactionRetries = 4, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  logger = entry => console.log(JSON.stringify(entry)) }) {
   if (!Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16) throw new Error("Invalid runners per VM");
   if (!Number.isSafeInteger(maxTransactionRetries) || maxTransactionRetries < 0 || maxTransactionRetries > 10)
     throw new Error("Invalid transaction retry limit");
@@ -285,6 +343,54 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
         ...(tenant.appId !== undefined ? { appId: tenant.appId } : {}),
         ...(tenant.installationId !== undefined ? { installationId: tenant.installationId } : {}),
       };
+      const warmSlot = findWarmStandbySlot(
+        entries, live, profileRunnersPerVm, tenant,
+        targetProfile, hasProfiles
+      );
+      if (warmSlot) {
+        const { anchor, slotIndex, consumedSlotIndices, removeAnchorKey } = warmSlot;
+        const runnerName = slotRunnerName(anchor.name, slotIndex, profileRunnersPerVm);
+        if (removeAnchorKey) delete entries[removeAnchorKey];
+        entries[allocation.key] = {
+          name: anchor.name,
+          vmName: anchor.name,
+          warmStandby: true,
+          warmAnchorId: anchor.warmAnchorId,
+          hostAllocationKey: anchor.warmAnchorId,
+          ...tenantFields,
+          profileName,
+          instanceTemplateName: profileTemplate,
+          slotIndex,
+          runnersPerVm: profileRunnersPerVm,
+          runnerName,
+          reusedVm: !removeAnchorKey && slotIndex > 0,
+          ...(consumedSlotIndices.length ? { consumedSlotIndices } : {}),
+          token,
+          state: "active",
+          zone: anchor.zone,
+          project,
+          instanceId: anchor.instanceId,
+          instanceCreationTimestamp: anchor.instanceCreationTimestamp,
+          workerServiceAccountEmail,
+          workerServiceAccountUniqueId,
+          brokerUrl,
+          bootstrapExpiresAtMs: now + bootstrapTTLms,
+          creationStarted: true,
+        };
+        tx.set(pool, { entries: JSON.stringify(entries) });
+        tx.set(jobRef(allocation.key), { ...demand, state: "active" });
+        return {
+          status: "active",
+          telemetry: {
+            event: "warm_slot_hit_count",
+            profileName,
+            zone: anchor.zone,
+            vmName: anchor.name,
+            slotIndex,
+            runnersPerVm: profileRunnersPerVm,
+          },
+        };
+      }
       if (profileRunnersPerVm > 1) {
         const reusable = findReusableVmSlot(
           entries, live, profileRunnersPerVm, now, tenant, isMultiRepo,
@@ -382,8 +488,19 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
         } : {}),
       };
     });
+    if (result && typeof result === "object" && result.telemetry && typeof logger === "function") {
+      logger(result.telemetry);
+    }
     const outcome = typeof result === "string" ? result : result.status;
     if (outcome !== "reserved") return outcome;
+    if (typeof logger === "function") {
+      logger({
+        event: "cold_vm_boot_count",
+        profileName: result.profileName || profileName,
+        zone: result.zone,
+        runnersPerVm: result.runnersPerVm,
+      });
+    }
     let operation;
     try {
       operation = await createBuild(event, allocation, token, {

@@ -293,8 +293,8 @@ run "monitoring_enabled_creates_structured_metrics" {
   command = plan
   variables { monitoring_enabled = true }
   assert {
-    condition     = length(google_logging_metric.spot_preemption_count) == 1 && length(google_logging_metric.zone_stockout_fallback_count) == 1 && length(google_logging_metric.webhook_to_bootstrap_latency_ms) == 1 && length(google_logging_metric.stuck_allocation_recovery_count) == 1 && length(google_monitoring_alert_policy.spot_preemption_spike) == 1
-    error_message = "Enabling monitoring must create all four structured metrics and the preemption spike alert."
+    condition     = length(google_logging_metric.spot_preemption_count) == 1 && length(google_logging_metric.zone_stockout_fallback_count) == 1 && length(google_logging_metric.webhook_to_bootstrap_latency_ms) == 1 && length(google_logging_metric.stuck_allocation_recovery_count) == 1 && length(google_logging_metric.warm_slot_hit_count) == 1 && length(google_logging_metric.cold_vm_boot_count) == 1 && length(google_logging_metric.warm_vm_idle_expired_count) == 1 && length(google_monitoring_alert_policy.spot_preemption_spike) == 1
+    error_message = "Enabling monitoring must create all seven structured metrics and the preemption spike alert."
   }
 }
 

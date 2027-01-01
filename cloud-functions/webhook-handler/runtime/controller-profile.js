@@ -180,7 +180,35 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     return resolveRunnerProfile(event.labels, runnerProfiles, defaultProfile);
   } : null;
   const waitingRecovery = require('../recovery/waiting-recovery').createWaitingRecovery({firestore,provisioning,isEligible,resolveProfile,batchSize:infrastructureConfig.RECONCILIATION_BATCH_SIZE});
-  const scheduler = createScheduledRecovery({firestore, recovery, retirement, dispatcher,waitingRecovery,
+  const hasWarmProfiles = runnerProfiles.some(p => Number.isSafeInteger(p?.minWarmVms) && p.minWarmVms > 0);
+  const warmPoolDispatcher = hasWarmProfiles && environment.PROVISIONER_URL
+    ? require('../provisioning/provisioner-dispatcher').createProvisionerDispatcher({
+        transport: 'cloud_run_direct',
+        project: infrastructureConfig.PROJECT_ID,
+        zone: infrastructureConfig.DEFAULT_ZONE,
+        runnersPerVm: infrastructureConfig.RUNNERS_PER_VM,
+        provisionerUrl: environment.PROVISIONER_URL,
+        cloudTasksQueuePath: environment.CLOUD_TASKS_QUEUE_PATH,
+        controllerServiceAccount: environment.CONTROLLER_SERVICE_ACCOUNT,
+      })
+    : null;
+  const warmPoolReconciler = warmPoolDispatcher
+    ? require('../recovery/warm-pool-reconciler').createWarmPoolReconciler({
+        firestore,
+        compute,
+        createWarmVm: req => warmPoolDispatcher.dispatchWarmStandby(req),
+        project: infrastructureConfig.PROJECT_ID,
+        zone: infrastructureConfig.DEFAULT_ZONE,
+        allowedRepositories: repoScope.entries,
+        runnerProfiles,
+        workerServiceAccountEmail: infrastructureConfig.WORKER_SERVICE_ACCOUNT,
+        workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
+        brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
+        enabled: scheduledEnabled === true,
+        approvedQuiescence,
+      })
+    : null;
+  const scheduler = createScheduledRecovery({firestore, recovery, retirement, dispatcher, waitingRecovery, warmPoolReconciler,
     enabled: scheduledEnabled, batchSize: infrastructureConfig.RECONCILIATION_BATCH_SIZE,
     authenticateInvocation, expectedAudience, expectedCallerSubject, adminSubject, schedulerSubject});
   return Object.freeze({ bootstrap, retirement, association, recovery, dispatcher, scheduler });
