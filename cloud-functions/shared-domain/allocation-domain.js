@@ -20,6 +20,108 @@ const PROFILE_LABEL_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const PROFILE_ARCH_SET = new Set(['x64', 'arm64']);
 const RESERVED_ROUTING_LABELS = new Set(['self-hosted', 'linux', 'windows', 'macos', 'x64', 'arm', 'arm64']);
 const FORBIDDEN_PROVISIONER_PROFILE_KEYS = ['privateKeyVersion', 'webhookSecretVersion', 'appId', 'installationId', 'runnerGroupId'];
+const GCE_LABEL_KEY_RE = /^[a-z][a-z0-9_-]{0,62}$/;
+const MAX_GCE_LABELS = 64;
+const MAX_ALLOWED_PROFILES = 9;
+
+function sanitizeGceLabelKey(key) {
+  if (typeof key !== 'string') return '';
+  const sanitized = key
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .slice(0, 63)
+    .replace(/^-+|-+$/g, '');
+  return GCE_LABEL_KEY_RE.test(sanitized) ? sanitized : '';
+}
+
+function sanitizeGceLabelValue(value) {
+  if (value === undefined || value === null) return '';
+  return String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .slice(0, 63)
+    .replace(/^-+|-+$/g, '');
+}
+
+function normalizeAllowedProfiles(value, errorMessage) {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_ALLOWED_PROFILES) {
+    throw new Error(errorMessage);
+  }
+  const normalized = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (typeof item !== 'string' || (item !== DEFAULT_PROFILE_NAME && !PROFILE_NAME_RE.test(item)) || seen.has(item)) {
+      throw new Error(errorMessage);
+    }
+    seen.add(item);
+    normalized.push(item);
+  }
+  return Object.freeze(normalized);
+}
+
+function buildGceBillingLabels(input = {}, staticLabels = {}) {
+  const safeInput = isPlainObject(input) ? input : {};
+  const ghProfile = sanitizeGceLabelValue(safeInput.profileName) || DEFAULT_PROFILE_NAME;
+  const ghArch = safeInput.architecture === 'arm64' ? 'arm64' : 'x64';
+  const runnersPerVm = isValidRunnersPerVm(safeInput.runnersPerVm) ? safeInput.runnersPerVm : 1;
+  const reserved = new Map([
+    ['purpose', 'github-runner'],
+    ['managed_by', 'gcp-github-runners'],
+    ['gh_profile', ghProfile],
+    ['gh_arch', ghArch],
+    ['gh_runners_per_vm', String(runnersPerVm)],
+  ]);
+  if (typeof safeInput.allocationKey === 'string' && safeInput.allocationKey) {
+    const allocation = sanitizeGceLabelValue(safeInput.allocationKey.slice(0, 40));
+    if (allocation) reserved.set('allocation', allocation);
+  }
+  if (safeInput.repoOwner !== undefined && safeInput.repoOwner !== null) {
+    const ghOwner = sanitizeGceLabelValue(safeInput.repoOwner);
+    if (ghOwner) reserved.set('gh_owner', ghOwner);
+  }
+  if (safeInput.repoName !== undefined && safeInput.repoName !== null) {
+    const ghRepo = sanitizeGceLabelValue(safeInput.repoName);
+    if (ghRepo) reserved.set('gh_repo', ghRepo);
+  }
+  if (isValidRepoId(safeInput.repositoryId)) {
+    reserved.set('gh_repo_id', `id-${String(safeInput.repositoryId)}`);
+  }
+  if (isValidRepoId(safeInput.installationId)) {
+    reserved.set('gh_install_id', `id-${String(safeInput.installationId)}`);
+  }
+  if (safeInput.multiProfile === true || ghProfile !== DEFAULT_PROFILE_NAME) {
+    reserved.set('worker-pool', ghProfile);
+  }
+
+  const staticBudget = Math.max(0, MAX_GCE_LABELS - reserved.size);
+  const merged = new Map();
+  if (isPlainObject(staticLabels)) {
+    for (const [rawKey, rawValue] of Object.entries(staticLabels)) {
+      if (typeof rawValue !== 'string' && typeof rawValue !== 'number' && typeof rawValue !== 'boolean') {
+        continue;
+      }
+      const key = sanitizeGceLabelKey(rawKey);
+      if (!key || reserved.has(key)) continue;
+      if (!merged.has(key) && merged.size >= staticBudget) continue;
+      merged.set(key, sanitizeGceLabelValue(rawValue));
+    }
+  }
+  for (const [key, value] of reserved.entries()) {
+    merged.set(key, value);
+  }
+
+  const result = {};
+  for (const [key, value] of merged.entries()) {
+    Object.defineProperty(result, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return result;
+}
 
 function normalizeProfileName(value) {
   if (value === undefined || value === null || value === '' || value === DEFAULT_PROFILE_NAME) {
@@ -177,7 +279,7 @@ function isValidProjectSecretVersion(value, projectId) {
 function createRepositoryScope(entriesOrOwner, maybeRepo) {
   if (entriesOrOwner && typeof entriesOrOwner === 'object' && !Array.isArray(entriesOrOwner) &&
       typeof entriesOrOwner.find === 'function' && typeof entriesOrOwner.includes === 'function' &&
-      Array.isArray(entriesOrOwner.entries)) {
+      typeof entriesOrOwner.allowsProfile === 'function' && Array.isArray(entriesOrOwner.entries)) {
     return entriesOrOwner;
   }
   const source = Array.isArray(entriesOrOwner)
@@ -197,6 +299,12 @@ function createRepositoryScope(entriesOrOwner, maybeRepo) {
         normalizedEntry[field] = Number(normalizedEntry[field]);
       }
     }
+    const allowedProfiles = normalizeAllowedProfiles(raw.allowedProfiles, 'Invalid repository scope entry');
+    if (allowedProfiles !== undefined) {
+      normalizedEntry.allowedProfiles = allowedProfiles;
+    } else {
+      delete normalizedEntry.allowedProfiles;
+    }
     const frozen = Object.freeze(normalizedEntry);
     byKey.set(key, frozen);
     normalized.push(frozen);
@@ -207,10 +315,21 @@ function createRepositoryScope(entriesOrOwner, maybeRepo) {
     if (typeof owner !== 'string' || typeof repo !== 'string') return null;
     return byKey.get(`${owner.toLowerCase()}/${repo.toLowerCase()}`) || null;
   };
+  const allowsProfile = (owner, repo, profileName) => {
+    const entry = find(owner, repo);
+    if (!entry) return false;
+    const normalizedProfile = normalizeProfileName(profileName);
+    if (!normalizedProfile) return false;
+    if (entry.allowedProfiles === undefined || entry.allowedProfiles === null) {
+      return true;
+    }
+    return entry.allowedProfiles.includes(normalizedProfile);
+  };
   return Object.freeze({
     entries,
     find,
     includes: (owner, repo) => Boolean(find(owner, repo)),
+    allowsProfile,
     uniqueWebhookSecretVersions: () => {
       const seen = new Set();
       for (const entry of entries) {
@@ -280,6 +399,10 @@ function parseAllowedRepositories(env = {}, { requireAppConfig = true } = {}) {
       entry.webhookSecretVersion = webhookSecretVersion;
     } else if (requireAppConfig) {
       throw new Error('Invalid ALLOWED_REPOS_JSON');
+    }
+    const allowedProfiles = normalizeAllowedProfiles(raw.allowedProfiles, 'Invalid ALLOWED_REPOS_JSON');
+    if (allowedProfiles !== undefined) {
+      entry.allowedProfiles = allowedProfiles;
     }
     return Object.freeze(entry);
   };
@@ -399,4 +522,5 @@ module.exports = {
   normalizeProfileName,
   parseRunnerProfiles,
   resolveRunnerProfile,
+  buildGceBillingLabels,
 };
