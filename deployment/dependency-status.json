@@ -5,8 +5,8 @@
   "observedSourceCommit": "79e61e3875708b7b61145c2c520ba5f38cf914c0",
   "sourceInventory": "deployment/dependency-inventory.json",
   "lockSha256": {
-    "package-lock.json": "3d78d6fba3c9243f4b56c97ba6b0bb3b5dd26626a4a4cb508c24bfbdd19bad61",
-    "deployment/deployment-package-lock.json": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
+    "package-lock.json": "2a5407db405b6adbdbcf5f05c1a6a564b7993394573ea09a307ebd7d351d05f0",
+    "deployment/deployment-package-lock.json": "2766bfe6bdbcf8c9abdc33d05e4f51f56da241d5d964ab2bdbee64a7a86a79ef"
   },
   "ownership": {
     "canonicalRuntime": "package.json dependencies; exact pins, Node24, CommonJS",
@@ -602,6 +602,16 @@
         }
       },
       "direct_dependencies_changed": false
+    },
+    {
+      "versionAlignment": "0.3.0",
+      "observedAt": "2027-01-01",
+      "scope": "Metadata-only version alignment to 0.3.0 across package.json, workspace packages, deployment/deployment-package.json, package-lock.json, and deployment/deployment-package-lock.json for the v0.3.0 release. Zero dependency versions or integrity hashes changed. Historical advisory/API observations retain their original dates; this record is not a new advisory clearance.",
+      "direct_dependencies_changed": false,
+      "lockSha256": {
+        "package-lock.json": "2a5407db405b6adbdbcf5f05c1a6a564b7993394573ea09a307ebd7d351d05f0",
+        "deployment/deployment-package-lock.json": "2766bfe6bdbcf8c9abdc33d05e4f51f56da241d5d964ab2bdbee64a7a86a79ef"
+      }
     }
   ]
 }
