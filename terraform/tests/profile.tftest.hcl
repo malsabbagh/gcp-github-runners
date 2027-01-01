@@ -859,3 +859,84 @@ run "wave3_reject_invalid_warm_window_timezone" {
   }
   expect_failures = [var.runner_profiles]
 }
+
+run "org_mode_default_off_omits_env_vars" {
+  command = plan
+  assert {
+    condition     = !contains(keys(local.runtime_environment), "GITHUB_ORG_LOGIN") && !contains(keys(local.runtime_environment), "GITHUB_ORG_ID") && !contains(keys(local.runtime_environment), "ORG_ADMISSION_MODE") && !contains(keys(local.runtime_environment), "ORG_RUNNER_REGISTRATION")
+    error_message = "Default single-repo mode must omit all organization environment variables."
+  }
+}
+
+run "org_mode_enabled_emits_expected_env_vars" {
+  command = plan
+  variables {
+    github_org_login        = "example-org"
+    github_org_id           = "987654321"
+    org_admission_mode      = "all_org_private_repos"
+    org_runner_registration = true
+  }
+  assert {
+    condition     = local.runtime_environment.GITHUB_ORG_LOGIN == "example-org" && local.runtime_environment.GITHUB_ORG_ID == "987654321" && local.runtime_environment.ORG_ADMISSION_MODE == "all_org_private_repos" && local.runtime_environment.ORG_RUNNER_REGISTRATION == "true"
+    error_message = "Enabled organization mode must emit org login, ID, admission mode, and runner registration flags."
+  }
+  assert {
+    condition     = !contains(keys(local.provisioner_environment), "GITHUB_ORG_LOGIN") && !contains(keys(local.provisioner_environment), "GITHUB_ORG_ID") && !contains(keys(local.provisioner_environment), "ORG_RUNNER_REGISTRATION")
+    error_message = "Provisioner environment must not receive organization webhook or registration flags."
+  }
+}
+
+run "org_mode_explicit_allowlist_without_org_registration" {
+  command = plan
+  variables {
+    github_org_login = "example-org"
+    github_org_id    = "987654321"
+  }
+  assert {
+    condition     = local.runtime_environment.GITHUB_ORG_LOGIN == "example-org" && local.runtime_environment.GITHUB_ORG_ID == "987654321" && local.runtime_environment.ORG_ADMISSION_MODE == "explicit_allowlist" && !contains(keys(local.runtime_environment), "ORG_RUNNER_REGISTRATION")
+    error_message = "Org mode defaults to explicit_allowlist and repo-scoped runner registration."
+  }
+}
+
+run "org_mode_reject_partial_org_config" {
+  command = plan
+  variables {
+    github_org_login = "example-org"
+  }
+  expect_failures = [var.github_org_id]
+}
+
+run "org_mode_reject_unsafe_org_id" {
+  command = plan
+  variables {
+    github_org_login = "example-org"
+    github_org_id    = "9007199254740992"
+  }
+  expect_failures = [var.github_org_id]
+}
+
+run "org_mode_reject_invalid_admission_mode" {
+  command = plan
+  variables {
+    github_org_login   = "example-org"
+    github_org_id      = "987654321"
+    org_admission_mode = "public_allowed"
+  }
+  expect_failures = [var.org_admission_mode]
+}
+
+run "org_mode_reject_all_org_private_repos_without_org" {
+  command = plan
+  variables {
+    org_admission_mode = "all_org_private_repos"
+  }
+  expect_failures = [var.org_admission_mode]
+}
+
+run "org_mode_reject_org_runner_registration_without_org" {
+  command = plan
+  variables {
+    org_runner_registration = true
+  }
+  expect_failures = [var.org_runner_registration]
+}

@@ -167,6 +167,36 @@ class SetupTests(unittest.TestCase):
             self.assertIn("Direct deployment is unsupported", result.stderr)
             self.assertFalse((self.root / "request.json").exists())
 
+    def test_setup_webhook_org_mode_posts_to_org_hooks_and_validates_org(self):
+        self.cli(
+            "gh",
+            "import os,sys,json\n"
+            "from pathlib import Path\n"
+            "if 'api' in sys.argv:\n"
+            " Path(os.environ['FIXTURE_ROOT']+'/gh-args.json').write_text(json.dumps(sys.argv[1:]))\n"
+            " Path(os.environ['FIXTURE_ROOT']+'/request.json').write_text(sys.stdin.read())\n"
+            " print('credential-bearing synthetic response')\n"
+            " sys.exit(int(os.environ.get('FIXTURE_GH_EXIT','0')))\n",
+        )
+        result = self.run_shell("setup-webhook.sh", "--org", "example-org", input="synthetic-org-secret\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        gh_args = json.loads((self.root / "gh-args.json").read_text())
+        self.assertIn("orgs/example-org/hooks", gh_args)
+        request = json.loads((self.root / "request.json").read_text())
+        self.assertEqual(request["config"]["url"], URL)
+        self.assertEqual(request["config"]["secret"], "synthetic-org-secret")
+        self.assertEqual(request["events"], ["workflow_job"])
+        self.assertNotIn(URL, result.stdout)
+        self.assertNotIn("credential-bearing", result.stdout)
+        self.assertNotIn("synthetic-org-secret", result.stdout + result.stderr)
+        # Invalid org login fails before invoking gh
+        (self.root / "request.json").unlink()
+        for bad_org in ("../evil", "bad org", "a" * 40, ""):
+            bad = self.run_shell("setup-webhook.sh", "--org", bad_org, input="synthetic-org-secret\n")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Invalid organization login.", bad.stderr)
+            self.assertFalse((self.root / "request.json").exists())
+
     def check_sync(self, *args, powershell=False):
         result = self.run_shell("sync-terraform-config.sh", *args)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

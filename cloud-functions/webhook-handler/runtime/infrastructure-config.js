@@ -17,7 +17,47 @@ const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct"]);
+const ORG_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
+const POSITIVE_ID_RE = /^[1-9][0-9]{0,15}$/;
+const ORG_ADMISSION_MODES = new Set(["explicit_allowlist", "all_org_private_repos"]);
 const { DEFAULT_PROFILE_NAME, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
+
+function parseOrgConfiguration(env) {
+  const hasLogin = env.GITHUB_ORG_LOGIN !== undefined && env.GITHUB_ORG_LOGIN !== "";
+  const hasId = env.GITHUB_ORG_ID !== undefined && env.GITHUB_ORG_ID !== "";
+  if (hasLogin !== hasId) {
+    throw new Error("GITHUB_ORG_LOGIN and GITHUB_ORG_ID must both be set or both omitted");
+  }
+  const rawMode = env.ORG_ADMISSION_MODE;
+  if (rawMode !== undefined && (typeof rawMode !== "string" || !ORG_ADMISSION_MODES.has(rawMode))) {
+    throw new Error("Invalid ORG_ADMISSION_MODE");
+  }
+  const rawOrgReg = env.ORG_RUNNER_REGISTRATION;
+  if (rawOrgReg !== undefined && rawOrgReg !== "true" && rawOrgReg !== "false") {
+    throw new Error("Invalid ORG_RUNNER_REGISTRATION");
+  }
+  if (!hasLogin) {
+    if (rawMode === "all_org_private_repos") {
+      throw new Error("ORG_ADMISSION_MODE all_org_private_repos requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID");
+    }
+    if (rawOrgReg === "true") {
+      throw new Error("ORG_RUNNER_REGISTRATION requires GITHUB_ORG_LOGIN and GITHUB_ORG_ID");
+    }
+    return {};
+  }
+  const orgLogin = required(env, "GITHUB_ORG_LOGIN", ORG_LOGIN_RE);
+  const orgIdStr = required(env, "GITHUB_ORG_ID", POSITIVE_ID_RE);
+  const orgId = Number(orgIdStr);
+  if (!Number.isSafeInteger(orgId) || orgId <= 0) {
+    throw new Error("Invalid GITHUB_ORG_ID");
+  }
+  return {
+    GITHUB_ORG_LOGIN: orgLogin,
+    GITHUB_ORG_ID: orgId,
+    ORG_ADMISSION_MODE: rawMode || "explicit_allowlist",
+    ...(rawOrgReg === "true" ? { ORG_RUNNER_REGISTRATION: true } : {}),
+  };
+}
 
 function parseRunnerZones(env, defaultZone) {
   if (env.RUNNER_ZONES_JSON === undefined) return Object.freeze([defaultZone]);
@@ -81,6 +121,7 @@ function readInfrastructureConfiguration(env = process.env) {
         ? { ALLOWED_REPOSITORIES: Object.freeze([Object.freeze({ owner: env.GITHUB_REPO_OWNER, repo: env.GITHUB_REPO_NAME })]) }
         : {})),
     ...(runnerProfiles !== undefined ? { RUNNER_PROFILES: runnerProfiles } : {}),
+    ...parseOrgConfiguration(env),
   });
 }
 function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readInfrastructureConfiguration(env)) {

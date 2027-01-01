@@ -13,6 +13,7 @@ const { createGitHubAppRunnerAdapter, createSecretManagerPrivateKeyProvider } = 
 const {
   createRepositoryScope,
   parseAllowedRepositories,
+  synthesizeOrgRepoConfig,
   DEFAULT_PROFILE_NAME,
   resolveRunnerProfile,
 } = require("../../shared-domain/allocation-domain");
@@ -49,6 +50,11 @@ const EVENTS_COLLECTION = INFRASTRUCTURE_CONFIG.EVENTS_COLLECTION;
 const MAX_RUNNER_VMS = INFRASTRUCTURE_CONFIG.MAX_RUNNER_VMS;
 const RUNNERS_PER_VM = INFRASTRUCTURE_CONFIG.RUNNERS_PER_VM;
 const runnerProfiles = INFRASTRUCTURE_CONFIG.RUNNER_PROFILES || [];
+const orgLogin = INFRASTRUCTURE_CONFIG.GITHUB_ORG_LOGIN;
+const orgId = INFRASTRUCTURE_CONFIG.GITHUB_ORG_ID;
+const orgEnabled = Boolean(orgLogin && orgId);
+const orgAdmissionMode = orgEnabled ? (INFRASTRUCTURE_CONFIG.ORG_ADMISSION_MODE || "explicit_allowlist") : null;
+const orgRunnerRegistration = orgEnabled && INFRASTRUCTURE_CONFIG.ORG_RUNNER_REGISTRATION === true;
 const repoScope = createRepositoryScope(
   environment.ALLOWED_REPOS_JSON !== undefined
     ? parseAllowedRepositories(environment, { requireAppConfig: false })
@@ -214,33 +220,108 @@ function resolveProfile(event) {
   if (!Array.isArray(event?.labels)) return null;
   return resolveRunnerProfile(event.labels, runnerProfiles, getDefaultProfile());
 }
+function buildOrgBaseConfig(existingRepoConfig) {
+  return {
+    projectId: PROJECT_ID,
+    appId: existingRepoConfig?.appId ?? environment.GITHUB_APP_ID,
+    installationId: existingRepoConfig?.installationId ?? environment.GITHUB_APP_INSTALLATION_ID,
+    runnerGroupId: existingRepoConfig?.runnerGroupId ?? environment.RUNNER_GROUP_ID,
+    privateKeyVersion: existingRepoConfig?.privateKeyVersion ?? environment.GITHUB_APP_PRIVATE_KEY_VERSION,
+    webhookSecretVersion: existingRepoConfig?.webhookSecretVersion ?? WEBHOOK_SECRET_VERSION,
+    ...(existingRepoConfig?.allowedProfiles ? { allowedProfiles: existingRepoConfig.allowedProfiles } : {}),
+  };
+}
+function validateOrgPayload(eventData, existingRepoConfig) {
+  const synthesized = synthesizeOrgRepoConfig({
+    orgLogin,
+    orgId,
+    organization: eventData.organization,
+    repository: eventData.repository,
+    baseConfig: buildOrgBaseConfig(existingRepoConfig),
+  });
+  if (existingRepoConfig && existingRepoConfig.repositoryId !== undefined &&
+      existingRepoConfig.repositoryId !== synthesized.repositoryId) {
+    throw new Error("Repository ID mismatch");
+  }
+  return synthesized;
+}
+function resolveEligibleRepo(event) {
+  const existing = repoScope.find(event?.repo_owner, event?.repo_name);
+  if (orgEnabled) {
+    if (!existing && orgAdmissionMode !== "all_org_private_repos") return null;
+    try {
+      const synthesized = synthesizeOrgRepoConfig({
+        orgLogin,
+        orgId,
+        ...(event?.repo_org_id !== undefined ? { organization: { id: event.repo_org_id, login: event.repo_owner } } : {}),
+        repository: {
+          id: event?.repo_id,
+          name: event?.repo_name,
+          private: event?.repo_private,
+          visibility: event?.repo_visibility,
+          archived: event?.repo_archived,
+          owner: { id: event?.repo_owner_id, login: event?.repo_owner, type: "Organization" },
+        },
+        baseConfig: buildOrgBaseConfig(existing),
+      });
+      if (existing && existing.repositoryId !== undefined && existing.repositoryId !== synthesized.repositoryId) {
+        return null;
+      }
+      return synthesized;
+    } catch (_) {
+      return null;
+    }
+  }
+  return existing;
+}
 function eligible(event) {
   if (!environment.GITHUB_REPO_OWNER || !environment.GITHUB_REPO_NAME || !environment.CLOUDBUILD_SERVICE_ACCOUNT) throw new Error("Missing managed provisioning configuration");
-  if (!repoScope.includes(event.repo_owner, event.repo_name) || !Array.isArray(event.labels)) return false;
+  if (!Array.isArray(event.labels)) return false;
+  const scopedEntry = repoScope.find(event.repo_owner, event.repo_name);
+  const dynamicOrgAllowed = !scopedEntry && orgEnabled && orgAdmissionMode === "all_org_private_repos" &&
+    Boolean(resolveEligibleRepo(event));
+  if (!scopedEntry && !dynamicOrgAllowed) return false;
+  const profileAllowed = profileName => scopedEntry
+    ? repoScope.allowsProfile(event.repo_owner, event.repo_name, profileName)
+    : true;
   if (runnerProfiles.length > 0) {
     const profile = resolveProfile(event);
-    return Boolean(profile && repoScope.allowsProfile(event.repo_owner, event.repo_name, profile.name));
+    return Boolean(profile && profileAllowed(profile.name));
   }
   const registered = registeredLabels();
   return event.labels.every(label => registered.includes(label)) &&
     requiredLabels().every(label => event.labels.includes(label)) &&
-    repoScope.allowsProfile(event.repo_owner, event.repo_name, DEFAULT_PROFILE_NAME);
+    profileAllowed(DEFAULT_PROFILE_NAME);
 }
 const repositoryAdapters = new Map();
-async function verifyPrivateRepository(repoConfig) {
-  if (clients.verifyPrivateRepository) return clients.verifyPrivateRepository(repoConfig);
+const MAX_DYNAMIC_ADAPTERS = 128;
+function resolveRunnerGroupId(profile, target, defaultRunnerGroupId) {
+  const candidate = profile?.runnerGroupId ?? target?.runnerGroupId ?? defaultRunnerGroupId;
+  if (typeof candidate === "number") return Number.isSafeInteger(candidate) && candidate > 0 ? candidate : null;
+  if (typeof candidate === "string" && /^[1-9][0-9]{0,15}$/.test(candidate)) return Number(candidate);
+  return null;
+}
+async function verifyPrivateRepository(repoConfig, profile = null) {
+  if (clients.verifyPrivateRepository) return clients.verifyPrivateRepository(repoConfig, profile);
   const target = repoConfig || repoScope.entries[0];
-  const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
   try {
+    const fallbackAppConfig = readBootstrapConfiguration(environment);
+    const effectiveRunnerGroupId = resolveRunnerGroupId(profile, target, fallbackAppConfig.runnerGroupId);
+    if (!effectiveRunnerGroupId) throw Error('Repository configuration invalid');
+    const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}/rg:${effectiveRunnerGroupId}`;
     if (!repositoryAdapters.has(adapterKey)) {
-      const fallbackAppConfig = readBootstrapConfiguration(environment);
+      if (repositoryAdapters.size >= MAX_DYNAMIC_ADAPTERS) {
+        const oldest = repositoryAdapters.keys().next().value;
+        repositoryAdapters.delete(oldest);
+      }
       const appConfig = {
         appId: target.appId ?? fallbackAppConfig.appId,
         installationId: target.installationId ?? fallbackAppConfig.installationId,
         repositoryId: target.repositoryId ?? fallbackAppConfig.repositoryId,
-        runnerGroupId: target.runnerGroupId ?? fallbackAppConfig.runnerGroupId,
+        runnerGroupId: effectiveRunnerGroupId,
         privateKeyVersion: target.privateKeyVersion ?? fallbackAppConfig.privateKeyVersion,
         jitReleaseWindowMs: fallbackAppConfig.jitReleaseWindowMs,
+        ...(orgRunnerRegistration ? { orgRunnerRegistration: true, orgLogin, orgId } : {}),
       };
       if (!appConfig.privateKeyVersion.startsWith(`projects/${PROJECT_ID}/`)) throw Error('Repository configuration invalid');
       repositoryAdapters.set(adapterKey, createGitHubAppRunnerAdapter({...appConfig,
@@ -248,22 +329,46 @@ async function verifyPrivateRepository(repoConfig) {
         privateKeyProvider: createSecretManagerPrivateKeyProvider({secretVersion: appConfig.privateKeyVersion, secretManagerClient: secretManager})}));
     }
     return (await repositoryAdapters.get(adapterKey)).verifyPrivateRepository();
-  } catch (_) { repositoryAdapters.delete(adapterKey); throw Error('Repository verification unavailable'); }
+  } catch (_) {
+    for (const key of [...repositoryAdapters.keys()]) {
+      if (key.startsWith(`${target.owner.toLowerCase()}/${target.repo.toLowerCase()}/`)) repositoryAdapters.delete(key);
+    }
+    throw Error('Repository verification unavailable');
+  }
 }
 async function authorizeDemand(event) {
-  const repoConfig = repoScope.find(event.repo_owner, event.repo_name);
+  const repoConfig = resolveEligibleRepo(event);
   const repositoryId = repoConfig?.repositoryId !== undefined
     ? String(repoConfig.repositoryId)
     : environment.GITHUB_REPOSITORY_ID;
   if (!eligible(event) || !repoConfig || event.verifiedWebhook !== true || event.repo_private !== true ||
       typeof repositoryId !== 'string' || !/^[1-9][0-9]{0,15}$/.test(repositoryId) ||
       !Number.isSafeInteger(Number(repositoryId)) || event.repo_id !== Number(repositoryId)) return false;
-  try { return await verifyPrivateRepository(repoConfig) === true; }
+  const profile = runnerProfiles.length > 0 ? resolveProfile(event) : null;
+  try { return await verifyPrivateRepository(repoConfig, profile) === true; }
   catch (_) { const error = Error('Repository verification unavailable'); error.code = 'REPOSITORY_UNAVAILABLE'; throw error; }
 }
 const actualAssociations = createActualJobAssociation({ firestore,
   repositoryOwner: environment.GITHUB_REPO_OWNER, repositoryName: environment.GITHUB_REPO_NAME,
   allowedRepositories: repoScope.entries });
+const dynamicAssociationObservers = new Map();
+function getAssociationObserver(targetRepo) {
+  if (repoScope.includes(targetRepo.owner, targetRepo.repo)) return actualAssociations;
+  const key = `${targetRepo.owner.toLowerCase()}/${targetRepo.repo.toLowerCase()}`;
+  if (!dynamicAssociationObservers.has(key)) {
+    if (dynamicAssociationObservers.size >= MAX_DYNAMIC_ADAPTERS) {
+      const oldest = dynamicAssociationObservers.keys().next().value;
+      dynamicAssociationObservers.delete(oldest);
+    }
+    dynamicAssociationObservers.set(key, createActualJobAssociation({
+      firestore,
+      repositoryOwner: environment.GITHUB_REPO_OWNER,
+      repositoryName: environment.GITHUB_REPO_NAME,
+      allowedRepositories: [...repoScope.entries, targetRepo],
+    }));
+  }
+  return dynamicAssociationObservers.get(key);
+}
 const recovery = createAllocationRecovery({ firestore, compute: computeClient, cloudBuild,
   project: PROJECT_ID, zone: DEFAULT_ZONE,
   zones: INFRASTRUCTURE_CONFIG.RUNNER_ZONES,
@@ -356,15 +461,42 @@ async function webhookHandler(req, res) {
     try { eventData = JSON.parse(payload.toString("utf8")); }
     catch { return res.status(400).send("Invalid JSON"); }
 
-    // Only configured repositories may create demand or completion records,
-    // and the raw signature must match that repository's bound webhook secret.
-    const repoConfig = repoScope.find(eventData.repository?.owner?.login, eventData.repository?.name);
-    if (!repoConfig) {
-      return res.status(200).send("Repository outside configured scope");
-    }
-    const expectedSecretVersion = repoConfig.webhookSecretVersion || WEBHOOK_SECRET_VERSION;
-    if (!matchedSecretVersions.has(expectedSecretVersion)) {
-      return res.status(401).send("Unauthorized");
+    // Only configured repositories (or verified org-private repos when org mode
+    // is enabled) may create demand or completion records, and the raw signature
+    // must match the bound webhook secret.
+    const existingRepoConfig = repoScope.find(eventData.repository?.owner?.login, eventData.repository?.name);
+    let repoConfig = existingRepoConfig;
+    if (!orgEnabled) {
+      if (!repoConfig) {
+        return res.status(200).send("Repository outside configured scope");
+      }
+      const expectedSecretVersion = repoConfig.webhookSecretVersion || WEBHOOK_SECRET_VERSION;
+      if (!matchedSecretVersions.has(expectedSecretVersion)) {
+        return res.status(401).send("Unauthorized");
+      }
+    } else if (orgAdmissionMode === "all_org_private_repos") {
+      const expectedSecretVersion = existingRepoConfig?.webhookSecretVersion || WEBHOOK_SECRET_VERSION;
+      if (!matchedSecretVersions.has(expectedSecretVersion)) {
+        return res.status(401).send("Unauthorized");
+      }
+      try {
+        repoConfig = validateOrgPayload(eventData, existingRepoConfig);
+      } catch (_) {
+        return res.status(200).send("Repository not eligible for new demand");
+      }
+    } else {
+      if (!existingRepoConfig) {
+        return res.status(200).send("Repository outside configured scope");
+      }
+      const expectedSecretVersion = existingRepoConfig.webhookSecretVersion || WEBHOOK_SECRET_VERSION;
+      if (!matchedSecretVersions.has(expectedSecretVersion)) {
+        return res.status(401).send("Unauthorized");
+      }
+      try {
+        repoConfig = validateOrgPayload(eventData, existingRepoConfig);
+      } catch (_) {
+        return res.status(200).send("Repository not eligible for new demand");
+      }
     }
 
     // Process different types of events
@@ -383,10 +515,16 @@ async function webhookHandler(req, res) {
         job_id: eventData.workflow_job?.id,
         run_id: eventData.workflow_job?.run_id,
         run_attempt: eventData.workflow_job?.run_attempt || "1",
-        repo_owner: eventData.repository?.owner?.login,
-        repo_name: eventData.repository?.name,
-        repo_id: eventData.repository?.id,
-        repo_private: eventData.repository?.private,
+        repo_owner: orgEnabled ? repoConfig.owner : eventData.repository?.owner?.login,
+        repo_name: orgEnabled ? repoConfig.repo : eventData.repository?.name,
+        repo_id: orgEnabled ? repoConfig.repositoryId : eventData.repository?.id,
+        repo_private: orgEnabled ? eventData.repository?.private === true : eventData.repository?.private,
+        ...(orgEnabled ? {
+          repo_visibility: eventData.repository?.visibility,
+          repo_archived: eventData.repository?.archived === true,
+          repo_owner_id: Number(eventData.repository?.owner?.id),
+          repo_org_id: eventData.organization?.id !== undefined ? Number(eventData.organization.id) : orgId,
+        } : {}),
         runner_name: eventData.workflow_job?.runner_name,
         runner_id: eventData.workflow_job?.runner_id,
         verifiedWebhook: true,
@@ -401,7 +539,8 @@ async function webhookHandler(req, res) {
       // Authentication/repository checks above own admission; the observer then
       // requires the exact already-issued runner/claim/incarnation before writes.
       if (["in_progress", "completed"].includes(action)) {
-        const observed = await actualAssociations.observe(processedEventData);
+        const observer = getAssociationObserver(repoConfig);
+        const observed = await observer.observe(processedEventData);
         if (observed.reason === 'association_state_unavailable')
           return res.status(503).send('Actual job observation requires retry');
       }

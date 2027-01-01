@@ -27,3 +27,23 @@ Cleanup is controller owned and follows authenticated completion/incarnation evi
 For qualification, first use a disposable job with no sensitive repository data. Confirm queued/in-progress/completed webhook observations, exactly one issued runner, no restart/re-registration, and cloud absence before charge release. The example is documentation, not an enabled repository workflow.
 
 Public PR examples use hosted runners. Keep private workload repository writers and workflows trusted; a manual dispatch guard is defense in depth, not hostile-code isolation.
+
+## Organization-level webhooks and runner groups
+
+Organization mode is opt-in and disabled by default so single-repository stacks experience zero Terraform or runtime drift. Set both `github_org_login` and `github_org_id` (verified positive safe decimal string) to enable organization-level `workflow_job` webhook validation:
+
+```hcl
+github_org_login        = "example-org"
+github_org_id           = "987654321"
+org_admission_mode      = "explicit_allowlist" # or "all_org_private_repos"
+org_runner_registration = false                # true switches all 4 adapter methods to /orgs/{org}/actions/runners
+```
+
+- **`org_admission_mode`:**
+  - `explicit_allowlist` (default): only repositories listed in `repository_owner`/`repository_name` or `allowed_repositories` are admitted, and org payloads are validated against `github_org_login` and `github_org_id`.
+  - `all_org_private_repos`: dynamically admits private repositories owned by `github_org_id` using `synthesizeOrgRepoConfig`. Public, `internal`, and archived repositories, as well as any org or owner ID mismatch, fail closed without Firestore writes or VM creation. Every reservation is bound strictly to concrete `payload.repository.id` so distinct organization repositories never share a multi-runner VM.
+- **`org_runner_registration`:**
+  - `false` (default): keeps all four GitHub App adapter methods (`mintJit`, `inspectOwnedRunner`, `listRunnerPage`, `deregisterOwnedRunner`) strictly repo-scoped with `administration: write` and `repositoryIds: [repositoryId]`.
+  - `true`: switches all four adapter methods in lockstep to `/orgs/{org}/actions/runners/...` using `organization_self_hosted_runners: write`.
+- **Effective `runner_group_id`:** resolved in order as `profile.runnerGroupId ?? repoEntry.runnerGroupId ?? defaultRunnerGroupId`.
+- **Registering the org webhook:** use `scripts/setup-webhook.sh --org <org-login>` (which delegates to `python3 scripts/operator_cli.py setup-webhook --org <org-login>`) to register `POST /orgs/<org-login>/hooks` with `events: ["workflow_job"]` without printing secrets or provider responses.
