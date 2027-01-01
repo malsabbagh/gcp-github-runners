@@ -16,7 +16,7 @@
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "92854f423b9926246c175b995cd607b50ec7db7f429d6a86b16a87b59106e39a"
+      "sha256": "c40f732d4628ed2f009a80ed0272c29d3981fd4c9e80830606e4e626d6b0fda6"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",

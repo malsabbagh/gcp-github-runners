@@ -510,3 +510,125 @@ test('retireUnbootstrapped fails closed on multi-runner reusedVm ownership and r
   });
   assert.deepEqual(await f.controller.retireUnbootstrapped(f.request), {status: 'retired', mode: 'unbootstrapped'});
 });
+
+test('multi-runner orphan reconciles each tracked sibling slot sequentially and fails closed on untracked or stale registrations', async () => {
+  const makeMultiOrphanFixture = ({extraRunners = [], removeSiblingDuringDelete = false} = {}) => {
+    const repoOwner = 'example-owner', repoName = 'example-repository';
+    const ev0 = {repo_owner: repoOwner, repo_name: repoName, run_id: '50', job_id: '100', run_attempt: '1'};
+    const ev1 = {repo_owner: repoOwner, repo_name: repoName, run_id: '50', job_id: '101', run_attempt: '1'};
+    const {key: key0, name: vmName} = identity(ev0);
+    const {key: key1} = identity(ev1);
+    const instanceId = '987654321';
+    const instanceCreationTimestamp = '2027-01-01T00:00:00.000Z';
+    const labels = ['self-hosted', 'linux', 'x64', 'gcp-runner'];
+    const token0 = '11111111-1111-4111-8111-111111111111';
+    const token1 = '33333333-3333-4333-8333-333333333333';
+    const claim0 = '22222222-2222-4222-8222-222222222222';
+    const claim1 = '44444444-4444-4444-8444-444444444444';
+    const runnerName0 = `${vmName}-s0`;
+    const runnerName1 = `${vmName}-s1`;
+    const bootstrap0 = {version: 1, state: 'claimed', mintOutcome: 'observed', claimId: claim0, runnerId: 501, runnerName: runnerName0, runnerLabels: labels};
+    const bootstrap1 = {version: 1, state: 'claimed', mintOutcome: 'observed', claimId: claim1, runnerId: 502, runnerName: runnerName1, runnerLabels: labels};
+    const entry0 = {
+      name: vmName, vmName, hostAllocationKey: key0, slotIndex: 0, runnersPerVm: 4, runnerName: runnerName0,
+      token: token0, zone: 'zone-a', project: 'example-project', instanceId, instanceCreationTimestamp,
+      state: 'orphaned', demandDone: true, bootstrap: bootstrap0,
+      runnerIdentity: {id: 501, name: runnerName0, labels},
+    };
+    const entry1 = {
+      name: vmName, vmName, hostAllocationKey: key0, slotIndex: 1, runnersPerVm: 4, runnerName: runnerName1, reusedVm: true,
+      token: token1, zone: 'zone-a', project: 'example-project', instanceId, instanceCreationTimestamp,
+      state: 'orphaned', demandDone: true, bootstrap: bootstrap1,
+      runnerIdentity: {id: 502, name: runnerName1, labels},
+    };
+    const pool = {entries: JSON.stringify({[key0]: entry0, [key1]: entry1})};
+    const jobs = {
+      [key0]: {done: true, event: JSON.stringify(ev0), bootstrap: JSON.stringify(bootstrap0)},
+      [key1]: {done: true, event: JSON.stringify(ev1), bootstrap: JSON.stringify(bootstrap1)},
+    };
+    let runners = [
+      {id: 501, name: runnerName0, busy: false, labels: labels.map(name => ({name}))},
+      {id: 502, name: runnerName1, busy: false, labels: labels.map(name => ({name}))},
+      ...extraRunners.map(r => ({...r, labels: labels.map(name => ({name}))})),
+    ];
+    const deletedRunnerIds = [];
+    const firestore = {
+      doc: docPath => ({name: docPath}),
+      runTransaction: async body => body({
+        get: async ref => {
+          if (ref.name.startsWith('provisioning_pools/')) return {exists: true, data: () => structuredClone(pool)};
+          const k = ref.name.split('/')[1];
+          return {exists: true, data: () => structuredClone(jobs[k])};
+        },
+        set: (ref, data, options) => {
+          const target = ref.name.startsWith('provisioning_pools/') ? pool : jobs[ref.name.split('/')[1]];
+          if (!options?.merge) Object.keys(target).forEach(k => delete target[k]);
+          Object.assign(target, structuredClone(data));
+        },
+      }),
+    };
+    const compute = {
+      get: async () => { throw {code: 5}; },
+      delete: async () => { throw Error('delete must not execute for absent orphan'); },
+    };
+    const runnerAdapter = {
+      listRunnerPage: async ({page, perPage}) => ({
+        total_count: runners.length,
+        runners: structuredClone(runners.slice((page - 1) * perPage, page * perPage)),
+      }),
+      inspectOwnedRunner: async ({runnerId}) => {
+        const row = runners.find(r => r.id === runnerId);
+        return row ? {status: 'present', busy: row.busy} : {status: 'absent'};
+      },
+      deregisterOwnedRunner: async ({runnerId}) => {
+        deletedRunnerIds.push(runnerId);
+        runners = runners.filter(r => r.id !== runnerId);
+        if (removeSiblingDuringDelete) {
+          const current = JSON.parse(pool.entries);
+          delete current[key1];
+          pool.entries = JSON.stringify(current);
+        }
+        return {status: 'absent'};
+      },
+    };
+    const controller = createRetirementController({
+      firestore, compute, runnerAdapter, projectId: 'example-project',
+      repositoryOwner: repoOwner, repositoryName: repoName, approvedQuiescence: true,
+    });
+    const req0 = {key: key0, name: vmName, token: token0, zone: 'zone-a', project: 'example-project', instanceId, instanceCreationTimestamp, claimId: claim0};
+    const req1 = {key: key1, name: vmName, token: token1, zone: 'zone-a', project: 'example-project', instanceId, instanceCreationTimestamp, claimId: claim1};
+    return {key0, key1, vmName, req0, req1, pool, controller, deletedRunnerIds, getRunners: () => runners};
+  };
+
+  // 1. Sequential reconciliation of sibling slots -s0 and -s1 succeeds.
+  const ok = makeMultiOrphanFixture();
+  assert.deepEqual(await ok.controller.reconcileOrphan(ok.req0), {status: 'orphan_reconciled', accountingGap: false});
+  assert.deepEqual(ok.deletedRunnerIds, [501]);
+  assert.equal(JSON.parse(ok.pool.entries)[ok.key0], undefined);
+  assert.ok(JSON.parse(ok.pool.entries)[ok.key1]);
+  assert.deepEqual(ok.getRunners().map(r => r.id), [502]);
+  assert.deepEqual(await ok.controller.reconcileOrphan(ok.req1), {status: 'orphan_reconciled', accountingGap: false});
+  assert.deepEqual(ok.deletedRunnerIds, [501, 502]);
+  assert.deepEqual(JSON.parse(ok.pool.entries), {});
+  assert.deepEqual(ok.getRunners(), []);
+
+  // 2. Untracked near-prefix runner (-s99) still fails closed with zero deletions.
+  const untracked = makeMultiOrphanFixture({
+    extraRunners: [{id: 599, name: `${identity({repo_owner: 'example-owner', repo_name: 'example-repository', run_id: '50', job_id: '100', run_attempt: '1'}).name}-s99`, busy: false}],
+  });
+  assert.deepEqual(await untracked.controller.reconcileOrphan(untracked.req0), {
+    status: 'preserved',
+    reason: 'orphan_registration_unknown_or_busy',
+  });
+  assert.deepEqual(untracked.deletedRunnerIds, []);
+  assert.ok(JSON.parse(untracked.pool.entries)[untracked.key0]);
+
+  // 3. Sibling removed from pool while its GitHub runner remains still fails closed post-deregistration.
+  const staleSibling = makeMultiOrphanFixture({removeSiblingDuringDelete: true});
+  assert.deepEqual(await staleSibling.controller.reconcileOrphan(staleSibling.req0), {
+    status: 'preserved',
+    reason: 'orphan_absence_unconfirmed',
+  });
+  assert.deepEqual(staleSibling.deletedRunnerIds, [501]);
+  assert.ok(JSON.parse(staleSibling.pool.entries)[staleSibling.key0]);
+});
