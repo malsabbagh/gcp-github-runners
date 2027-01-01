@@ -255,8 +255,8 @@ run "direct_provisioner_private_defaults" {
   }
 }
 run "reject_cloud_build_legacy_transport" {
-  command         = plan
-  variables       { provisioning_transport = "cloud_build_legacy" }
+  command = plan
+  variables { provisioning_transport = "cloud_build_legacy" }
   expect_failures = [var.provisioning_transport]
 }
 run "reject_invalid_provisioning_transport" {
