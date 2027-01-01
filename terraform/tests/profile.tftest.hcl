@@ -569,3 +569,293 @@ run "reject_empty_allowed_profiles" {
   }
   expect_failures = [var.allowed_repositories]
 }
+
+run "wave3_default_fields_omitted_from_plan_known_locals" {
+  command = plan
+  variables {
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 60
+        max_runner_vms           = 2
+        runners_per_vm           = 2
+      }
+    }
+  }
+  assert {
+    condition     = !contains(keys(local.controller_runner_profiles[0]), "runnerGroupId") && !contains(keys(local.controller_runner_profiles[0]), "localSsdCount") && !contains(keys(local.controller_runner_profiles[0]), "enableGcsCache") && !contains(keys(local.controller_runner_profiles[0]), "minWarmVms") && !contains(keys(local.controller_runner_profiles[0]), "warmWindowCronStart") && !contains(keys(local.controller_runner_profiles[0]), "warmWindowCronEnd") && !contains(keys(local.controller_runner_profiles[0]), "warmWindowTimezone")
+    error_message = "Default/null Wave 3 fields must be omitted from controller_runner_profiles."
+  }
+  assert {
+    condition     = !contains(keys(local.provisioner_runner_profiles[0]), "runnerGroupId") && !contains(keys(local.provisioner_runner_profiles[0]), "localSsdCount") && !contains(keys(local.provisioner_runner_profiles[0]), "enableGcsCache") && !contains(keys(local.provisioner_runner_profiles[0]), "minWarmVms") && !contains(keys(local.provisioner_runner_profiles[0]), "warmWindowCronStart") && !contains(keys(local.provisioner_runner_profiles[0]), "warmWindowCronEnd") && !contains(keys(local.provisioner_runner_profiles[0]), "warmWindowTimezone")
+    error_message = "Default/null Wave 3 fields must be omitted from provisioner_runner_profiles."
+  }
+}
+
+run "wave3_non_default_fields_propagate_safely" {
+  command = plan
+  variables {
+    runner_profiles = {
+      ssd = {
+        runner_routing_label     = "gcp-ssd"
+        required_runner_labels   = ["self-hosted", "gcp-ssd"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-ssd"]
+        machine_type             = "c3-standard-8"
+        worker_disk_size_gb      = 100
+        worker_disk_type         = "hyperdisk-balanced"
+        max_runner_vms           = 4
+        runners_per_vm           = 1
+        runner_group_id          = "42"
+        local_ssd_count          = 2
+        enable_gcs_cache         = true
+        min_warm_vms             = 1
+        warm_window_cron_start   = "0 13 * * 1-5"
+        warm_window_cron_end     = "0 23 * * 1-5"
+        warm_window_timezone     = "America/New_York"
+      }
+      armssd = {
+        runner_routing_label     = "gcp-armssd"
+        required_runner_labels   = ["self-hosted", "arm64", "gcp-armssd"]
+        registered_runner_labels = ["self-hosted", "linux", "arm64", "gcp-armssd"]
+        machine_type             = "c4a-standard-4"
+        worker_disk_size_gb      = 80
+        worker_disk_type         = "hyperdisk-balanced"
+        architecture             = "arm64"
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        local_ssd_count          = 1
+      }
+    }
+  }
+  assert {
+    condition     = local.controller_runner_profiles[1].runnerGroupId == "42" && local.controller_runner_profiles[1].localSsdCount == 2 && local.controller_runner_profiles[1].enableGcsCache == true && local.controller_runner_profiles[1].minWarmVms == 1 && local.controller_runner_profiles[1].warmWindowCronStart == "0 13 * * 1-5" && local.controller_runner_profiles[1].warmWindowCronEnd == "0 23 * * 1-5" && local.controller_runner_profiles[1].warmWindowTimezone == "America/New_York"
+    error_message = "Non-default Wave 3 fields must propagate to controller_runner_profiles."
+  }
+  assert {
+    condition     = local.provisioner_runner_profiles[1].localSsdCount == 2 && local.provisioner_runner_profiles[1].enableGcsCache == true && !contains(keys(local.provisioner_runner_profiles[1]), "runnerGroupId") && !contains(keys(local.provisioner_runner_profiles[1]), "minWarmVms") && !contains(keys(local.provisioner_runner_profiles[1]), "warmWindowCronStart") && !contains(keys(local.provisioner_runner_profiles[1]), "warmWindowCronEnd") && !contains(keys(local.provisioner_runner_profiles[1]), "warmWindowTimezone")
+    error_message = "Provisioner profile must include only VM-provisioning Wave 3 fields and never runnerGroupId or warm-window scheduling policy."
+  }
+  assert {
+    condition     = local.controller_runner_profiles[0].localSsdCount == 1 && !contains(keys(local.controller_runner_profiles[0]), "warmWindowTimezone") && local.provisioner_runner_profiles[0].localSsdCount == 1 && !contains(keys(local.provisioner_runner_profiles[0]), "enableGcsCache")
+    error_message = "c4a-* must allow local_ssd_count > 0 and keep default warm_window_timezone and enable_gcs_cache omitted."
+  }
+}
+
+run "wave3_accept_all_nvme_local_ssd_families" {
+  command = plan
+  variables {
+    runner_profiles = {
+      p1 = {
+        runner_routing_label     = "gcp-c2d"
+        required_runner_labels   = ["self-hosted", "gcp-c2d"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-c2d"]
+        machine_type             = "c2d-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 1
+        runners_per_vm           = 1
+        local_ssd_count          = 1
+      }
+      p2 = {
+        runner_routing_label     = "gcp-n2"
+        required_runner_labels   = ["self-hosted", "gcp-n2"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-n2"]
+        machine_type             = "n2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 1
+        runners_per_vm           = 1
+        local_ssd_count          = 2
+      }
+      p3 = {
+        runner_routing_label     = "gcp-n2d"
+        required_runner_labels   = ["self-hosted", "gcp-n2d"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-n2d"]
+        machine_type             = "n2d-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 1
+        runners_per_vm           = 1
+        local_ssd_count          = 4
+      }
+      p4 = {
+        runner_routing_label     = "gcp-c3d"
+        required_runner_labels   = ["self-hosted", "gcp-c3d"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-c3d"]
+        machine_type             = "c3d-standard-8"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 1
+        runners_per_vm           = 1
+        local_ssd_count          = 1
+      }
+      p5 = {
+        runner_routing_label     = "gcp-c4"
+        required_runner_labels   = ["self-hosted", "gcp-c4"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-c4"]
+        machine_type             = "c4-standard-4"
+        worker_disk_size_gb      = 50
+        worker_disk_type         = "hyperdisk-balanced"
+        max_runner_vms           = 1
+        runners_per_vm           = 1
+        local_ssd_count          = 8
+      }
+    }
+  }
+  assert {
+    condition     = length(local.controller_runner_profiles) == 5
+    error_message = "All NVMe Local SSD-capable families must be accepted with local_ssd_count 1..8."
+  }
+}
+
+run "wave3_reject_local_ssd_on_e2" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        local_ssd_count          = 1
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_local_ssd_on_t2a" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "arm64", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "arm64", "gcp-bad"]
+        machine_type             = "t2a-standard-4"
+        worker_disk_size_gb      = 50
+        architecture             = "arm64"
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        local_ssd_count          = 1
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_local_ssd_out_of_range" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "n2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        local_ssd_count          = 9
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_unsafe_profile_runner_group_id" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        runner_group_id          = "9007199254740992"
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_min_warm_vms_above_max" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        min_warm_vms             = 3
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_invalid_warm_window_cron_start" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        warm_window_cron_start   = "0 13 * *"
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_invalid_warm_window_cron_end" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        warm_window_cron_end     = "not-a-cron"
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}
+
+run "wave3_reject_invalid_warm_window_timezone" {
+  command = plan
+  variables {
+    runner_profiles = {
+      bad = {
+        runner_routing_label     = "gcp-bad"
+        required_runner_labels   = ["self-hosted", "gcp-bad"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-bad"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 50
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+        warm_window_timezone     = "America/New York"
+      }
+    }
+  }
+  expect_failures = [var.runner_profiles]
+}

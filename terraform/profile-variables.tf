@@ -303,6 +303,13 @@ variable "runner_profiles" {
     worker_image                     = optional(string)
     pilot_worker_max_runtime_seconds = optional(number)
     runner_zones                     = optional(list(string))
+    runner_group_id                  = optional(string)
+    local_ssd_count                  = optional(number, 0)
+    enable_gcs_cache                 = optional(bool, false)
+    min_warm_vms                     = optional(number, 0)
+    warm_window_cron_start           = optional(string)
+    warm_window_cron_end             = optional(string)
+    warm_window_timezone             = optional(string, "UTC")
   }))
   default     = {}
   description = "Optional named runner pool profiles routed by distinct workflow_job labels. Empty preserves single-profile default behavior with zero template churn."
@@ -386,5 +393,47 @@ variable "runner_profiles" {
       ))
     ])
     error_message = "Each runner profile must use valid disk size (10-1024), max_runner_vms (1-250), runners_per_vm (1-16), exact worker_image, pilot runtime (30-1800), and same-region runner_zones."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      p.runner_group_id == null ? true : (can(regex("^[1-9][0-9]{0,15}$", p.runner_group_id)) && try(tonumber(p.runner_group_id), 0) <= 9007199254740991)
+    ])
+    error_message = "Each runner profile runner_group_id must be null or a positive safe numeric ID (at most 16 digits and at most 9007199254740991)."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      floor(p.local_ssd_count) == p.local_ssd_count &&
+      p.local_ssd_count >= 0 &&
+      p.local_ssd_count <= 8 &&
+      (p.local_ssd_count == 0 ? true : (
+        !(startswith(lower(p.machine_type), "e2-") || startswith(lower(p.machine_type), "t2a-")) &&
+        anytrue([for prefix in ["c2d-", "n2-", "n2d-", "c3-", "c3d-", "c4-", "c4a-"] : startswith(lower(p.machine_type), prefix)])
+      ))
+    ])
+    error_message = "Each runner profile local_ssd_count must be an integer 0..8; values > 0 are rejected on e2-* and t2a-* and allowed only on NVMe Local SSD-capable families (c2d-*, n2-*, n2d-*, c3-*, c3d-*, c4-*, c4a-*)."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      floor(p.min_warm_vms) == p.min_warm_vms &&
+      p.min_warm_vms >= 0 &&
+      p.min_warm_vms <= p.max_runner_vms
+    ])
+    error_message = "Each runner profile min_warm_vms must be an integer with 0 <= min_warm_vms <= max_runner_vms."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, p in var.runner_profiles :
+      (p.warm_window_cron_start == null ? true : (can(regex("^[0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+$", p.warm_window_cron_start)) && length(p.warm_window_cron_start) <= 64)) &&
+      (p.warm_window_cron_end == null ? true : (can(regex("^[0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+$", p.warm_window_cron_end)) && length(p.warm_window_cron_end) <= 64)) &&
+      can(regex("^[A-Za-z][A-Za-z0-9_+/-]{0,63}$", p.warm_window_timezone))
+    ])
+    error_message = "Each runner profile warm_window_cron_start and warm_window_cron_end must be null or valid 5-field cron expressions (max 64 chars), and warm_window_timezone must be a valid bounded timezone name."
   }
 }

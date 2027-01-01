@@ -1262,3 +1262,128 @@ test('RS-137E08, RS-6A51F2, RS-C8775D, RS-168398, RS-52F401 regressions', async 
   assert.ok(attempted.includes('303'), 'fast job must dispatch even when heavy is saturated');
   assert.equal(wrRes.failures, 1, 'null resolveProfile must fail closed');
 });
+
+test('parseRunnerProfiles enforces Wave 3 optional fields and omits defaults', () => {
+  // Defaults/nulls remain omitted from parsed output in both modes.
+  const withDefaults = parseRunnerProfiles(baseEnv({
+    RUNNER_PROFILES_JSON: JSON.stringify([{
+      ...FAST_PROFILE,
+      runnerGroupId: null,
+      localSsdCount: 0,
+      enableGcsCache: false,
+      minWarmVms: 0,
+      warmWindowCronStart: null,
+      warmWindowCronEnd: null,
+      warmWindowTimezone: 'UTC',
+      machineType: 'e2-standard-4',
+    }]),
+  }), { mode: 'controller' });
+  for (const key of [
+    'runnerGroupId',
+    'localSsdCount',
+    'enableGcsCache',
+    'minWarmVms',
+    'warmWindowCronStart',
+    'warmWindowCronEnd',
+    'warmWindowTimezone',
+    'machineType',
+  ]) {
+    assert.equal(Object.hasOwn(withDefaults[0], key), false, `Expected default field ${key} to be omitted`);
+  }
+
+  // Non-default Wave 3 fields pass and normalize in controller mode.
+  const withWave3 = parseRunnerProfiles(baseEnv({
+    RUNNER_PROFILES_JSON: JSON.stringify([{
+      ...FAST_PROFILE,
+      runnerGroupId: '42',
+      localSsdCount: 2,
+      machineType: 'c3-standard-8',
+      enableGcsCache: true,
+      minWarmVms: 2,
+      warmWindowCronStart: '0 13 * * 1-5',
+      warmWindowCronEnd: '0 23 * * 1-5',
+      warmWindowTimezone: 'America/New_York',
+    }]),
+  }), { mode: 'controller' });
+  assert.equal(withWave3[0].runnerGroupId, 42);
+  assert.equal(withWave3[0].localSsdCount, 2);
+  assert.equal(withWave3[0].enableGcsCache, true);
+  assert.equal(withWave3[0].minWarmVms, 2);
+  assert.equal(withWave3[0].warmWindowCronStart, '0 13 * * 1-5');
+  assert.equal(withWave3[0].warmWindowCronEnd, '0 23 * * 1-5');
+  assert.equal(withWave3[0].warmWindowTimezone, 'America/New_York');
+  assert.equal(Object.hasOwn(withWave3[0], 'machineType'), false);
+
+  // All supported NVMe Local SSD families accepted when localSsdCount > 0.
+  for (const machineType of ['c2d-standard-4', 'n2-standard-4', 'n2d-standard-4', 'c3-standard-8', 'c3d-standard-8', 'c4-standard-4', 'c4a-standard-4']) {
+    const parsed = parseRunnerProfiles(baseEnv({
+      RUNNER_PROFILES_JSON: JSON.stringify([{ ...FAST_PROFILE, localSsdCount: 1, machineType }]),
+    }), { mode: 'controller' });
+    assert.equal(parsed[0].localSsdCount, 1);
+  }
+
+  // Provisioner mode accepts localSsdCount and enableGcsCache, omits when default, and rejects runnerGroupId.
+  const provWave3 = parseRunnerProfiles({
+    DEFAULT_ZONE: ZONE,
+    INSTANCE_TEMPLATE_NAME: DEFAULT_TPL,
+    RUNNER_PROFILES_JSON: JSON.stringify([
+      { name: 'fast', instanceTemplateName: FAST_TPL, zones: [ZONE], localSsdCount: 4, enableGcsCache: true, machineType: 'n2d-standard-8' },
+      { name: 'heavy', instanceTemplateName: HEAVY_TPL, zones: [ZONE], localSsdCount: 0, enableGcsCache: false },
+    ]),
+  }, { mode: 'provisioner' });
+  assert.equal(provWave3[0].localSsdCount, 4);
+  assert.equal(provWave3[0].enableGcsCache, true);
+  assert.equal(Object.hasOwn(provWave3[1], 'localSsdCount'), false);
+  assert.equal(Object.hasOwn(provWave3[1], 'enableGcsCache'), false);
+
+  assert.throws(() => parseRunnerProfiles({
+    DEFAULT_ZONE: ZONE,
+    INSTANCE_TEMPLATE_NAME: DEFAULT_TPL,
+    RUNNER_PROFILES_JSON: JSON.stringify([{ name: 'fast', instanceTemplateName: FAST_TPL, zones: [ZONE], runnerGroupId: '1' }]),
+  }, { mode: 'provisioner' }), /Invalid RUNNER_PROFILES_JSON/);
+
+  // Negative validation cases for every new Wave 3 guard.
+  const badWave3 = [
+    { ...FAST_PROFILE, runnerGroupId: '0' },
+    { ...FAST_PROFILE, runnerGroupId: 0 },
+    { ...FAST_PROFILE, runnerGroupId: '9007199254740992' },
+    { ...FAST_PROFILE, runnerGroupId: 9007199254740992 },
+    { ...FAST_PROFILE, runnerGroupId: 'abc' },
+    { ...FAST_PROFILE, runnerGroupId: true },
+    { ...FAST_PROFILE, runnerGroupId: 1.5 },
+    { ...FAST_PROFILE, localSsdCount: -1 },
+    { ...FAST_PROFILE, localSsdCount: 9 },
+    { ...FAST_PROFILE, localSsdCount: 1.5 },
+    { ...FAST_PROFILE, localSsdCount: '2' },
+    { ...FAST_PROFILE, localSsdCount: 1, machineType: 'e2-standard-4' },
+    { ...FAST_PROFILE, localSsdCount: 2, machineType: 't2a-standard-4' },
+    { ...FAST_PROFILE, localSsdCount: 1, machineType: 'm3-standard-8' },
+    { ...FAST_PROFILE, localSsdCount: 0, machineType: '' },
+    { ...FAST_PROFILE, localSsdCount: 0, machineType: 123 },
+    { ...FAST_PROFILE, enableGcsCache: 'true' },
+    { ...FAST_PROFILE, enableGcsCache: 1 },
+    { ...FAST_PROFILE, minWarmVms: -1 },
+    { ...FAST_PROFILE, minWarmVms: FAST_PROFILE.maxRunnerVms + 1 },
+    { ...FAST_PROFILE, minWarmVms: 1.5 },
+    { ...FAST_PROFILE, minWarmVms: '1' },
+    { ...FAST_PROFILE, warmWindowCronStart: '0 13 * *' },
+    { ...FAST_PROFILE, warmWindowCronStart: 'invalid' },
+    { ...FAST_PROFILE, warmWindowCronStart: 123 },
+    { ...FAST_PROFILE, warmWindowCronStart: `${'1,'.repeat(33)}1 * * * *` },
+    { ...FAST_PROFILE, warmWindowCronEnd: '0 23 * *' },
+    { ...FAST_PROFILE, warmWindowCronEnd: 'bad cron' },
+    { ...FAST_PROFILE, warmWindowCronEnd: false },
+    { ...FAST_PROFILE, warmWindowCronEnd: `${'1,'.repeat(33)}1 * * * *` },
+    { ...FAST_PROFILE, warmWindowTimezone: '' },
+    { ...FAST_PROFILE, warmWindowTimezone: 42 },
+    { ...FAST_PROFILE, warmWindowTimezone: 'America/New York' },
+    { ...FAST_PROFILE, warmWindowTimezone: 'Invalid/Timezone_Name' },
+  ];
+  for (const bad of badWave3) {
+    assert.throws(
+      () => parseRunnerProfiles(baseEnv({ RUNNER_PROFILES_JSON: JSON.stringify([bad]) }), { mode: 'controller' }),
+      /Invalid RUNNER_PROFILES_JSON/,
+      `Expected rejection for ${JSON.stringify(bad)}`
+    );
+  }
+});
