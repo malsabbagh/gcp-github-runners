@@ -1,6 +1,6 @@
 {
   "name": "cleanup-function",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Offline cleanup tests and compatibility wrapper; root controller owns the deployed dependency set",
   "private": true,
   "type": "commonjs",
