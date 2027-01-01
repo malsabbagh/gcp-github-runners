@@ -7,8 +7,6 @@ const root=path.resolve(__dirname,'..');
 const lockProfiles=[
   ['package-lock.json','maintainer-and-runtime'],
   ['deployment/deployment-package-lock.json','standalone-production'],
-  ['source-compatible/templates/package-lock.json','reference-only'],
-  ['source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json','reference-only'],
 ];
 const relevant=new Set(['uuid','body-parser','fast-uri','form-data','@tootallnate/once','once']);
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);

@@ -97,11 +97,11 @@ test('unresolved required roots/edges, invalid links and unsafe lock paths fail 
   ]) {const input=lockFixture();mutate(input);assert.throws(()=>inventoryLock(input,'maintainer-and-runtime'),/DEPENDENCY_GRAPH/);}
   assert.throws(()=>inventoryLock({},'reference-only'),/DEPENDENCY_GRAPH_INVALID/);
 });
-test('the tracked four-lock inventory is deterministic and includes the scoped/unscoped once distinction',()=>{
+test('the tracked two-lock inventory is deterministic and includes the scoped/unscoped once distinction',()=>{
   const inventory=buildInventory(root);assert.deepEqual(inventory,JSON.parse(fs.readFileSync(path.join(root,'deployment/dependency-inventory.json'))));
   const assessment=JSON.parse(fs.readFileSync(path.join(root,'deployment/dependency-status.json')));
   assert.deepEqual(assessment.lockSha256,Object.fromEntries(inventory.locks.map(l=>[l.path,l.sha256])));
-  assert.equal(inventory.locks.length,4);
+  assert.equal(inventory.locks.length,2);
   for(const lock of inventory.locks) {
     assert.match(lock.sha256,/^[a-f0-9]{64}$/);
     assert.ok(lock.occurrences.some(o=>o.package==='@tootallnate/once'&&o.version==='2.0.1'));

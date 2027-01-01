@@ -1,9 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const { BuildNotSubmitted } = require('./provisioning-state');
 
-const MAX_CLOUDBUILD_ARG_CHARS = 7500;
 const DEFINITIVE_HTTP_CODES = new Map([
   [400, 3],   // INVALID_ARGUMENT
   [401, 16],  // UNAUTHENTICATED
@@ -20,48 +18,25 @@ function mapHttpRejection(status) {
 }
 
 function createProvisionerDispatcher({
-  transport = 'cloud_build_legacy',
+  transport = 'cloud_run_direct',
   project,
   zone,
-  runnerZones,
-  instanceTemplate,
-  firestoreDatabaseId,
-  maxRunnerVms,
   runnersPerVm = 1,
-  builderImage,
-  cloudBuildServiceAccount,
-  workerServiceAccount,
-  workerServiceAccountUniqueId,
-  brokerUrl,
-  pilotWorkerMaxRuntimeSeconds,
-  bootstrapTTLms = 600000,
-  reconciliationBatchSize = 20,
-  vmCreationTimeoutSeconds = 600,
-  allowedOwner,
-  allowedRepo,
-  allowedRepositories,
-  registeredLabels,
-  requiredLabels,
-  routingLabel,
   provisionerUrl,
   cloudTasksQueuePath,
   controllerServiceAccount,
-  cloudBuild,
   authClient,
   fetchImpl = globalThis.fetch,
   authorizeDemand,
-  scriptPath = `${__dirname}/provision-runner.py`,
 } = {}) {
-  if (!['cloud_run_direct', 'cloud_build_legacy'].includes(transport)) {
+  if (transport !== 'cloud_run_direct') {
     throw new Error('Invalid provisioning transport');
   }
-  if (transport === 'cloud_run_direct') {
-    if (typeof provisionerUrl !== 'string' || !provisionerUrl.startsWith('https://')) {
-      throw new Error('PROVISIONER_URL required for cloud_run_direct');
-    }
-    if (cloudTasksQueuePath && !controllerServiceAccount) {
-      throw new Error('CONTROLLER_SERVICE_ACCOUNT required for Cloud Tasks dispatch');
-    }
+  if (typeof provisionerUrl !== 'string' || !provisionerUrl.startsWith('https://')) {
+    throw new Error('PROVISIONER_URL required for cloud_run_direct');
+  }
+  if (cloudTasksQueuePath && !controllerServiceAccount) {
+    throw new Error('CONTROLLER_SERVICE_ACCOUNT required for Cloud Tasks dispatch');
   }
 
   let cachedAccessAuth;
@@ -100,58 +75,6 @@ function createProvisionerDispatcher({
       throw new Error('Unable to acquire provisioner OIDC token');
     }
     return authHeader.slice(7);
-  }
-
-  async function dispatchCloudBuild(owner, repo, allocation, token, event) {
-    const script = fs.readFileSync(scriptPath, 'utf8');
-    const scriptB64 = Buffer.from(script, 'utf8').toString('base64');
-    const scriptSha256 = crypto.createHash('sha256').update(script, 'utf8').digest('hex');
-    const scriptChunks = [];
-    for (let i = 0; i < scriptB64.length; i += MAX_CLOUDBUILD_ARG_CHARS) {
-      scriptChunks.push(scriptB64.slice(i, i + MAX_CLOUDBUILD_ARG_CHARS));
-    }
-    const resolvedRequired = typeof requiredLabels === 'function' ? requiredLabels() : requiredLabels;
-    const resolvedRegistered = typeof registeredLabels === 'function' ? registeredLabels() : registeredLabels;
-    const build = {
-      serviceAccount: `projects/${project}/serviceAccounts/${cloudBuildServiceAccount}`,
-      tags: [`runner-allocation-${allocation.key}`, `runner-reservation-${token}`],
-      steps: [{
-        name: builderImage,
-        entrypoint: 'python3',
-        env: [
-          'ACTION=queued', `REPO_OWNER=${owner}`, `REPO_NAME=${repo}`,
-          `ALLOWED_OWNER=${allowedOwner}`, `ALLOWED_REPO=${allowedRepo}`,
-          ...(Array.isArray(allowedRepositories) && allowedRepositories.length > 1
-            ? [`ALLOWED_REPOS_JSON=${JSON.stringify(allowedRepositories.map(({ owner, repo }) => ({ owner, repo })))}`]
-            : []),
-          `RUN_ID=${event.run_id}`, `JOB_ID=${event.job_id}`, `RUN_ATTEMPT=${event.run_attempt || '1'}`,
-          `JOB_LABELS=${JSON.stringify(event.labels)}`, `REQUIRED_LABELS=${JSON.stringify(resolvedRequired)}`,
-          `REGISTERED_LABELS=${JSON.stringify(resolvedRegistered)}`, `RUNNER_ROUTING_LABEL=${routingLabel}`,
-          `PROJECT_ID=${project}`, `ZONE=${zone}`, `INSTANCE_TEMPLATE=${instanceTemplate}`,
-          `RUNNER_ZONES=${JSON.stringify(Array.isArray(runnerZones) && runnerZones.length ? runnerZones : [zone])}`,
-          `FIRESTORE_DATABASE_ID=${firestoreDatabaseId}`,
-          `MAX_RUNNER_VMS=${maxRunnerVms}`, `RESERVATION_TOKEN=${token}`, 'BUILD_ID=$BUILD_ID',
-          ...(runnersPerVm > 1 ? [`RUNNERS_PER_VM=${runnersPerVm}`] : []),
-          `WORKER_SERVICE_ACCOUNT=${workerServiceAccount}`,
-          `WORKER_SERVICE_ACCOUNT_UNIQUE_ID=${workerServiceAccountUniqueId}`,
-          `ALLOCATION_BROKER_URL=${brokerUrl}`,
-          ...(pilotWorkerMaxRuntimeSeconds === undefined ? [] :
-            [`PILOT_WORKER_MAX_RUNTIME_SECONDS=${pilotWorkerMaxRuntimeSeconds}`]),
-          `BOOTSTRAP_TTL_MS=${bootstrapTTLms}`,
-          `RECONCILIATION_BATCH_SIZE=${reconciliationBatchSize}`,
-        ],
-        args: [
-          '-c',
-          "import base64,hashlib,sys; raw=base64.b64decode(''.join(sys.argv[2:])); assert hashlib.sha256(raw).hexdigest()==sys.argv[1]; sys.argv=['provision-runner.py']; exec(compile(raw.decode('utf-8'),'provision-runner.py','exec'),{'__name__':'__main__'})",
-          scriptSha256,
-          ...scriptChunks,
-        ],
-      }],
-      timeout: { seconds: vmCreationTimeoutSeconds },
-      options: { logging: 'CLOUD_LOGGING_ONLY' },
-    };
-    const [operation] = await cloudBuild.createBuild({ projectId: project, build });
-    return operation;
   }
 
   async function dispatchCloudRunDirect(owner, repo, allocation, token, event, reservation = {}) {
@@ -245,10 +168,7 @@ function createProvisionerDispatcher({
     } catch (error) {
       throw new BuildNotSubmitted(error);
     }
-    if (transport === 'cloud_run_direct') {
-      return dispatchCloudRunDirect(owner, repo, allocation, token, event, reservation);
-    }
-    return dispatchCloudBuild(owner, repo, allocation, token, event);
+    return dispatchCloudRunDirect(owner, repo, allocation, token, event, reservation);
   }
 
   return Object.freeze({ transport, dispatch });

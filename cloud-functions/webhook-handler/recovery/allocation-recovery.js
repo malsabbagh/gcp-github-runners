@@ -105,7 +105,8 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     };
   }
   if (!firestore || typeof firestore.runTransaction !== 'function' ||
-      !compute || typeof compute.get !== 'function' || !cloudBuild || typeof cloudBuild.getBuild !== 'function' ||
+      !compute || typeof compute.get !== 'function' ||
+      (cloudBuild != null && typeof cloudBuild.getBuild !== 'function') ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(zone) ||
       [...allowedZones].some(z => typeof z !== 'string' || !/^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/.test(z)) ||
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
@@ -309,6 +310,9 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
               state.entry.provisionerTransport !== 'cloud_run_direct')
             return result('preserved', 'accepted-or-unknown-build-charged');
         } else {
+          if (!cloudBuild || typeof cloudBuild.getBuild !== 'function') {
+            return result('preserved', 'build-inspection-unknown');
+          }
           let response;
           try { response = await cloudBuild.getBuild({ projectId: project, id: state.entry.buildId }); }
           catch (_) { return result('preserved', 'build-inspection-unknown'); }

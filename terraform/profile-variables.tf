@@ -226,10 +226,10 @@ variable "pilot_worker_max_runtime_seconds" {
 variable "provisioning_transport" {
   type        = string
   default     = "cloud_run_direct"
-  description = "Async VM provisioning transport: cloud_run_direct (private Cloud Run v2 + Cloud Tasks/OIDC, default) or cloud_build_legacy (deprecated Cloud Build fallback, planned for removal in v0.2.0)."
+  description = "Async VM provisioning transport: cloud_run_direct (private Cloud Run v2 + Cloud Tasks/OIDC)."
   validation {
-    condition     = contains(["cloud_run_direct", "cloud_build_legacy"], var.provisioning_transport)
-    error_message = "provisioning_transport must be cloud_run_direct or cloud_build_legacy."
+    condition     = var.provisioning_transport == "cloud_run_direct"
+    error_message = "provisioning_transport must be cloud_run_direct (cloud_build_legacy was removed in v0.2.0)."
   }
 }
 
@@ -312,11 +312,6 @@ variable "runner_profiles" {
       for name, _ in var.runner_profiles : can(regex("^[a-z][a-z0-9-]{1,15}$", name)) && name != "default"
     ])
     error_message = "runner_profiles supports up to 8 profiles with lowercase names (2-16 chars, not 'default')."
-  }
-
-  validation {
-    condition     = length(var.runner_profiles) == 0 || var.provisioning_transport == "cloud_run_direct"
-    error_message = "Non-empty runner_profiles requires provisioning_transport = \"cloud_run_direct\"."
   }
 
   validation {

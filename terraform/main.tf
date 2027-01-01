@@ -178,7 +178,7 @@ locals {
   })
 }
 resource "google_project_service" "required" {
-  for_each           = toset(["compute.googleapis.com", "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "cloudtasks.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
+  for_each           = toset(["compute.googleapis.com", "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudtasks.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com", "logging.googleapis.com", "monitoring.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
   service            = each.value
   disable_on_destroy = false
 }

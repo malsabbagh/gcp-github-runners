@@ -33,7 +33,7 @@ function inputs() {
   for (const dir of ['cloud-functions/webhook-handler', 'cloud-functions/cleanup-function', 'cloud-functions/shared-domain']) {
     walkJs(dir);
   }
-  for (const p of ['cloud-functions/webhook-handler/provisioning/provision-runner.py', 'cloud-functions/cleanup-function/runner-cleanup.sh']) mappings[p] = p;
+  mappings['cloud-functions/cleanup-function/runner-cleanup.sh'] = 'cloud-functions/cleanup-function/runner-cleanup.sh';
   return Object.entries(mappings).sort(([a],[b])=>a.localeCompare(b)).map(([target,source])=> {
     const full=path.join(root,source);guardPath(full,'ARCHIVE_FILE_INVALID');const st=fs.lstatSync(full);
     if (!st.isFile() || st.isSymbolicLink()) throw Error('ARCHIVE_FILE_INVALID');
@@ -71,7 +71,7 @@ function packageController(destination=path.join(root,'dist','controller')) {
   const checked=JSON.parse(execFileSync(checkArgv[0],checkArgv.slice(1),{encoding:'utf8',cwd:root}));
   if (!checked.ok) throw Error('ARCHIVE_INVENTORY_STALE');
   const toolFiles=['packaging/assemble-controller.js','packaging/check-controller.js','packaging/archive-closure.js','packaging/controller-zip.py','packaging/dependency-contract.js'];
-  const lockFiles=['package-lock.json','deployment/deployment-package-lock.json','source-compatible/templates/package-lock.json','source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json','terraform/.terraform.lock.hcl'];
+  const lockFiles=['package-lock.json','deployment/deployment-package-lock.json','terraform/.terraform.lock.hcl'];
   const inventoryFiles=['deployment/archive-manifest.json','deployment/declared-imports.json','deployment/archive-source-map.json'];
   const dependencyManifests=['package.json','cloud-functions/webhook-handler/package.json','cloud-functions/cleanup-function/package.json'];
   const selected=inputs();

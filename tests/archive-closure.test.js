@@ -140,7 +140,7 @@ function packagingFixture(t) {
       filter:source=>!source.split(path.sep).some(part=>['node_modules','coverage','__pycache__'].includes(part))});
   }
   for (const name of ['controller-entry.js','LICENSE','NOTICE.md','.gitignore','package.json','package-lock.json',
-    'source-compatible/templates/package-lock.json','source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json','terraform/.terraform.lock.hcl']) {
+    'terraform/.terraform.lock.hcl']) {
     fs.mkdirSync(path.dirname(path.join(dir,name)),{recursive:true});fs.copyFileSync(path.join(root,name),path.join(dir,name));
   }
   const run=(script,...args)=>spawnSync(process.execPath,[path.join(dir,'packaging',script),...args],{cwd:dir,encoding:'utf8'});

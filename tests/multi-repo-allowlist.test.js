@@ -55,6 +55,7 @@ function baseEnv(extra = {}) {
     RUNNER_LABELS_JSON: JSON.stringify(LABELS),
     REQUIRED_RUNNER_LABELS_B64: Buffer.from(JSON.stringify(['self-hosted', 'gcp-runner'])).toString('base64'),
     RUNNER_ROUTING_LABEL: 'gcp-runner',
+    PROVISIONER_URL: `https://us-central1-${PROJECT}.cloudfunctions.net/runner-provisioner`,
     ...extra,
   };
 }
@@ -236,7 +237,8 @@ test('webhook enforces per-repo webhook secret binding and rejects cross-app sec
     environment: env,
     clients: {
       firestore,
-      cloudBuild: { createBuild: async () => [{ metadata: { build: { id: 'b1' } } }], getBuild: async () => [{ id: 'b1', projectId: PROJECT, status: 'WORKING' }] },
+      authClient: { getIdToken: async () => 'synthetic-oidc-token' },
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ operationName: 'op-1' }) }),
       compute: { aggregatedListAsync: async function* () {}, get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
       secretManager: { accessSecretVersion: async ({ name }) => [{ payload: { data: Buffer.from(secretValues[name]) } }] },
       verifyPrivateRepository: async repoConfig => { verifiedRepos.push(`${repoConfig.owner}/${repoConfig.repo}`); return true; },
@@ -475,7 +477,8 @@ test('webhook stays available for primary repo when a secondary secret fetch fai
     environment: env,
     clients: {
       firestore,
-      cloudBuild: { createBuild: async () => [{ metadata: { build: { id: 'b1' } } }], getBuild: async () => [{ id: 'b1', projectId: PROJECT, status: 'WORKING' }] },
+      authClient: { getIdToken: async () => 'synthetic-oidc-token' },
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ operationName: 'op-1' }) }),
       compute: { aggregatedListAsync: async function* () {}, get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
       secretManager: {
         accessSecretVersion: async ({ name }) => {

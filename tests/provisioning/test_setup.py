@@ -430,6 +430,24 @@ class SetupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.endpoint(url + suffix, "scheduled")
 
+    def test_operator_cli_dispatches_bootstrap_app_and_rejects_deploy_flag(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("operator_cli", ROOT / "scripts/operator_cli.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        with self.assertRaisesRegex(ValueError, "Direct deployment is unsupported"):
+            cli.main(["bootstrap-app", "--deploy"], root=self.root)
+        called = {}
+        fake_mod = type("FakeBootstrap", (), {
+            "run_bootstrap_app": staticmethod(lambda argv, root=None: called.update(argv=argv, root=root) or 0)
+        })()
+        with patch("importlib.util.module_from_spec", return_value=fake_mod), \
+             patch("importlib.util.spec_from_file_location") as mock_spec:
+            mock_spec.return_value.loader.exec_module = lambda m: None
+            self.assertEqual(cli.main(["bootstrap-app", "--project", "example-project"], root=self.root), 0)
+        self.assertEqual(called["argv"], ["--project", "example-project"])
+        self.assertEqual(called["root"], self.root)
+
 
 if __name__ == "__main__":
     unittest.main()

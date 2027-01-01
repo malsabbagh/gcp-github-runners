@@ -1,6 +1,4 @@
 'use strict';
-const mockBuild = {createBuild: jest.fn()};
-jest.mock('@google-cloud/cloudbuild', () => ({CloudBuildClient: jest.fn(() => mockBuild)}));
 jest.mock('@google-cloud/functions-framework', () => ({http: jest.fn(), cloudEvent: jest.fn()}));
 const {createRetirementController, cleanupOldRunners} = require('./index');
 function fixture({status = 'TERMINATED', terminal = true, busy = false, approvedQuiescence = true} = {}) {
@@ -91,7 +89,6 @@ test('completion or allocation change after deregistration prevents VM deletion'
 });
 test('invalid ages deny before asynchronous submission', async () => {
   for (const age of [-1, 1.5, NaN, '2', 8761]) await expect(cleanupOldRunners(age)).rejects.toThrow('invalid_cleanup_age');
-  expect(mockBuild.createBuild).not.toHaveBeenCalled();
 });
 
 test('default unapproved quiescence prevents named instance deletion', async () => {

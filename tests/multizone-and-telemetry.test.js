@@ -22,6 +22,7 @@ const VALID_ENV = {
   WORKER_SERVICE_ACCOUNT: 'worker@example-project.iam.gserviceaccount.com',
   WORKER_SERVICE_ACCOUNT_UNIQUE_ID: '123456789012345678901',
   ALLOCATION_BROKER_URL: 'https://controller.example/bootstrap',
+  PROVISIONER_URL: 'https://us-central1-example-project.cloudfunctions.net/runner-provisioner',
 };
 
 test('infrastructure-config parses RUNNER_ZONES_JSON, defaults to [DEFAULT_ZONE], and rejects invalid lists', () => {

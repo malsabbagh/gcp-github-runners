@@ -91,11 +91,6 @@
   },
   {
     "from": "cloud-functions/webhook-handler/admission/webhook-runtime.js",
-    "specifier": "@google-cloud/cloudbuild",
-    "kind": "static"
-  },
-  {
-    "from": "cloud-functions/webhook-handler/admission/webhook-runtime.js",
     "specifier": "@google-cloud/secret-manager",
     "kind": "static"
   },
@@ -272,11 +267,6 @@
   {
     "from": "cloud-functions/webhook-handler/provisioning/provisioner-dispatcher.js",
     "specifier": "node:crypto",
-    "kind": "static"
-  },
-  {
-    "from": "cloud-functions/webhook-handler/provisioning/provisioner-dispatcher.js",
-    "specifier": "node:fs",
     "kind": "static"
   },
   {

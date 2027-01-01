@@ -40,7 +40,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/admission/webhook-runtime.js",
-      "sha256": "8b260816929060a3ecdccd7bfe6cb1a3b4b5a6ff6486239fea879a1f9a44e500"
+      "sha256": "13cbc810c46b06858e45f04ae6bf61c57e1158244ef51a94781a259637b51594"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
@@ -71,12 +71,8 @@
       "sha256": "0684ff9b14cd9cf1f316a75e9555d0707ece2ed6cc492fa207fb8d409823c0bd"
     },
     {
-      "path": "cloud-functions/webhook-handler/provisioning/provision-runner.py",
-      "sha256": "0d5c920979d6b8ef908d3165a89f800444117a4f8c5a0a3778b841e763ca5089"
-    },
-    {
       "path": "cloud-functions/webhook-handler/provisioning/provisioner-dispatcher.js",
-      "sha256": "951523f7be2a1edf87d81faaf95d180464689b1fcf8b25e61676466d82964145"
+      "sha256": "59e3ded33d72eebb256b81db64fe3733f9d41b46b1874891013039b79e323c28"
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning/provisioning-state.js",
@@ -84,7 +80,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
-      "sha256": "e1fc92bd3e8dbfdd6439d86d34e74a5f6c7ebb21df8f72aa330316d028dec6a2"
+      "sha256": "99491a23a2877e7877d27c301b7281d1284874bb190d40e9ce7541d97b9904d3"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/scheduled-recovery.js",
@@ -108,7 +104,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/infrastructure-config.js",
-      "sha256": "58592ffc98805e2d2e22e8a976da82de41b57aa6e9dd8d99df987ad2537f52c3"
+      "sha256": "248a896899bf79f6633a5785609cc56e32d940aad6daf64063099cc184493a74"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/invocation-auth.js",
@@ -140,11 +136,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169"
+      "sha256": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
     },
     {
       "path": "package.json",
-      "sha256": "5b84f3a90ffb7d8c7f8f5f81d4226df469c679095de29b1056cdac3f15764867"
+      "sha256": "f2123f7d5ac342772ac6e19477f29311d9be8d4941532c3d4ff93a444404b7b4"
     }
   ]
 }

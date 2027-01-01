@@ -114,22 +114,10 @@ test('dispatcher sends direct OIDC HTTP request and maps definitive vs ambiguous
   await assert.rejects(() => dispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT, {}), err => err.code === undefined);
 });
 
-test('dispatcher cloud_build_legacy mode preserves chunked SHA-256 build submission', async () => {
-  let submitted;
-  const dispatcher = createProvisionerDispatcher({
-    ...BASE,
-    transport: 'cloud_build_legacy',
-    runnersPerVm: 4,
-    pilotWorkerMaxRuntimeSeconds: 300,
-    registeredLabels: () => BASE.registeredLabels,
-    requiredLabels: () => BASE.requiredLabels,
-    cloudBuild: { createBuild: async input => { submitted = input; return [{ metadata: { build: { id: 'build-1' } } }]; } },
-  });
-  const op = await dispatcher.dispatch('example', 'repo', 'main', ALLOC, TOKEN, EVENT);
-  assert.equal(op.metadata.build.id, 'build-1');
-  assert.equal(submitted.projectId, 'example-project');
-  assert.ok(submitted.build.steps[0].env.includes('RUNNERS_PER_VM=4'));
-  assert.ok(submitted.build.steps[0].env.includes('PILOT_WORKER_MAX_RUNTIME_SECONDS=300'));
+test('dispatcher defaults to cloud_run_direct and rejects removed cloud_build_legacy transport', () => {
+  const dispatcher = createProvisionerDispatcher({ ...BASE });
+  assert.equal(dispatcher.transport, 'cloud_run_direct');
+  assert.throws(() => createProvisionerDispatcher({ ...BASE, transport: 'cloud_build_legacy' }), /Invalid provisioning transport/);
 });
 
 test('dispatcher supports string access token, distinct payload task names, and fails cleanly without fetch', async () => {

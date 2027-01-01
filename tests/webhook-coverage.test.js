@@ -25,14 +25,15 @@ const env=()=>({GOOGLE_CLOUD_PROJECT:'example-project',DEFAULT_ZONE:'us-central1
   FIRESTORE_DATABASE_ID:'runner-state',VM_CREATION_TIMEOUT_SECONDS:'600',GITHUB_WEBHOOK_SECRET_VERSION:'projects/example-project/secrets/fixture-hook/versions/1',
   BUILDER_IMAGE:'registry.example.invalid/builder@sha256:'+'a'.repeat(64),WORKER_SERVICE_ACCOUNT:'worker@example-project.iam.gserviceaccount.com',WORKER_SERVICE_ACCOUNT_UNIQUE_ID:'123456',
   ALLOCATION_BROKER_URL:'https://controller.example.invalid/bootstrap',GITHUB_REPOSITORY_ID:'1',GITHUB_REPO_OWNER:'example',GITHUB_REPO_NAME:'repository',CLOUDBUILD_SERVICE_ACCOUNT:'builder@example-project.iam.gserviceaccount.com',
+  PROVISIONER_URL:'https://us-central1-example-project.cloudfunctions.net/runner-provisioner',
   RUNNER_ROUTING_LABEL:'gcp-one-job',RUNNER_LABELS_JSON:JSON.stringify(['self-hosted','linux','x64','gcp-one-job']),REQUIRED_RUNNER_LABELS:JSON.stringify(['self-hosted','gcp-one-job'])});
 function webhookFixture({environment=env(),initial={},scopes=[]}={}) {
   const db=store(initial),calls={builds:[],reads:0},options={hmac:'fixture-only-hmac'};
-  const cloudBuild={async createBuild(input){calls.builds.push(input);if(options.buildError)throw options.buildError;return [{metadata:{build:{id:'fixture-build'}}}];},
-    async listBuilds(){return [[]];},async getBuild(){return [{status:'WORKING'}];}};
+  const authClient={getIdToken:async()=>'synthetic-oidc-token'};
+  const fetchImpl=async(url,init)=>{calls.builds.push({url,body:JSON.parse(init.body)});if(options.buildError)throw options.buildError;return {ok:true,status:200,json:async()=>({operationName:'fixture-op'})};};
   const compute={async *aggregatedListAsync(){for(const scope of scopes)yield scope;},async get(){throw Object.assign(Error('fixture-provider-detail'),{code:5});}};
   const secretManager={async accessSecretVersion(){calls.reads++;if(options.secretError)throw Error('fixture-provider-detail');return [{payload:{data:Buffer.from(options.hmac)}}];}};
-  const runtime=createWebhookRuntime({environment,clients:{cloudBuild,compute,secretManager,firestore:db.firestore,verifyPrivateRepository:async()=>options.privateRepository!==false}});
+  const runtime=createWebhookRuntime({environment,clients:{authClient,fetchImpl,compute,secretManager,firestore:db.firestore,verifyPrivateRepository:async()=>options.privateRepository!==false}});
   async function request({body,raw,headers={},method='POST',delivery='fixture-delivery',event='workflow_job'}={}) {
     const payload=body===undefined?{action:'queued',repository:{owner:{login:'example'},name:'repository',id:1,private:true},workflow_job:{id:200,run_id:100,run_attempt:1,labels:['self-hosted','gcp-one-job']}}:body;
     const bytes=raw===undefined?Buffer.from(JSON.stringify(payload)):raw;
@@ -88,9 +89,8 @@ test('public runtime accepts only canonical dedicated labels and repository whil
   assert.equal(f.calls.builds.length,0);
   f.environment.REQUIRED_RUNNER_LABELS_B64=Buffer.from(f.environment.REQUIRED_RUNNER_LABELS).toString('base64');
   const res=await f.request();assert.equal(res.statusCode,202);assert.equal(f.calls.builds.length,1);
-  const build=f.calls.builds[0].build;assert.equal(build.serviceAccount,'projects/example-project/serviceAccounts/builder@example-project.iam.gserviceaccount.com');
-  assert.equal(build.steps.length,1);assert.ok(build.steps[0].env.includes('WORKER_SERVICE_ACCOUNT=worker@example-project.iam.gserviceaccount.com'));
-  assert.equal(build.steps[0].env.some(value=>/^RUNNERS_PER_VM=/.test(value)),false);
+  const dispatch=f.calls.builds[0];assert.equal(dispatch.url,'https://us-central1-example-project.cloudfunctions.net/runner-provisioner');
+  assert.equal(dispatch.body.runnersPerVm,1);assert.equal(dispatch.body.repoOwner,'example');assert.equal(dispatch.body.repoName,'repository');
   assert.equal((await f.request({body:{action:'in_progress',repository:{owner:{login:'example'},name:'repository'},workflow_job:{id:200,run_id:100,labels:['self-hosted','gcp-one-job']}}})).statusCode,200);
 });
 test('completed and cancelled authenticated jobs tombstone demand without freeing unknown VM capacity',async t=>{

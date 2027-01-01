@@ -254,13 +254,10 @@ run "direct_provisioner_private_defaults" {
     error_message = "Controller must not gain compute.instances.create and must invoke the provisioner via roles/run.invoker and Cloud Tasks."
   }
 }
-run "legacy_cloud_build_transport_opt_in" {
+run "reject_cloud_build_legacy_transport" {
   command = plan
   variables { provisioning_transport = "cloud_build_legacy" }
-  assert {
-    condition     = local.runtime_environment.PROVISIONING_TRANSPORT == "cloud_build_legacy" && output.infrastructure_config.provisioning_transport == "cloud_build_legacy"
-    error_message = "Legacy Cloud Build transport must remain selectable during transition."
-  }
+  expect_failures = [var.provisioning_transport]
 }
 run "reject_invalid_provisioning_transport" {
   command = plan
@@ -487,25 +484,6 @@ run "reject_aggregate_max_runner_vms_over_250" {
         machine_type             = "e2-standard-2"
         worker_disk_size_gb      = 60
         max_runner_vms           = 241
-        runners_per_vm           = 4
-      }
-    }
-  }
-  expect_failures = [var.runner_profiles]
-}
-
-run "reject_cloud_build_legacy_with_runner_profiles" {
-  command = plan
-  variables {
-    provisioning_transport = "cloud_build_legacy"
-    runner_profiles = {
-      fast = {
-        runner_routing_label     = "gcp-fast"
-        required_runner_labels   = ["self-hosted", "gcp-fast"]
-        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
-        machine_type             = "e2-standard-2"
-        worker_disk_size_gb      = 60
-        max_runner_vms           = 2
         runners_per_vm           = 4
       }
     }

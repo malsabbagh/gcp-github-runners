@@ -16,7 +16,7 @@ function bounded(env, name, fallback, maximum, minimum = 1) {
 const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
-const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct", "cloud_build_legacy"]);
+const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct"]);
 const { DEFAULT_PROFILE_NAME, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
 
 function parseRunnerZones(env, defaultZone) {
@@ -37,13 +37,11 @@ function parseRunnerZones(env, defaultZone) {
 function readInfrastructureConfiguration(env = process.env) {
   const project = required(env, "GOOGLE_CLOUD_PROJECT", /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
   const defaultZone = required(env, "DEFAULT_ZONE", ZONE_RE);
-  const provisioningTransport = env.PROVISIONING_TRANSPORT === undefined ? "cloud_build_legacy" : env.PROVISIONING_TRANSPORT;
+  const provisioningTransport = env.PROVISIONING_TRANSPORT === undefined ? "cloud_run_direct" : env.PROVISIONING_TRANSPORT;
   if (typeof provisioningTransport !== "string" || !PROVISIONING_TRANSPORTS.has(provisioningTransport)) {
     throw new Error("Invalid PROVISIONING_TRANSPORT");
   }
-  const provisionerUrl = provisioningTransport === "cloud_run_direct"
-    ? required(env, "PROVISIONER_URL", HTTPS_URL_RE)
-    : (env.PROVISIONER_URL === undefined ? undefined : required(env, "PROVISIONER_URL", HTTPS_URL_RE));
+  const provisionerUrl = required(env, "PROVISIONER_URL", HTTPS_URL_RE);
   const cloudTasksQueuePath = env.CLOUD_TASKS_QUEUE_PATH === undefined
     ? undefined
     : required(env, "CLOUD_TASKS_QUEUE_PATH", CLOUD_TASKS_QUEUE_RE);

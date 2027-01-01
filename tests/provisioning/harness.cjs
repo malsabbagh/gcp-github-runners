@@ -18,7 +18,9 @@ function load(options = {}, loader = null) {
     REQUIRED_RUNNER_LABELS: JSON.stringify(['self-hosted','trusted-private-one-job']), INSTANCE_TEMPLATE_NAME: 'one-job-template', FIRESTORE_DATABASE_ID: 'autoscaler-state',
     VM_CREATION_TIMEOUT_SECONDS: '600', GITHUB_WEBHOOK_SECRET_VERSION: 'projects/example-project/secrets/github-webhook-secret/versions/1',
     WORKER_SERVICE_ACCOUNT: 'worker@example-project.iam.gserviceaccount.com', WORKER_SERVICE_ACCOUNT_UNIQUE_ID: '123456789012345678901',
-    ALLOCATION_BROKER_URL: 'https://broker.example.invalid', BUILDER_IMAGE: 'gcr.io/example-project/builder@sha256:'+'a'.repeat(64), ...options.env };
+    ALLOCATION_BROKER_URL: 'https://broker.example.invalid', BUILDER_IMAGE: 'gcr.io/example-project/builder@sha256:'+'a'.repeat(64),
+    PROVISIONING_TRANSPORT: 'cloud_run_direct', PROVISIONER_URL: 'https://us-central1-example-project.cloudfunctions.net/runner-provisioner',
+    CONTROLLER_SERVICE_ACCOUNT: 'controller@example-project.iam.gserviceaccount.com', ...options.env };
   const secret = (options.secret) === undefined ? 'synthetic-webhook-secret' : (options.secret);
   let queue = Promise.resolve();
   const firestore = {
@@ -65,9 +67,21 @@ function load(options = {}, loader = null) {
       return [{name:instance,id:'123456',status:'RUNNING',creationTimestamp:new Date(created).toISOString(),zone:base,selfLink:base+'/instances/'+instance,scheduling:{provisioningModel:'SPOT',instanceTerminationAction:'DELETE',automaticRestart:false},serviceAccounts:[{email:env.WORKER_SERVICE_ACCOUNT,scopes:[]}],networkInterfaces:[{networkIP:'10.0.0.2',network:'private-network',subnetwork:'private-subnet',accessConfigs:[]}],metadata:{items:Object.entries(meta).map(([key,value])=>({key,value}))}}];
     },
   };
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.builds.push({ url, init, body });
+    if (options.failSubmission) {
+      const statusMap = { 3: 400, 7: 403, 8: 429, 9: 412, 16: 401, 6: 503, 13: 500, 14: 503 };
+      return { ok: false, status: statusMap[options.failSubmission] || 500, json: async () => ({}) };
+    }
+    const id = 'op-' + calls.builds.length;
+    builds.set('direct:' + id, { id: 'direct:' + id, projectId: env.GOOGLE_CLOUD_PROJECT, status: 'WORKING' });
+    if (options.missingBuildId) return { ok: true, status: 200, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ operationName: id, requestId: 'req-' + calls.builds.length }) };
+  };
+  const authClient = { getIdToken: async () => 'synthetic-oidc-token', getAccessToken: async () => 'synthetic-access-token' };
   const factories = {
     './admission/github-app-runner-adapter': {createSecretManagerPrivateKeyProvider:()=>async()=> 'synthetic',createGitHubAppRunnerAdapter:async()=>({verifyPrivateRepository})},
-    '@google-cloud/cloudbuild': {CloudBuildClient: function() {return cloudBuild;}},
     '@google-cloud/compute': {InstancesClient: function() {return compute;}},
     '@google-cloud/firestore': {Firestore: function() {return firestore;}},
     '@google-cloud/secret-manager': {SecretManagerServiceClient: function() {return {async accessSecretVersion(req) { calls.secrets.push(req.name); if (options.failSecret) throw Error('secret unavailable'); return [{payload: {data: Buffer.from(secret)}}]; }};}},
@@ -75,8 +89,8 @@ function load(options = {}, loader = null) {
     '@google-cloud/functions-framework': {http() {}},
   };
   let handler;
-  if (loader) handler = loader({env, factories});
-  else handler=require(path.join(sourceDir,'admission','webhook-runtime')).createWebhookRuntime({environment:env,clients:{firestore,cloudBuild,compute,verifyPrivateRepository,secretManager:new factories['@google-cloud/secret-manager'].SecretManagerServiceClient()}});
+  if (loader) handler = loader({env, factories, authClient, fetchImpl});
+  else handler=require(path.join(sourceDir,'admission','webhook-runtime')).createWebhookRuntime({environment:env,clients:{firestore,cloudBuild,compute,authClient,fetchImpl,verifyPrivateRepository,secretManager:new factories['@google-cloud/secret-manager'].SecretManagerServiceClient()}});
 
   async function request({job = 10, delivery = 'delivery', action = 'queued', labels = ['self-hosted','trusted-private-one-job'], owner = 'example', repo = 'repo', repositoryPrivate = true, repositoryId = 123456, signature, raw = true, bodyOverride} = {}) {
     const body = {action, workflow_job: {id: job, run_id: 20, run_attempt: 1, labels, head_branch: 'main'}, repository: {id:repositoryId,private:repositoryPrivate,owner: {login: owner}, name: repo}};

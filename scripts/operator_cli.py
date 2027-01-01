@@ -353,6 +353,15 @@ def run_prepare_destroy_plan(argv: list[str], *, root: Path | None = None) -> in
     return 0
 
 
+def run_bootstrap_app(argv: list[str], *, root: Path | None = None) -> int:
+    """Delegate GitHub App manifest bootstrap to scripts/bootstrap_app.py."""
+    reject_deploy_flag(argv)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('bootstrap_app', Path(__file__).resolve().parent / 'bootstrap_app.py')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module.run_bootstrap_app(argv, root=root)
+
+
 def run_management(argv: list[str], *, root: Path | None = None) -> int:
     """Delegate management requests to scripts/management.py."""
     reject_deploy_flag(argv)
@@ -366,7 +375,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     if not args or args[0] in ('-h', '--help'):
         print(
             'usage: operator_cli.py {check-prerequisites,setup,setup-clean,'
-            'sync-terraform-config,setup-webhook,prepare-destroy-plan,management} [args...]'
+            'sync-terraform-config,setup-webhook,bootstrap-app,prepare-destroy-plan,management} [args...]'
         )
         return 0
     command, rest = args[0], args[1:]
@@ -380,6 +389,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         return run_sync_terraform_config(rest, root=root)
     if command == 'setup-webhook':
         return run_setup_webhook(rest, root=root)
+    if command == 'bootstrap-app':
+        return run_bootstrap_app(rest, root=root)
     if command == 'prepare-destroy-plan':
         return run_prepare_destroy_plan(rest, root=root)
     if command == 'management':
