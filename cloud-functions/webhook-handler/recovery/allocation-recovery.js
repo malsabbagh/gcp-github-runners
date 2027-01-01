@@ -4,7 +4,7 @@
 // registration/mint or inventory-based absence inference exists in this module.
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
-const { validRoutingLabels, validRequiredLabels } = require('../admission/runner-labels');
+const { validRoutingLabels, validRequiredLabels, defaultRequiredLabels } = require('../admission/runner-labels');
 const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
@@ -80,7 +80,7 @@ function mirroredBootstrap(entry, job) {
 function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail, workerServiceAccountUniqueId,
   brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [], identity, clock = Date.now }) {
-  const effectiveRequiredLabels = requiredLabels === undefined ? ['self-hosted', routingLabel] : requiredLabels;
+  const effectiveRequiredLabels = requiredLabels === undefined ? defaultRequiredLabels(routingLabel) : requiredLabels;
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const profileMap = new Map();

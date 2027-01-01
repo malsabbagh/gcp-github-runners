@@ -371,6 +371,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../admission/runner-labels",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "@google-cloud/secret-manager",
     "kind": "static"
   },

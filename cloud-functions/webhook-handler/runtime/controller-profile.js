@@ -7,6 +7,7 @@ const { createAllocationRecovery } = require('../recovery/allocation-recovery');
 const { createLifecycleDispatcher } = require('../../cleanup-function/lifecycle-dispatcher');
 const { createScheduledRecovery } = require('../recovery/scheduled-recovery');
 const { createRepositoryScope, parseAllowedRepositories, resolveRunnerProfile, DEFAULT_PROFILE_NAME } = require('../../shared-domain/allocation-domain');
+const { defaultRequiredLabels } = require('../admission/runner-labels');
 
 // Source-only composition for the management identity. The caller supplies the
 // controller's existing clients and canonical labels; no parallel state store.
@@ -180,7 +181,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
       name: DEFAULT_PROFILE_NAME,
       instanceTemplateName: infrastructureConfig.INSTANCE_TEMPLATE_NAME,
       routingLabel: environment.RUNNER_ROUTING_LABEL,
-      requiredRunnerLabels: requiredLabels || ['self-hosted', environment.RUNNER_ROUTING_LABEL],
+      requiredRunnerLabels: requiredLabels || defaultRequiredLabels(environment.RUNNER_ROUTING_LABEL),
       registeredRunnerLabels: registeredLabels,
       maxRunnerVms: infrastructureConfig.MAX_RUNNER_VMS,
       runnersPerVm: infrastructureConfig.RUNNERS_PER_VM,

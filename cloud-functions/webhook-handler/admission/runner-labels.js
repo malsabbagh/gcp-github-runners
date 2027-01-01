@@ -11,6 +11,9 @@ function validRoutingLabels(labels, routing) {
     labels.includes(routing) &&
     !['self-hosted', 'linux', 'windows', 'macos', 'x64', 'arm', 'arm64'].includes(routing.toLowerCase());
 }
+function defaultRequiredLabels(routing) {
+  return ['self-hosted', routing];
+}
 function validRequiredLabels(labels, registered, routing) {
   return Array.isArray(labels) && labels.length >= 1 && labels.length <= 16 &&
     new Set(labels).size === labels.length &&
@@ -18,4 +21,4 @@ function validRequiredLabels(labels, registered, routing) {
     labels.includes(routing) &&
     labels.every(label => typeof label === 'string' && registered.includes(label));
 }
-module.exports = { validRegisteredLabels, validRoutingLabels, validRequiredLabels };
+module.exports = { validRegisteredLabels, validRoutingLabels, validRequiredLabels, defaultRequiredLabels };

@@ -39,11 +39,17 @@ variable "extra_apt_packages" {
   }
 }
 
+locals {
+  base_image_parts   = split("/", var.base_worker_image)
+  base_image_project = local.base_image_parts[1]
+  base_image_name    = local.base_image_parts[4]
+}
+
 source "googlecompute" "child_worker" {
   project_id                      = var.project_id
   zone                            = var.zone
-  source_image                    = split("/", var.base_worker_image)[4]
-  source_image_project_id         = [split("/", var.base_worker_image)[1]]
+  source_image                    = local.base_image_name
+  source_image_project_id         = [local.base_image_project]
   image_name                      = var.image_name
   subnetwork                      = var.subnetwork
   omit_external_ip                = true
@@ -87,7 +93,10 @@ EOF
         fi
 
         # Verify base-image security and runtime invariants remain intact.
-        ! id -nG runner | tr " " "\n" | grep -qx docker
+        if id -nG runner | tr " " "\n" | grep -qx docker; then
+          echo "runner must not belong to host docker group" >&2
+          exit 1
+        fi
         systemctl is-enabled one-job-worker.service >/dev/null
         systemctl is-enabled ephemeral-nvme-prep.service >/dev/null
         test ! -e /var/lib/ephemeral-runner/consumed-startup.json

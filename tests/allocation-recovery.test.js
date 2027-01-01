@@ -379,6 +379,12 @@ test('single-label requiredLabels hydrates routing-label-only jobs and rejects i
     registeredLabels: ['self-hosted', 'linux', 'x64', 'fixture-route'],
     requiredLabels: ['fixture-route'], routingLabel: 'fixture-route', identity, clock: () => f.createdMs + 10000 });
   assert.deepEqual(await recovery.hydrateAllocation(allocation.key), { status: 'hydrated', reason: 'authoritative-incarnation-bound' });
+  // Events missing the routing label or carrying an unregistered label must fail closed.
+  for (const badLabels of [['self-hosted'], ['fixture-route', 'unregistered']]) {
+    f.records['job_provisioning/' + allocation.key].event = JSON.stringify({ ...event, labels: badLabels });
+    assert.deepEqual(await recovery.hydrateAllocation(allocation.key), { status: 'preserved', reason: 'binding-or-state-unverified' });
+  }
+  f.records['job_provisioning/' + allocation.key].event = JSON.stringify(event);
   for (const bad of [[], ['self-hosted'], ['linux'], ['fixture-route', 'missing']]) {
     assert.throws(() => createAllocationRecovery({ firestore, compute, cloudBuild, project, zone,
       repositoryOwner: 'example', repositoryName: 'fixture', workerServiceAccountEmail: worker,

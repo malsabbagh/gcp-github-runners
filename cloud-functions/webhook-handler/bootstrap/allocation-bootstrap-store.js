@@ -1,5 +1,5 @@
 'use strict';
-const { validRoutingLabels, validRequiredLabels } = require('../admission/runner-labels');
+const { validRoutingLabels, validRequiredLabels, defaultRequiredLabels } = require('../admission/runner-labels');
 const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 
 // New adaptation: only the canonical pool and existing demand document are used.
@@ -87,7 +87,7 @@ function assertSlotRequest(request) {
 function createAllocationBootstrapStore({ firestore, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail,
   workerServiceAccountUniqueId, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [], clock = Date.now }) {
-  const effectiveRequiredLabels = requiredLabels === undefined ? ['self-hosted', routingLabel] : requiredLabels;
+  const effectiveRequiredLabels = requiredLabels === undefined ? defaultRequiredLabels(routingLabel) : requiredLabels;
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const isMultiRepo = repoScope.entries.length > 1;
