@@ -76,3 +76,90 @@ test('webhook-handler/deployment-runtime.js shim preserves backwards-compatible 
   assert.equal(runtimeShim.createGoogleInvocationVerifier, runtimeDirect.createGoogleInvocationVerifier);
   assert.equal(runtimeShim.readReadiness, runtimeDirect.readReadiness);
 });
+
+test('synthesizeOrgRepoConfig enforces private/visibility/archived and org owner ID invariants', () => {
+  const baseConfig = {
+    projectId: 'example-project',
+    appId: '111111',
+    installationId: '222222',
+    runnerGroupId: '3',
+    privateKeyVersion: 'projects/example-project/secrets/org-app-key/versions/1',
+    webhookSecretVersion: 'projects/example-project/secrets/org-webhook/versions/1',
+  };
+  const validRepo = {
+    id: 987654,
+    name: 'private-service',
+    private: true,
+    visibility: 'private',
+    archived: false,
+    owner: { id: 55555, login: 'Example-Org', type: 'Organization' },
+  };
+  const synthesized = domain.synthesizeOrgRepoConfig({
+    orgLogin: 'example-org',
+    orgId: '55555',
+    organization: { id: 55555, login: 'example-org' },
+    repository: validRepo,
+    baseConfig,
+  });
+  assert.equal(Object.isFrozen(synthesized), true);
+  assert.deepEqual(synthesized, {
+    owner: 'example-org',
+    repo: 'private-service',
+    repositoryId: 987654,
+    appId: 111111,
+    installationId: 222222,
+    runnerGroupId: 3,
+    privateKeyVersion: baseConfig.privateKeyVersion,
+    webhookSecretVersion: baseConfig.webhookSecretVersion,
+  });
+  assert.equal(Object.hasOwn(synthesized, 'allowedProfiles'), false);
+
+  // Works without optional organization parameter and propagates allowedProfiles.
+  const withoutOrgObj = domain.synthesizeOrgRepoConfig({
+    orgLogin: 'example-org',
+    orgId: 55555,
+    repository: { id: 987655, name: 'second-repo', private: true, visibility: 'private', owner: { id: 55555 } },
+    baseConfig: { ...baseConfig, allowedProfiles: ['default', 'fast'] },
+  });
+  assert.deepEqual(withoutOrgObj.allowedProfiles, ['default', 'fast']);
+  assert.equal(Object.isFrozen(withoutOrgObj.allowedProfiles), true);
+  // Compatible with createRepositoryScope.
+  const scope = domain.createRepositoryScope([withoutOrgObj]);
+  assert.equal(scope.allowsProfile('example-org', 'second-repo', 'fast'), true);
+  assert.equal(scope.allowsProfile('example-org', 'second-repo', 'heavy'), false);
+
+  // Negative cases covering every validation guard.
+  const validInput = { orgLogin: 'example-org', orgId: 55555, repository: validRepo, baseConfig };
+  const badInputs = [
+    null,
+    'invalid',
+    { ...validInput, orgLogin: 'bad org!' },
+    { ...validInput, orgId: 0 },
+    { ...validInput, orgId: '9007199254740992' },
+    { ...validInput, organization: 'not-an-object' },
+    { ...validInput, organization: { id: 99999, login: 'example-org' } },
+    { ...validInput, organization: { id: 55555, login: 'other-org' } },
+    { ...validInput, repository: null },
+    { ...validInput, repository: { ...validRepo, private: false } },
+    { ...validInput, repository: { ...validRepo, visibility: 'internal' } },
+    { ...validInput, repository: { ...validRepo, visibility: 'public' } },
+    { ...validInput, repository: { ...validRepo, archived: true } },
+    { ...validInput, repository: { ...validRepo, name: '../bad' } },
+    { ...validInput, repository: { ...validRepo, id: 0 } },
+    { ...validInput, repository: { ...validRepo, owner: null } },
+    { ...validInput, repository: { ...validRepo, owner: { id: 44444, login: 'example-org', type: 'Organization' } } },
+    { ...validInput, repository: { ...validRepo, owner: { id: 55555, login: 'other-org', type: 'Organization' } } },
+    { ...validInput, repository: { ...validRepo, owner: { id: 55555, login: 'example-org', type: 'User' } } },
+    { ...validInput, baseConfig: null },
+    { ...validInput, baseConfig: { ...baseConfig, projectId: 'INVALID' } },
+    { ...validInput, baseConfig: { ...baseConfig, appId: '0' } },
+    { ...validInput, baseConfig: { ...baseConfig, installationId: 'abc' } },
+    { ...validInput, baseConfig: { ...baseConfig, runnerGroupId: '9007199254740992' } },
+    { ...validInput, baseConfig: { ...baseConfig, privateKeyVersion: 'projects/other-project/secrets/k/versions/1' } },
+    { ...validInput, baseConfig: { ...baseConfig, webhookSecretVersion: 'projects/example-project/secrets/w/versions/latest' } },
+    { ...validInput, baseConfig: { ...baseConfig, allowedProfiles: [] } },
+  ];
+  for (const bad of badInputs) {
+    assert.throws(() => domain.synthesizeOrgRepoConfig(bad));
+  }
+});

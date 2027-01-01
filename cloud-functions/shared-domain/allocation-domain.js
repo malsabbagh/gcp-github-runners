@@ -20,6 +20,10 @@ const PROFILE_LABEL_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const PROFILE_ARCH_SET = new Set(['x64', 'arm64']);
 const RESERVED_ROUTING_LABELS = new Set(['self-hosted', 'linux', 'windows', 'macos', 'x64', 'arm', 'arm64']);
 const FORBIDDEN_PROVISIONER_PROFILE_KEYS = ['privateKeyVersion', 'webhookSecretVersion', 'appId', 'installationId', 'runnerGroupId'];
+const LOCAL_SSD_SUPPORTED_PREFIXES = Object.freeze(['c2d-', 'n2-', 'n2d-', 'c3-', 'c3d-', 'c4-', 'c4a-']);
+const LOCAL_SSD_UNSUPPORTED_PREFIXES = Object.freeze(['e2-', 't2a-']);
+const CRON_5_FIELD_RE = /^[0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+$/;
+const TIMEZONE_RE = /^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/;
 const GCE_LABEL_KEY_RE = /^[a-z][a-z0-9_-]{0,62}$/;
 const MAX_GCE_LABELS = 64;
 const MAX_ALLOWED_PROFILES = 9;
@@ -189,6 +193,26 @@ function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
         (!Number.isSafeInteger(pilotRuntime) || pilotRuntime < 30 || pilotRuntime > 1800)) {
       throw new Error('Invalid RUNNER_PROFILES_JSON');
     }
+    const localSsdCount = raw.localSsdCount === undefined || raw.localSsdCount === null ? 0 : raw.localSsdCount;
+    if (!Number.isSafeInteger(localSsdCount) || localSsdCount < 0 || localSsdCount > 8) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    if (raw.machineType !== undefined) {
+      if (typeof raw.machineType !== 'string' || raw.machineType.length === 0) {
+        throw new Error('Invalid RUNNER_PROFILES_JSON');
+      }
+      if (localSsdCount > 0) {
+        const lowerMachine = raw.machineType.toLowerCase();
+        if (LOCAL_SSD_UNSUPPORTED_PREFIXES.some(prefix => lowerMachine.startsWith(prefix)) ||
+            !LOCAL_SSD_SUPPORTED_PREFIXES.some(prefix => lowerMachine.startsWith(prefix))) {
+          throw new Error('Invalid RUNNER_PROFILES_JSON');
+        }
+      }
+    }
+    const enableGcsCache = raw.enableGcsCache === undefined || raw.enableGcsCache === null ? false : raw.enableGcsCache;
+    if (typeof enableGcsCache !== 'boolean') {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
     seenNames.add(name);
     seenTemplates.add(instanceTemplateName);
     const base = {
@@ -197,6 +221,8 @@ function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
       zones: Object.freeze([...zones]),
       architecture,
       ...(pilotRuntime !== undefined && pilotRuntime !== null ? { pilotWorkerMaxRuntimeSeconds: pilotRuntime } : {}),
+      ...(localSsdCount > 0 ? { localSsdCount } : {}),
+      ...(enableGcsCache ? { enableGcsCache } : {}),
     };
     if (mode === 'provisioner') {
       normalized.push(Object.freeze(base));
@@ -222,6 +248,40 @@ function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
     if (!Number.isSafeInteger(maxRunnerVms) || maxRunnerVms < 1 || maxRunnerVms > 250 || !isValidRunnersPerVm(runnersPerVm)) {
       throw new Error('Invalid RUNNER_PROFILES_JSON');
     }
+    let runnerGroupId;
+    if (raw.runnerGroupId !== undefined && raw.runnerGroupId !== null) {
+      if (!isValidRepoId(raw.runnerGroupId)) {
+        throw new Error('Invalid RUNNER_PROFILES_JSON');
+      }
+      runnerGroupId = Number(raw.runnerGroupId);
+    }
+    const minWarmVms = raw.minWarmVms === undefined || raw.minWarmVms === null ? 0 : raw.minWarmVms;
+    if (!Number.isSafeInteger(minWarmVms) || minWarmVms < 0 || minWarmVms > maxRunnerVms) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    let warmWindowCronStart;
+    if (raw.warmWindowCronStart !== undefined && raw.warmWindowCronStart !== null) {
+      if (typeof raw.warmWindowCronStart !== 'string' || raw.warmWindowCronStart.length > 64 || !CRON_5_FIELD_RE.test(raw.warmWindowCronStart)) {
+        throw new Error('Invalid RUNNER_PROFILES_JSON');
+      }
+      warmWindowCronStart = raw.warmWindowCronStart;
+    }
+    let warmWindowCronEnd;
+    if (raw.warmWindowCronEnd !== undefined && raw.warmWindowCronEnd !== null) {
+      if (typeof raw.warmWindowCronEnd !== 'string' || raw.warmWindowCronEnd.length > 64 || !CRON_5_FIELD_RE.test(raw.warmWindowCronEnd)) {
+        throw new Error('Invalid RUNNER_PROFILES_JSON');
+      }
+      warmWindowCronEnd = raw.warmWindowCronEnd;
+    }
+    const warmWindowTimezone = raw.warmWindowTimezone === undefined || raw.warmWindowTimezone === null ? 'UTC' : raw.warmWindowTimezone;
+    if (typeof warmWindowTimezone !== 'string' || !TIMEZONE_RE.test(warmWindowTimezone)) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: warmWindowTimezone });
+    } catch (_) {
+      throw new Error('Invalid RUNNER_PROFILES_JSON');
+    }
     seenRouting.add(routingLabel.toLowerCase());
     totalProfileVms += maxRunnerVms;
     normalized.push(Object.freeze({
@@ -231,6 +291,11 @@ function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
       registeredRunnerLabels: Object.freeze([...registeredRunnerLabels]),
       maxRunnerVms,
       runnersPerVm,
+      ...(runnerGroupId !== undefined ? { runnerGroupId } : {}),
+      ...(minWarmVms > 0 ? { minWarmVms } : {}),
+      ...(warmWindowCronStart !== undefined ? { warmWindowCronStart } : {}),
+      ...(warmWindowCronEnd !== undefined ? { warmWindowCronEnd } : {}),
+      ...(warmWindowTimezone !== 'UTC' ? { warmWindowTimezone } : {}),
     }));
   }
   if (mode === 'controller' && env.MAX_RUNNER_VMS !== undefined) {
@@ -448,6 +513,76 @@ function parseAllowedRepositories(env = {}, { requireAppConfig = true } = {}) {
   return Object.freeze(rawEntries);
 }
 
+function synthesizeOrgRepoConfig(input) {
+  if (!isPlainObject(input)) {
+    throw new Error('Invalid org repository synthesis input');
+  }
+  const { orgLogin, orgId, repository, organization, baseConfig } = input;
+  if (typeof orgLogin !== 'string' || !REPO_OWNER_RE.test(orgLogin)) {
+    throw new Error('Invalid orgLogin');
+  }
+  if (!isValidRepoId(orgId)) {
+    throw new Error('Invalid orgId');
+  }
+  const normalizedOrgId = Number(orgId);
+  if (organization !== undefined) {
+    if (!isPlainObject(organization) || !isValidRepoId(organization.id) || Number(organization.id) !== normalizedOrgId) {
+      throw new Error('Organization ID mismatch');
+    }
+    if (organization.login !== undefined &&
+        (typeof organization.login !== 'string' || organization.login.toLowerCase() !== orgLogin.toLowerCase())) {
+      throw new Error('Organization login mismatch');
+    }
+  }
+  if (!isPlainObject(repository)) {
+    throw new Error('Invalid repository');
+  }
+  if (repository.private !== true || repository.visibility !== 'private' || repository.archived === true) {
+    throw new Error('Repository must be private, visibility=private, and not archived');
+  }
+  if (typeof repository.name !== 'string' || !REPO_NAME_RE.test(repository.name) || !isValidRepoId(repository.id)) {
+    throw new Error('Invalid repository identity');
+  }
+  if (!isPlainObject(repository.owner) || !isValidRepoId(repository.owner.id) || Number(repository.owner.id) !== normalizedOrgId) {
+    throw new Error('Repository owner ID does not match orgId');
+  }
+  if (repository.owner.login !== undefined &&
+      (typeof repository.owner.login !== 'string' || repository.owner.login.toLowerCase() !== orgLogin.toLowerCase())) {
+    throw new Error('Repository owner login does not match orgLogin');
+  }
+  if (repository.owner.type !== undefined && repository.owner.type !== 'Organization') {
+    throw new Error('Repository owner type must be Organization');
+  }
+  if (!isPlainObject(baseConfig)) {
+    throw new Error('Invalid baseConfig');
+  }
+  if (baseConfig.projectId !== undefined && (typeof baseConfig.projectId !== 'string' || !PROJECT_ID_RE.test(baseConfig.projectId))) {
+    throw new Error('Invalid baseConfig projectId');
+  }
+  if (!isValidRepoId(baseConfig.appId) || !isValidRepoId(baseConfig.installationId) || !isValidRepoId(baseConfig.runnerGroupId)) {
+    throw new Error('Invalid baseConfig GitHub App IDs');
+  }
+  if (!isValidProjectSecretVersion(baseConfig.privateKeyVersion, baseConfig.projectId) ||
+      !isValidProjectSecretVersion(baseConfig.webhookSecretVersion, baseConfig.projectId)) {
+    throw new Error('Invalid baseConfig secret versions');
+  }
+  const allowedProfiles = normalizeAllowedProfiles(baseConfig.allowedProfiles, 'Invalid baseConfig allowedProfiles');
+  const entry = {
+    owner: orgLogin,
+    repo: repository.name,
+    repositoryId: Number(repository.id),
+    appId: Number(baseConfig.appId),
+    installationId: Number(baseConfig.installationId),
+    runnerGroupId: Number(baseConfig.runnerGroupId),
+    privateKeyVersion: baseConfig.privateKeyVersion,
+    webhookSecretVersion: baseConfig.webhookSecretVersion,
+  };
+  if (allowedProfiles !== undefined) {
+    entry.allowedProfiles = allowedProfiles;
+  }
+  return Object.freeze(entry);
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -518,6 +653,7 @@ module.exports = {
   mergeConsumedSlotIndices,
   createRepositoryScope,
   parseAllowedRepositories,
+  synthesizeOrgRepoConfig,
   DEFAULT_PROFILE_NAME,
   normalizeProfileName,
   parseRunnerProfiles,

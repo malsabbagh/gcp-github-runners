@@ -85,7 +85,34 @@ locals {
       },
       local.effective_profile_max_runtime[name] == null ? {} : {
         pilotWorkerMaxRuntimeSeconds = local.effective_profile_max_runtime[name]
-      }
+      },
+      var.runner_profiles[name].runner_group_id == null ? {} : {
+        runnerGroupId = var.runner_profiles[name].runner_group_id
+      },
+      var.runner_profiles[name].local_ssd_count > 0 ? {
+        localSsdCount = var.runner_profiles[name].local_ssd_count
+      } : {},
+      var.runner_profiles[name].enable_gcs_cache ? {
+        enableGcsCache = var.runner_profiles[name].enable_gcs_cache
+      } : {},
+      var.runner_profiles[name].min_warm_vms > 0 ? {
+        minWarmVms = var.runner_profiles[name].min_warm_vms
+      } : {},
+      var.runner_profiles[name].warm_window_cron_start == null ? {} : (
+        length(var.runner_profiles[name].warm_window_cron_start) > 0 ? {
+          warmWindowCronStart = var.runner_profiles[name].warm_window_cron_start
+        } : {}
+      ),
+      var.runner_profiles[name].warm_window_cron_end == null ? {} : (
+        length(var.runner_profiles[name].warm_window_cron_end) > 0 ? {
+          warmWindowCronEnd = var.runner_profiles[name].warm_window_cron_end
+        } : {}
+      ),
+      var.runner_profiles[name].warm_window_timezone == null ? {} : (
+        var.runner_profiles[name].warm_window_timezone != "UTC" ? {
+          warmWindowTimezone = var.runner_profiles[name].warm_window_timezone
+        } : {}
+      )
     )
   ]
   provisioner_runner_profiles = [
@@ -98,6 +125,12 @@ locals {
       },
       contains(keys(p), "pilotWorkerMaxRuntimeSeconds") ? {
         pilotWorkerMaxRuntimeSeconds = p.pilotWorkerMaxRuntimeSeconds
+      } : {},
+      contains(keys(p), "localSsdCount") ? {
+        localSsdCount = p.localSsdCount
+      } : {},
+      contains(keys(p), "enableGcsCache") ? {
+        enableGcsCache = p.enableGcsCache
       } : {}
     )
   ]
