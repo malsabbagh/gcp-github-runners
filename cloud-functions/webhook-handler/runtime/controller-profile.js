@@ -32,30 +32,111 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
         ? parseAllowedRepositories(environment, { requireAppConfig: true })
         : [{ owner: repositoryOwner, repo: repositoryName, ...appConfig }])
   );
-  const bootstrap = createBootstrapRuntime({ infrastructureConfig, firestore,
-    repositoryOwner, repositoryName, allowedRepositories: repoScope.entries, registeredLabels,
-    routingLabel: environment.RUNNER_ROUTING_LABEL, appConfig,
-    transportGuard, jitProviderLifetimeQualified });
   const adapters = new Map();
-  const getAdapter = (owner, repo) => {
+  const resolveRunnerGroupId = (profile, target, defaultRunnerGroupId) => {
+    const candidate = profile?.runnerGroupId ?? target?.runnerGroupId ?? defaultRunnerGroupId;
+    if (typeof candidate === 'number') return Number.isSafeInteger(candidate) && candidate > 0 ? candidate : null;
+    if (typeof candidate === 'string' && /^[1-9][0-9]{0,15}$/.test(candidate)) return Number(candidate);
+    return null;
+  };
+  const getAdapter = (owner, repo, profileName) => {
     const target = repoScope.find(owner || repositoryOwner, repo || repositoryName);
     if (!target) throw new Error('CONTROLLER_PROFILE_INVALID');
-    const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}`;
+    const resolvedProfile = (profileName && profileName !== DEFAULT_PROFILE_NAME)
+      ? (infrastructureConfig.RUNNER_PROFILES || []).find(p => p.name === profileName)
+      : null;
+    if (profileName && profileName !== DEFAULT_PROFILE_NAME && !resolvedProfile) {
+      throw new Error('CONTROLLER_PROFILE_INVALID');
+    }
+    const effectiveRunnerGroupId = resolveRunnerGroupId(resolvedProfile, target, appConfig.runnerGroupId);
+    if (!effectiveRunnerGroupId) throw new Error('CONTROLLER_PROFILE_INVALID');
+    const adapterKey = `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}/rg:${effectiveRunnerGroupId}`;
     if (!adapters.has(adapterKey)) adapters.set(adapterKey, (async () => {
       const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
-      const resolved = { ...appConfig, ...target };
+      const resolved = { ...appConfig, ...target, runnerGroupId: effectiveRunnerGroupId };
       const privateKeyProvider = createSecretManagerPrivateKeyProvider({
         secretVersion: resolved.privateKeyVersion,
         secretManagerClient: new SecretManagerServiceClient() });
-      return createGitHubAppRunnerAdapter({ ...resolved, repositoryOwner: target.owner,
+      const orgOptions = infrastructureConfig.ORG_RUNNER_REGISTRATION === true
+        ? { orgRunnerRegistration: true, orgLogin: infrastructureConfig.GITHUB_ORG_LOGIN, orgId: infrastructureConfig.GITHUB_ORG_ID }
+        : {};
+      return createGitHubAppRunnerAdapter({ ...resolved, ...orgOptions, repositoryOwner: target.owner,
         repositoryName: target.repo, privateKeyProvider });
     })());
     return adapters.get(adapterKey);
   };
+  const hasProfileRunnerGroups = Array.isArray(infrastructureConfig.RUNNER_PROFILES) &&
+    infrastructureConfig.RUNNER_PROFILES.some(p => p && p.runnerGroupId !== undefined && p.runnerGroupId !== null);
+  const needsLockstepBootstrap = infrastructureConfig.ORG_RUNNER_REGISTRATION === true || hasProfileRunnerGroups;
+  // Lockstep override: bootstrap-runtime.js does not receive org registration
+  // flags or profile runnerGroupId overrides. Reuse canonical store, verifier,
+  // broker, and HTTP handler while routing mintJit through the same getAdapter
+  // used by inspectOwnedRunner, listRunnerPage, and deregisterOwnedRunner.
+  const bootstrap = needsLockstepBootstrap ? (() => {
+    let initialized;
+    const build = async () => {
+      if (initialized) return initialized;
+      initialized = (async () => {
+        const cfg = infrastructureConfig;
+        if (!cfg || !firestore || typeof cfg.ALLOCATION_BROKER_URL !== 'string' ||
+            typeof cfg.FIRESTORE_DATABASE_ID !== 'string' ||
+            typeof cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID !== 'string') {
+          throw new Error('BOOTSTRAP_INVALID');
+        }
+        const url = new URL(cfg.ALLOCATION_BROKER_URL);
+        if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+          throw new Error('BOOTSTRAP_INVALID');
+        }
+        const { createAllocationBootstrapStore } = require('../bootstrap/allocation-bootstrap-store');
+        const { createGoogleManagedInstanceVerifier } = require('../bootstrap/managed-instance-verifier');
+        const { createAllocationBootstrapBroker } = require('../bootstrap/allocation-bootstrap-broker');
+        const { createBootstrapHttpHandler } = require('../bootstrap/bootstrap-http');
+        const store = createAllocationBootstrapStore({
+          firestore,
+          project: cfg.PROJECT_ID,
+          zone: cfg.DEFAULT_ZONE,
+          zones: cfg.RUNNER_ZONES,
+          repositoryOwner,
+          repositoryName,
+          allowedRepositories: repoScope.entries,
+          workerServiceAccountEmail: cfg.WORKER_SERVICE_ACCOUNT,
+          workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
+          registeredLabels,
+          routingLabel: environment.RUNNER_ROUTING_LABEL,
+          runnerProfiles: cfg.RUNNER_PROFILES,
+        });
+        const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
+        const github = {
+          async mintJit(input) {
+            return (await getAdapter(input.repositoryOwner, input.repositoryName, input.profileName)).mintJit(input);
+          },
+        };
+        const broker = createAllocationBootstrapBroker({ store, verifyIdentity, github, jitProviderLifetimeQualified });
+        return { broker, handler: createBootstrapHttpHandler({ broker, transportGuard }) };
+      })();
+      return initialized;
+    };
+    return {
+      async handle(req, res) {
+        try {
+          if (!await transportGuard(req)) return res.status(403).json({ ok: false, code: 'BOOTSTRAP_IDENTITY_REJECTED' });
+          if (jitProviderLifetimeQualified !== true) {
+            return res.status(503).json({ ok: false, code: 'BOOTSTRAP_UNAVAILABLE' });
+          }
+          return (await build()).handler(req, res);
+        } catch (_) {
+          return res.status(503).json({ ok: false, code: 'BOOTSTRAP_UNAVAILABLE' });
+        }
+      },
+    };
+  })() : createBootstrapRuntime({ infrastructureConfig, firestore,
+    repositoryOwner, repositoryName, allowedRepositories: repoScope.entries, registeredLabels,
+    routingLabel: environment.RUNNER_ROUTING_LABEL, appConfig,
+    transportGuard, jitProviderLifetimeQualified });
   const runnerAdapter = injectedRunnerAdapter || {
-    async inspectOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).inspectOwnedRunner(input); },
-    async listRunnerPage(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).listRunnerPage(input); },
-    async deregisterOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName)).deregisterOwnedRunner(input); }
+    async inspectOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName, input?.profileName)).inspectOwnedRunner(input); },
+    async listRunnerPage(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName, input?.profileName)).listRunnerPage(input); },
+    async deregisterOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName, input?.profileName)).deregisterOwnedRunner(input); }
   };
   const retirement = createRetirementController({ firestore, compute, runnerAdapter,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,

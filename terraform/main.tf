@@ -182,6 +182,12 @@ locals {
     ALLOWED_REPOS_JSON = jsonencode(local.effective_allowed_repositories)
     }, length(var.runner_profiles) == 0 ? {} : {
     RUNNER_PROFILES_JSON = jsonencode(local.controller_runner_profiles)
+    }, var.github_org_login == null || var.github_org_id == null ? {} : {
+    GITHUB_ORG_LOGIN   = var.github_org_login
+    GITHUB_ORG_ID      = var.github_org_id
+    ORG_ADMISSION_MODE = var.org_admission_mode
+    }, !var.org_runner_registration ? {} : {
+    ORG_RUNNER_REGISTRATION = "true"
   })
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id

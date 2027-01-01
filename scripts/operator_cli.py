@@ -52,7 +52,8 @@ GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_REPOSITORY_ID RUNNER_GROUP_ID JI
 ADMIN_SERVICE_ACCOUNT_UNIQUE_ID SCHEDULER_SERVICE_ACCOUNT_UNIQUE_ID WEBHOOK_ENABLED MANAGEMENT_ENABLED SCHEDULED_ENABLED
 JIT_PROVIDER_LIFETIME_QUALIFIED APPROVED_QUIESCENCE DISPATCH_ENABLED WORKER_DRAIN_QUALIFIED WORKER_STOP_QUALIFIED
 BOOTSTRAP_TTL_MS RECONCILIATION_BATCH_SIZE PILOT_WORKER_MAX_RUNTIME_SECONDS
-PROVISIONING_TRANSPORT PROVISIONER_URL CLOUD_TASKS_QUEUE_PATH CONTROLLER_SERVICE_ACCOUNT ALLOWED_REPOS_JSON RUNNER_PROFILES_JSON'''.split())
+PROVISIONING_TRANSPORT PROVISIONER_URL CLOUD_TASKS_QUEUE_PATH CONTROLLER_SERVICE_ACCOUNT ALLOWED_REPOS_JSON RUNNER_PROFILES_JSON
+GITHUB_ORG_LOGIN GITHUB_ORG_ID ORG_ADMISSION_MODE ORG_RUNNER_REGISTRATION'''.split())
 
 
 def hcl_string(value: str) -> str:
@@ -279,8 +280,12 @@ def _validate_webhook_url(url: str) -> None:
 def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=None) -> int:
     """Register the deployed HTTPS workflow_job webhook without printing secrets or responses."""
     reject_deploy_flag(argv)
-    if argv:
-        raise ValueError('setup-webhook accepts no positional arguments.')
+    parser = argparse.ArgumentParser(prog='operator_cli.py setup-webhook')
+    parser.add_argument(
+        '--org',
+        help='Register an organization-level workflow_job webhook at orgs/<org>/hooks.',
+    )
+    args = parser.parse_args(argv)
     terraform_bin = _resolve_cli('terraform')
     gh_bin = _resolve_cli('gh')
     repo_root = _resolve_root(root)
@@ -299,10 +304,19 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     if not url:
         raise ValueError('A deployed HTTPS webhook_url output is required.')
     _validate_webhook_url(url)
-    owner = _prompt_line('GitHub repository owner: ', secret=False, input_fn=input_fn)
-    repo = _prompt_line('GitHub repository name: ', secret=False, input_fn=input_fn)
-    if not re.fullmatch(r'[A-Za-z0-9-]+', owner) or not re.fullmatch(r'[A-Za-z0-9_.-]+', repo):
-        raise ValueError('Invalid repository coordinates.')
+    if args.org is not None:
+        org = args.org
+        if not re.fullmatch(r'[A-Za-z0-9-]{1,39}', org):
+            raise ValueError('Invalid organization login.')
+        endpoint = f'orgs/{org}/hooks'
+        success_message = 'GitHub organization workflow_job webhook registered.'
+    else:
+        owner = _prompt_line('GitHub repository owner: ', secret=False, input_fn=input_fn)
+        repo = _prompt_line('GitHub repository name: ', secret=False, input_fn=input_fn)
+        if not re.fullmatch(r'[A-Za-z0-9-]+', owner) or not re.fullmatch(r'[A-Za-z0-9_.-]+', repo):
+            raise ValueError('Invalid repository coordinates.')
+        endpoint = f'repos/{owner}/{repo}/hooks'
+        success_message = 'GitHub workflow_job webhook registered.'
     secret = _prompt_line('Webhook secret matching the deployed secret version: ', secret=True, input_fn=input_fn)
     if not secret or not secret.strip():
         raise ValueError('Webhook secret is required.')
@@ -319,7 +333,7 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     })
     # Pipe via stdin and suppress stdout/stderr because responses can contain credentials.
     result = subprocess.run(
-        [gh_bin, 'api', '--method', 'POST', f'repos/{owner}/{repo}/hooks', '--input', '-'],
+        [gh_bin, 'api', '--method', 'POST', endpoint, '--input', '-'],
         input=payload,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -327,7 +341,7 @@ def run_setup_webhook(argv: list[str], *, root: Path | None = None, input_fn=Non
     )
     if result.returncode != 0:
         raise ValueError('GitHub webhook registration failed.')
-    print('GitHub workflow_job webhook registered.')
+    print(success_message)
     return 0
 
 

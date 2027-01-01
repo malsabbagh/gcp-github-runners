@@ -63,7 +63,8 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           material = await github.mintJit({
             repositoryOwner: claimed.repositoryOwner, repositoryName: claimed.repositoryName,
             runnerName: claimed.runnerName || claimed.name,
-            labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs });
+            labels: claimed.registeredLabels, bootstrapExpiresAtMs: claimed.bootstrapExpiresAtMs,
+            ...(claimed.profileName ? { profileName: claimed.profileName } : {}) });
         } catch (error) {
           if (error instanceof BootstrapMintFailure)
             await store.recordBootstrapMintEvidence(request, claimId, error.observedRunner);

@@ -371,6 +371,26 @@
   },
   {
     "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../bootstrap/allocation-bootstrap-store",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../bootstrap/managed-instance-verifier",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../bootstrap/allocation-bootstrap-broker",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
+    "specifier": "../bootstrap/bootstrap-http",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/runtime/controller-profile.js",
     "specifier": "../recovery/waiting-recovery",
     "kind": "static"
   },

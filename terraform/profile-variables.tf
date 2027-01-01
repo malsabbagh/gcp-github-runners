@@ -437,3 +437,47 @@ variable "runner_profiles" {
     error_message = "Each runner profile warm_window_cron_start and warm_window_cron_end must be null or valid 5-field cron expressions (max 64 chars), and warm_window_timezone must be a valid bounded timezone name."
   }
 }
+
+variable "github_org_login" {
+  type        = string
+  default     = null
+  description = "Optional GitHub organization login enabling organization-level workflow_job webhooks when paired with github_org_id."
+  validation {
+    condition     = var.github_org_login == null ? true : can(regex("^[A-Za-z0-9-]{1,39}$", var.github_org_login))
+    error_message = "github_org_login must be null or a valid GitHub organization login (1-39 alphanumeric or hyphen characters)."
+  }
+}
+
+variable "github_org_id" {
+  type        = string
+  default     = null
+  description = "Optional verified positive numeric GitHub organization ID paired with github_org_login."
+  validation {
+    condition     = var.github_org_id == null ? true : (can(regex("^[1-9][0-9]{0,15}$", var.github_org_id)) && try(tonumber(var.github_org_id), 0) <= 9007199254740991)
+    error_message = "github_org_id must be null or a positive safe numeric ID (at most 16 digits and at most 9007199254740991)."
+  }
+  validation {
+    condition     = (var.github_org_login == null) == (var.github_org_id == null)
+    error_message = "github_org_login and github_org_id must either both be null or both be set."
+  }
+}
+
+variable "org_admission_mode" {
+  type        = string
+  default     = "explicit_allowlist"
+  description = "Organization webhook admission mode. Only explicit_allowlist is currently enabled; all_org_private_repos is deferred until downstream provisioner, bootstrap, and recovery support dynamic org repositories."
+  validation {
+    condition     = var.org_admission_mode == "explicit_allowlist"
+    error_message = "org_admission_mode must be explicit_allowlist (all_org_private_repos is not yet enabled across downstream provisioner, bootstrap, and recovery)."
+  }
+}
+
+variable "org_runner_registration" {
+  type        = bool
+  default     = false
+  description = "When true (requires github_org_login and github_org_id), register and manage runners at /orgs/{org}/actions/runners using organization_self_hosted_runners:write."
+  validation {
+    condition     = !var.org_runner_registration || (var.github_org_login != null && var.github_org_id != null)
+    error_message = "org_runner_registration = true requires github_org_login and github_org_id."
+  }
+}
