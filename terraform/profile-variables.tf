@@ -243,6 +243,7 @@ variable "allowed_repositories" {
     runner_group_id        = optional(string)
     private_key_version    = optional(string)
     webhook_secret_version = optional(string)
+    allowed_profiles       = optional(list(string))
   }))
   default     = []
   description = "Optional additional private repositories (and optional per-repo GitHub App / webhook secret references) sharing this runner stack."
@@ -269,6 +270,22 @@ variable "allowed_repositories" {
       [for r in var.allowed_repositories : r.repository_id]
     ))) == 1 + length(var.allowed_repositories)
     error_message = "allowed_repositories must not duplicate the primary repository or repeat an owner/repo or repository_id."
+  }
+  validation {
+    condition = alltrue([
+      for r in var.allowed_repositories :
+      r.allowed_profiles == null ? true : (
+        length(r.allowed_profiles) >= 1 &&
+        length(r.allowed_profiles) <= 9 &&
+        length(distinct(r.allowed_profiles)) == length(r.allowed_profiles) &&
+        alltrue([
+          for prof in r.allowed_profiles :
+          prof != "" &&
+          contains(concat(["default"], keys(var.runner_profiles)), prof)
+        ])
+      )
+    ])
+    error_message = "When allowed_profiles is set, it must be a non-empty deduplicated list containing only 'default' or keys defined in runner_profiles."
   }
 }
 

@@ -36,7 +36,7 @@ def inventory():
     files = {}
     for row in value['files']:
         name = row['path']
-        if not re.fullmatch(r'[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*', name) or \
+        if not re.fullmatch(r'[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*(?:@\.service)?', name) or \
                 any(part in ('', '.', '..') for part in name.split('/')) or \
                 name in files or name in (RECEIPT, '.gcloudignore') or row['mode'] not in ('0644', '0755'):
             fail('invalid image source path or mode')

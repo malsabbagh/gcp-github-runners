@@ -43,20 +43,26 @@ install -d -m 0700 -o runner -g runner /var/lib/ephemeral-runner
 if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   # Opt-in trusted private CI toolchain using only the pinned Debian snapshot.
   apt-get install -y --no-install-recommends \
-    docker.io jq build-essential pkg-config libssl-dev clang lld llvm \
+    docker.io uidmap slirp4netns dbus-user-session jq build-essential pkg-config libssl-dev clang lld llvm \
     unzip zip xz-utils zstd bzip2 gnupg \
     python3-yaml python3-venv python3-pip python-is-python3 \
     protobuf-compiler libprotobuf-dev libsodium-dev libsecp256k1-dev libusb-1.0-0-dev \
     librocksdb-dev libclang-dev libsqlite3-dev sqlite3 libudev-dev libcurl4-openssl-dev zlib1g-dev \
     skopeo gh cmake rsync patch file lsb-release openssh-client procps iproute2 dnsutils netcat-openbsd shellcheck wget
-  usermod -aG docker runner
-  systemctl enable docker.socket docker.service
+  # Keep host rootful docker.service/docker.socket disabled and runner out of the
+  # host docker group; per-slot rootless docker-slot@.service provides isolation.
+  if id -nG runner | tr ' ' '\n' | grep -qx docker; then
+    echo "runner must not belong to host docker group" >&2
+    exit 1
+  fi
+  systemctl disable docker.socket docker.service 2>/dev/null || true
   systemctl stop docker.service docker.socket 2>/dev/null || true
   rm -rf /var/lib/docker/*
   case "$WORKER_ARCH" in
     amd64)
       DOCKER_CLI_ARCH="x86_64"
       DOCKER_CLI_SHA256="ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d"
+      DOCKER_ROOTLESS_EXTRAS_SHA256="0db2681d8825cfc0295033f282849b9aa4cfcc9178293061447ab5d1d8956fab"
       DOCKER_COMPOSE_ARCH="x86_64"
       DOCKER_COMPOSE_SHA256="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
       DOCKER_BUILDX_ARCH="amd64"
@@ -70,6 +76,7 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
     arm64)
       DOCKER_CLI_ARCH="aarch64"
       DOCKER_CLI_SHA256="9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d"
+      DOCKER_ROOTLESS_EXTRAS_SHA256="9cd2f32f303fc8b1de8efe5956bff3f649a66c79068a19e0b4cc4978373e1104"
       DOCKER_COMPOSE_ARCH="aarch64"
       DOCKER_COMPOSE_SHA256="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
       DOCKER_BUILDX_ARCH="arm64"
@@ -91,6 +98,35 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   install -m 0755 -o root -g root /tmp/docker/docker /usr/local/bin/docker
   /usr/local/bin/docker --version
   rm -rf /tmp/docker-cli.tgz /tmp/docker
+  # Install pinned SHA-256-verified docker-rootless-extras 28.5.2 for per-slot rootless daemons.
+  DOCKER_ROOTLESS_EXTRAS_URL="https://download.docker.com/linux/static/stable/${DOCKER_CLI_ARCH}/docker-rootless-extras-${DOCKER_CLI_VERSION}.tgz"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 600 --output /tmp/docker-rootless-extras.tgz "$DOCKER_ROOTLESS_EXTRAS_URL"
+  printf '%s  %s\n' "$DOCKER_ROOTLESS_EXTRAS_SHA256" /tmp/docker-rootless-extras.tgz | sha256sum -c -
+  tar --no-same-owner --no-same-permissions -xzf /tmp/docker-rootless-extras.tgz -C /tmp
+  for bin in rootlesskit dockerd-rootless.sh dockerd-rootless-setuptool.sh vpnkit; do
+    install -m 0755 -o root -g root "/tmp/docker-rootless-extras/${bin}" "/usr/local/bin/${bin}"
+  done
+  rm -rf /tmp/docker-rootless-extras.tgz /tmp/docker-rootless-extras
+  # Pre-create 16 isolated unprivileged system accounts (runner-docker-0..15) with
+  # disjoint /etc/subuid and /etc/subgid ranges (100000 + i * 65536 : 65536).
+  install -d -m 0755 /var/lib/ephemeral-docker
+  touch /etc/subuid /etc/subgid
+  chmod 0644 /etc/subuid /etc/subgid
+  for i in $(seq 0 15); do
+    slot_user="runner-docker-${i}"
+    sub_start=$((100000 + i * 65536))
+    getent passwd "$slot_user" >/dev/null && exit 1
+    useradd --system --user-group --home-dir "/var/lib/ephemeral-docker/slot-${i}" --shell /usr/sbin/nologin "$slot_user"
+    usermod -aG "$slot_user" runner
+    install -d -m 0700 -o "$slot_user" -g "$slot_user" "/var/lib/ephemeral-docker/slot-${i}"
+    printf '%s:%s:65536\n' "$slot_user" "$sub_start" >> /etc/subuid
+    printf '%s:%s:65536\n' "$slot_user" "$sub_start" >> /etc/subgid
+  done
+  install -d -m 0755 /etc/tmpfiles.d
+  printf 'd /run/ephemeral-docker 0755 root root -\n' > /etc/tmpfiles.d/ephemeral-docker.conf
+  chmod 0644 /etc/tmpfiles.d/ephemeral-docker.conf
+  # Install per-slot rootless Docker systemd template unit (do not enable instances at bake time).
+  install -m 0644 /tmp/worker-build/startup/docker-slot@.service /etc/systemd/system/docker-slot@.service
   # Install pinned SHA-256-verified Docker CLI plugins (compose + buildx)
   # matching GitHub-hosted ubuntu-latest parity.
   install -d -m 0755 -o root -g root /usr/local/lib/docker/cli-plugins
@@ -108,18 +144,17 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then
   install -m 0755 -o root -g root /tmp/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
   /usr/local/bin/docker buildx version
   rm -f /tmp/docker-buildx
-  # Enable Docker socket access for trusted ci-docker workloads via a drop-in
-  # without weakening the minimal profile's one-job-worker.service unit.
+  # Keep host Docker sockets inaccessible while allowing per-slot rootless Docker
+  # sockets under /run/ephemeral-docker without weakening the minimal profile unit.
   install -d -m 0755 /etc/systemd/system/one-job-worker.service.d
   cat > /etc/systemd/system/one-job-worker.service.d/ci-docker.conf <<'DROPIN'
 [Unit]
-After=docker.socket docker.service
-Wants=docker.socket docker.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-SupplementaryGroups=docker
-InaccessiblePaths=
-ReadWritePaths=/var/lib/ephemeral-runner -/run/docker.sock -/var/run/docker.sock
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
+ReadWritePaths=/var/lib/ephemeral-runner -/run/ephemeral-docker
 DROPIN
   chmod 0644 /etc/systemd/system/one-job-worker.service.d/ci-docker.conf
   # Pre-populate Python 3.12 in a toolcache inside ReadWritePaths=/var/lib/ephemeral-runner
@@ -176,6 +211,7 @@ if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /usr/local/bin/docker ]
   {
     printf 'docker-cli %s  sha256:%s\n' "$DOCKER_CLI_VERSION" "$DOCKER_CLI_SHA256"
     /usr/local/bin/docker --version
+    printf 'docker-rootless-extras %s  sha256:%s\n' "$DOCKER_CLI_VERSION" "$DOCKER_ROOTLESS_EXTRAS_SHA256"
     if [ -x /usr/local/lib/docker/cli-plugins/docker-compose ]; then
       printf 'docker-compose %s  sha256:%s\n' "$DOCKER_COMPOSE_VERSION" "$DOCKER_COMPOSE_SHA256"
       /usr/local/bin/docker compose version

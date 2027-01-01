@@ -6,6 +6,7 @@ const {
   DEFAULT_PROFILE_NAME,
   normalizeProfileName,
   parseRunnerProfiles,
+  buildGceBillingLabels,
 } = require('../../shared-domain/allocation-domain');
 
 // Fixed UUID namespace for deterministic GCE insert requestIds (RFC 4122 UUIDv5).
@@ -153,12 +154,27 @@ function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotW
   if (!Array.isArray(disks) || disks.length < 1 || disks[0].boot !== true || disks[0].autoDelete !== true) {
     throw new Error('PROVISIONER_TEMPLATE_INVALID');
   }
+  const rawLabels = properties.labels;
+  const labels = {};
+  if (rawLabels && typeof rawLabels === 'object' && !Array.isArray(rawLabels)) {
+    for (const [key, value] of Object.entries(rawLabels)) {
+      if (typeof value === 'string') {
+        Object.defineProperty(labels, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+  }
   return {
     subnetwork,
     canonicalSubnetwork: match[1],
     inherited,
     expectedProfile,
     selfLink: template.selfLink,
+    labels: Object.freeze(labels),
   };
 }
 
@@ -170,12 +186,16 @@ function validatePayload(body, { project, repoScope, clock }) {
   } = body;
   const profileName = normalizeProfileName(body.profileName);
   const instanceTemplateName = body.instanceTemplateName;
+  const repositoryId = body.repositoryId;
+  const installationId = body.installationId;
   if (body.project !== project ||
       !repoScope.includes(body.repoOwner, body.repoName) ||
       !KEY_RE.test(allocationKey || '') || !UUID_RE.test(token || '') ||
       !NAME_RE.test(name || '') || !ZONE_RE.test(zone || '') ||
       !POSITIVE_INT_RE.test(String(runId || '')) || !POSITIVE_INT_RE.test(String(jobId || '')) ||
       !POSITIVE_INT_RE.test(String(runAttempt)) || !POSITIVE_INT_RE.test(String(attempt)) ||
+      (repositoryId !== undefined && (!POSITIVE_INT_RE.test(String(repositoryId)) || !Number.isSafeInteger(Number(repositoryId)))) ||
+      (installationId !== undefined && (!POSITIVE_INT_RE.test(String(installationId)) || !Number.isSafeInteger(Number(installationId)))) ||
       !Number.isSafeInteger(runnersPerVm) || runnersPerVm < 1 || runnersPerVm > 16 ||
       !Number.isSafeInteger(bootstrapExpiresAtMs) || bootstrapExpiresAtMs <= clock() ||
       !profileName ||
@@ -188,6 +208,8 @@ function validatePayload(body, { project, repoScope, clock }) {
     runId: String(runId), jobId: String(jobId), runAttempt: String(runAttempt),
     runnersPerVm, bootstrapExpiresAtMs, attempt: String(attempt),
     profileName,
+    ...(repositoryId !== undefined ? { repositoryId: String(repositoryId) } : {}),
+    ...(installationId !== undefined ? { installationId: String(installationId) } : {}),
     ...(instanceTemplateName !== undefined ? { instanceTemplateName } : {}),
   };
 }
@@ -301,6 +323,11 @@ function createDirectProvisioner({
       await markTerminalFailure(input.allocationKey, input.token);
       return res.status(412).json({ ok: false, code: 'PROVISIONER_TEMPLATE_INVALID' });
     }
+    if (!repoScope.allowsProfile(input.repoOwner, input.repoName, allowedProfile.name)) {
+      await markTerminalFailure(input.allocationKey, input.token);
+      return res.status(403).json({ ok: false, code: 'PROVISIONER_PROFILE_DENIED' });
+    }
+    const repoConfig = repoScope.find(input.repoOwner, input.repoName);
     const effectiveMaxRuntime = allowedProfile.pilotWorkerMaxRuntimeSeconds;
 
     let tpl;
@@ -389,13 +416,17 @@ function createDirectProvisioner({
     };
     const instanceResource = {
       name: input.name,
-      labels: {
-        purpose: 'github-runner',
-        allocation: input.allocationKey.slice(0, 40),
-        ...(hasConfiguredProfiles || allowedProfile.name !== DEFAULT_PROFILE_NAME
-          ? { 'worker-pool': allowedProfile.name }
-          : {}),
-      },
+      labels: buildGceBillingLabels({
+        allocationKey: input.allocationKey,
+        repoOwner: input.repoOwner,
+        repoName: input.repoName,
+        repositoryId: input.repositoryId ?? repoConfig?.repositoryId,
+        installationId: input.installationId ?? repoConfig?.installationId,
+        profileName: allowedProfile.name,
+        architecture: allowedProfile.architecture || 'x64',
+        runnersPerVm: input.runnersPerVm,
+        multiProfile: hasConfiguredProfiles,
+      }, tpl.labels),
       metadata: { items: Object.entries(metadata).map(([key, value]) => ({ key, value })) },
       networkInterfaces: [{ subnetwork: tpl.subnetwork }],
       serviceAccounts: [{ email: workerServiceAccount, scopes: [] }],

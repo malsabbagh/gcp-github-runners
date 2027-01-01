@@ -1,0 +1,47 @@
+[Unit]
+Description=Rootless Docker daemon for ephemeral runner slot %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=runner-docker-%i
+Group=runner-docker-%i
+# Run in a dedicated slice outside one-job-worker.service's cgroup.
+Slice=system-docker\x2dslot.slice
+RuntimeDirectory=ephemeral-docker/slot-%i
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
+StateDirectory=ephemeral-docker/slot-%i
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/ephemeral-docker/slot-%i
+Environment=XDG_RUNTIME_DIR=/run/ephemeral-docker/slot-%i/xdg
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR=/run/ephemeral-docker/slot-%i/rootlesskit
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ExecStartPre=/usr/bin/install -d -m 0700 /run/ephemeral-docker/slot-%i/xdg
+ExecStart=/usr/local/bin/dockerd-rootless.sh \
+  --host=unix:///run/ephemeral-docker/slot-%i/docker.sock \
+  --data-root=/var/lib/ephemeral-docker/slot-%i/data \
+  --exec-root=/run/ephemeral-docker/slot-%i/exec \
+  --pidfile=/run/ephemeral-docker/slot-%i/docker.pid
+Restart=on-failure
+RestartSec=5
+# Allow group-read/write on docker.sock for the per-slot group (runner is a member);
+# the 0750 RuntimeDirectory blocks non-runner unprivileged users and other
+# runner-docker-* daemon accounts. Because multi-runner slots share the runner UID,
+# this does not provide cross-slot Unix DAC isolation between jobs on the same VM.
+UMask=0007
+# Do not enable NoNewPrivileges or RestrictSUIDSGID here: rootlesskit requires
+# newuidmap/newgidmap (setuid/file-cap) to establish unprivileged user namespaces.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TasksMax=512
+MemoryMax=4G
+KillMode=control-group
+TimeoutStopSec=60
+StandardOutput=journal
+StandardError=journal
