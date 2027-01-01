@@ -1165,3 +1165,100 @@ test('recovery, retirement, and lifecycle dispatcher reject reused multi-runner 
   assert.deepEqual(rOk, { status: 'intent_recorded', phase: 'drain', sideEffectsEnabled: false });
   assert.equal(listCalls, 1);
 });
+
+test('webhook-runtime and infrastructure-config enforce per-repository allowedProfiles ACLs', async () => {
+  const fastProfile = {
+    name: 'fast',
+    instanceTemplateName: 'runner-fast-tpl',
+    routingLabel: 'gcp-fast',
+    requiredRunnerLabels: ['self-hosted', 'gcp-fast'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-fast'],
+    maxRunnerVms: 2,
+    runnersPerVm: 2,
+    zones: ['us-central1-a'],
+    architecture: 'x64',
+  };
+  const heavyProfile = {
+    name: 'heavy',
+    instanceTemplateName: 'runner-heavy-tpl',
+    routingLabel: 'gcp-heavy',
+    requiredRunnerLabels: ['self-hosted', 'gcp-heavy'],
+    registeredRunnerLabels: ['self-hosted', 'linux', 'x64', 'gcp-heavy'],
+    maxRunnerVms: 2,
+    runnersPerVm: 1,
+    zones: ['us-central1-a'],
+    architecture: 'x64',
+  };
+  const reposWithAcl = [
+    { ...multiRepoList()[0], allowedProfiles: ['default', 'fast'] },
+    { ...multiRepoList()[1], allowedProfiles: ['fast'] },
+    { ...multiRepoList()[2] },
+  ];
+  const env = baseEnv({
+    PROVISIONING_TRANSPORT: 'cloud_run_direct',
+    PROVISIONER_URL: `https://us-central1-${PROJECT}.cloudfunctions.net/runner-provisioner`,
+    ALLOWED_REPOS_JSON: JSON.stringify(reposWithAcl),
+    RUNNER_PROFILES_JSON: JSON.stringify([fastProfile, heavyProfile]),
+  });
+  const cfg = readInfrastructureConfiguration(env);
+  validateConfiguration(env, cfg);
+
+  // Unknown profile referenced in allowedProfiles fails fast at startup validation.
+  const badAclEnv = baseEnv({
+    PROVISIONING_TRANSPORT: 'cloud_run_direct',
+    PROVISIONER_URL: `https://us-central1-${PROJECT}.cloudfunctions.net/runner-provisioner`,
+    ALLOWED_REPOS_JSON: JSON.stringify([{ ...multiRepoList()[0], allowedProfiles: ['unknown'] }]),
+    RUNNER_PROFILES_JSON: JSON.stringify([fastProfile]),
+  });
+  assert.throws(
+    () => validateConfiguration(badAclEnv, readInfrastructureConfiguration(badAclEnv)),
+    /Invalid allowedProfiles entry 'unknown'/
+  );
+
+  // Multi-profile admission enforces allowedProfiles before Firestore reservation.
+  const secretValues = {
+    [SECRET_PRIMARY]: 'primary-secret-value-123456',
+    [SECRET_SECONDARY]: 'secondary-secret-value-987654',
+  };
+  const firestore = fakeFirestore();
+  const runtime = createWebhookRuntime({
+    environment: env,
+    clients: {
+      firestore,
+      cloudBuild: { createBuild: async () => [], getBuild: async () => [] },
+      compute: { aggregatedListAsync: async function* () {}, get: async () => { const e = new Error('nf'); e.code = 5; throw e; } },
+      secretManager: { accessSecretVersion: async ({ name }) => [{ payload: { data: Buffer.from(secretValues[name]) } }] },
+      verifyPrivateRepository: async () => true,
+    },
+  });
+
+  // personal/repo-two allows only 'fast'.
+  assert.equal(runtime.eligible({ repo_owner: 'personal', repo_name: 'repo-two', labels: ['self-hosted', 'gcp-fast'] }), true);
+  assert.equal(runtime.eligible({ repo_owner: 'personal', repo_name: 'repo-two', labels: ['self-hosted', 'gcp-runner'] }), false);
+  assert.equal(runtime.eligible({ repo_owner: 'personal', repo_name: 'repo-two', labels: ['self-hosted', 'gcp-heavy'] }), false);
+  assert.equal(await runtime.authorizeDemand({
+    repo_owner: 'personal', repo_name: 'repo-two', repo_id: 444444, repo_private: true,
+    verifiedWebhook: true, labels: ['self-hosted', 'gcp-heavy'],
+  }), false);
+
+  // org-one/repo-one allows 'default' and 'fast', denies 'heavy'.
+  assert.equal(runtime.eligible({ repo_owner: 'org-one', repo_name: 'repo-one', labels: ['self-hosted', 'gcp-runner'] }), true);
+  assert.equal(runtime.eligible({ repo_owner: 'org-one', repo_name: 'repo-one', labels: ['self-hosted', 'gcp-heavy'] }), false);
+
+  // personal/repo-three omits allowedProfiles so all profiles are allowed.
+  assert.equal(runtime.eligible({ repo_owner: 'personal', repo_name: 'repo-three', labels: ['self-hosted', 'gcp-heavy'] }), true);
+
+  // Denied webhook fails closed with zero Firestore writes.
+  const deniedPayload = Buffer.from(JSON.stringify({
+    action: 'queued',
+    repository: { id: 444444, private: true, owner: { login: 'personal' }, name: 'repo-two' },
+    workflow_job: { id: 99, run_id: 88, run_attempt: 1, labels: ['self-hosted', 'gcp-heavy'], head_branch: 'main' },
+  }));
+  const deniedRes = fakeRes();
+  await runtime.webhookHandler({
+    method: 'POST', rawBody: deniedPayload,
+    headers: { 'x-github-event': 'workflow_job', 'x-github-delivery': 'd-acl-deny', 'x-hub-signature-256': sign(deniedPayload, secretValues[SECRET_SECONDARY]) },
+  }, deniedRes);
+  assert.equal(deniedRes.statusCode, 200);
+  assert.equal(firestore.docs.has('provisioning_pools/global'), false);
+});

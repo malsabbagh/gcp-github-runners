@@ -17,7 +17,7 @@ const HTTPS_URL_RE = /^https:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9/_-]*)?$/;
 const SA_EMAIL_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const CLOUD_TASKS_QUEUE_RE = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/[a-z]+(?:-[a-z]+)+[0-9]+\/queues\/[A-Za-z0-9_-]{1,100}$/;
 const PROVISIONING_TRANSPORTS = new Set(["cloud_run_direct", "cloud_build_legacy"]);
-const { parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
+const { DEFAULT_PROFILE_NAME, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
 
 function parseRunnerZones(env, defaultZone) {
   if (env.RUNNER_ZONES_JSON === undefined) return Object.freeze([defaultZone]);
@@ -96,6 +96,19 @@ function validateConfiguration(env = process.env, INFRASTRUCTURE_CONFIG = readIn
     const profiles = parseRunnerProfiles(env, { mode: "controller" });
     if (profiles.length > 0 && INFRASTRUCTURE_CONFIG.PROVISIONING_TRANSPORT !== "cloud_run_direct") {
       throw new Error("Non-empty RUNNER_PROFILES_JSON requires cloud_run_direct transport");
+    }
+  }
+  const activeProfileNames = new Set([
+    DEFAULT_PROFILE_NAME,
+    ...((INFRASTRUCTURE_CONFIG.RUNNER_PROFILES || []).map(p => p.name)),
+  ]);
+  for (const repo of INFRASTRUCTURE_CONFIG.ALLOWED_REPOSITORIES || []) {
+    if (Array.isArray(repo.allowedProfiles)) {
+      for (const prof of repo.allowedProfiles) {
+        if (!activeProfileNames.has(prof)) {
+          throw new Error(`Invalid allowedProfiles entry '${prof}' for ${repo.owner}/${repo.repo}`);
+        }
+      }
     }
   }
   required(env, "CLOUDBUILD_SERVICE_ACCOUNT", SA_EMAIL_RE);

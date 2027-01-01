@@ -240,11 +240,13 @@ function eligible(event) {
   if (!environment.GITHUB_REPO_OWNER || !environment.GITHUB_REPO_NAME || !environment.CLOUDBUILD_SERVICE_ACCOUNT) throw new Error("Missing managed provisioning configuration");
   if (!repoScope.includes(event.repo_owner, event.repo_name) || !Array.isArray(event.labels)) return false;
   if (runnerProfiles.length > 0) {
-    return Boolean(resolveProfile(event));
+    const profile = resolveProfile(event);
+    return Boolean(profile && repoScope.allowsProfile(event.repo_owner, event.repo_name, profile.name));
   }
   const registered = registeredLabels();
   return event.labels.every(label => registered.includes(label)) &&
-    requiredLabels().every(label => event.labels.includes(label));
+    requiredLabels().every(label => event.labels.includes(label)) &&
+    repoScope.allowsProfile(event.repo_owner, event.repo_name, DEFAULT_PROFILE_NAME);
 }
 const repositoryAdapters = new Map();
 async function verifyPrivateRepository(repoConfig) {

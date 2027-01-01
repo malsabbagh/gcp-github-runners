@@ -18,16 +18,19 @@ locals {
   }
   effective_allowed_repositories = concat(
     [local.primary_repository],
-    [for r in var.allowed_repositories : {
-      owner                = r.owner
-      repo                 = r.repo
-      repositoryId         = r.repository_id
-      appId                = coalesce(r.app_id, var.github_app_id)
-      installationId       = coalesce(r.installation_id, var.github_app_installation_id)
-      runnerGroupId        = coalesce(r.runner_group_id, var.runner_group_id)
-      privateKeyVersion    = coalesce(r.private_key_version, var.github_app_private_key_secret_version)
-      webhookSecretVersion = coalesce(r.webhook_secret_version, var.webhook_secret_version)
-    }]
+    [for r in var.allowed_repositories : merge(
+      {
+        owner                = r.owner
+        repo                 = r.repo
+        repositoryId         = r.repository_id
+        appId                = coalesce(r.app_id, var.github_app_id)
+        installationId       = coalesce(r.installation_id, var.github_app_installation_id)
+        runnerGroupId        = coalesce(r.runner_group_id, var.runner_group_id)
+        privateKeyVersion    = coalesce(r.private_key_version, var.github_app_private_key_secret_version)
+        webhookSecretVersion = coalesce(r.webhook_secret_version, var.webhook_secret_version)
+      },
+      r.allowed_profiles == null ? {} : { allowedProfiles = r.allowed_profiles }
+    )]
   )
   primary_secret_ids = toset([
     "${split("/", var.webhook_secret_version)[1]}/${split("/", var.webhook_secret_version)[3]}",
@@ -164,7 +167,12 @@ locals {
     }, var.pilot_worker_max_runtime_seconds == null ? {} : {
     PILOT_WORKER_MAX_RUNTIME_SECONDS = tostring(var.pilot_worker_max_runtime_seconds)
     }, length(var.allowed_repositories) == 0 ? {} : {
-    ALLOWED_REPOS_JSON = jsonencode([for r in local.effective_allowed_repositories : { owner = r.owner, repo = r.repo }])
+    ALLOWED_REPOS_JSON = jsonencode([
+      for r in local.effective_allowed_repositories : merge(
+        { owner = r.owner, repo = r.repo },
+        contains(keys(r), "allowedProfiles") ? { allowedProfiles = r.allowedProfiles } : {}
+      )
+    ])
     }, length(var.runner_profiles) == 0 ? {} : {
     RUNNER_PROFILES_JSON = jsonencode(local.provisioner_runner_profiles)
   })

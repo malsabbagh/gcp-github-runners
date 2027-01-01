@@ -512,3 +512,82 @@ run "reject_cloud_build_legacy_with_runner_profiles" {
   }
   expect_failures = [var.runner_profiles]
 }
+
+run "allowed_repositories_profile_acls_propagate_cleanly" {
+  command = plan
+  variables {
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-2"
+        worker_disk_size_gb      = 60
+        max_runner_vms           = 2
+        runners_per_vm           = 4
+      }
+    }
+    allowed_repositories = [
+      {
+        owner            = "example"
+        repo             = "restricted-repo"
+        repository_id    = "654321"
+        allowed_profiles = ["default", "fast"]
+      },
+      {
+        owner         = "example"
+        repo          = "unrestricted-repo"
+        repository_id = "654322"
+      }
+    ]
+  }
+  assert {
+    condition     = jsondecode(local.runtime_environment.ALLOWED_REPOS_JSON)[1].allowedProfiles == ["default", "fast"] && !contains(keys(jsondecode(local.runtime_environment.ALLOWED_REPOS_JSON)[2]), "allowedProfiles")
+    error_message = "Controller ALLOWED_REPOS_JSON must include allowedProfiles only when explicitly set."
+  }
+  assert {
+    condition     = jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[1].allowedProfiles == ["default", "fast"] && !contains(keys(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[2]), "allowedProfiles") && !contains(keys(jsondecode(local.provisioner_environment.ALLOWED_REPOS_JSON)[1]), "appId")
+    error_message = "Provisioner ALLOWED_REPOS_JSON must include allowedProfiles when set without leaking App or secret fields."
+  }
+}
+
+run "reject_unknown_allowed_profile" {
+  command = plan
+  variables {
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-2"
+        worker_disk_size_gb      = 60
+        max_runner_vms           = 2
+        runners_per_vm           = 4
+      }
+    }
+    allowed_repositories = [
+      {
+        owner            = "example"
+        repo             = "bad-acl-repo"
+        repository_id    = "654321"
+        allowed_profiles = ["fast", "nonexistent"]
+      }
+    ]
+  }
+  expect_failures = [var.allowed_repositories]
+}
+
+run "reject_empty_allowed_profiles" {
+  command = plan
+  variables {
+    allowed_repositories = [
+      {
+        owner            = "example"
+        repo             = "empty-acl-repo"
+        repository_id    = "654321"
+        allowed_profiles = []
+      }
+    ]
+  }
+  expect_failures = [var.allowed_repositories]
+}

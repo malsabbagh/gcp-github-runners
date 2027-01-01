@@ -16,3 +16,31 @@ Monitor the selected controller, provisioner, scheduler and named Firestore data
 Thresholds depend on authorized job duration, capacity limits, reconciliation interval and accepted provider latency. Choose them during target-environment qualification. Record stable reason/status codes and aggregate counts; do not export webhook bodies, tokens, raw JIT material, App keys or private job metadata to public alerts.
 
 A successful HTTP/build acceptance is not successful provisioning or retirement. Monitor convergence to the durable state and exact cloud absence. Keep evidence until uncertain charges are reconciled, including during uninstall.
+
+## FinOps cost attribution (BigQuery billing export)
+
+Provisioned Compute Engine runner VMs receive RFC-compliant billing labels emitted by `buildGceBillingLabels`, including `purpose`, `managed_by`, `allocation`, `gh_owner`, `gh_repo`, `gh_repo_id` (`id-<numeric-id>` when supplied), `gh_install_id` (`id-<numeric-id>` when supplied), `gh_profile`, `gh_arch`, `gh_runners_per_vm`, and `worker-pool` (when multi-profile is active or the profile is non-default).
+
+Replace the placeholder table reference with your Cloud Billing export table:
+
+```sql
+SELECT
+  IFNULL((SELECT value FROM UNNEST(labels) WHERE key = 'gh_owner'), '(unlabeled)') AS gh_owner,
+  IFNULL((SELECT value FROM UNNEST(labels) WHERE key = 'gh_repo'), '(unlabeled)') AS gh_repo,
+  IFNULL((SELECT value FROM UNNEST(labels) WHERE key = 'gh_repo_id'), '(unlabeled)') AS gh_repo_id,
+  IFNULL((SELECT value FROM UNNEST(labels) WHERE key = 'gh_profile'), '(unlabeled)') AS gh_profile,
+  currency,
+  ROUND(SUM(cost), 4) AS gross_cost,
+  ROUND(SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0)), 4) AS credits,
+  ROUND(SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0)), 4) AS net_cost
+FROM `<PROJECT_ID>.<BILLING_DATASET>.gcp_billing_export_v1_<BILLING_ACCOUNT_ID>`
+WHERE
+  invoice.month = FORMAT_DATE('%Y%m', CURRENT_DATE())
+  AND EXISTS (
+    SELECT 1
+    FROM UNNEST(labels)
+    WHERE key = 'managed_by' AND value = 'gcp-github-runners'
+  )
+GROUP BY gh_owner, gh_repo, gh_repo_id, gh_profile, currency
+ORDER BY net_cost DESC;
+```
