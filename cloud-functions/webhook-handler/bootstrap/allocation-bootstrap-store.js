@@ -1,5 +1,5 @@
 'use strict';
-const { validRoutingLabels } = require('../admission/runner-labels');
+const { validRoutingLabels, validRequiredLabels, defaultRequiredLabels } = require('../admission/runner-labels');
 const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 
 // New adaptation: only the canonical pool and existing demand document are used.
@@ -86,7 +86,8 @@ function assertSlotRequest(request) {
 
 function createAllocationBootstrapStore({ firestore, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail,
-  workerServiceAccountUniqueId, registeredLabels, routingLabel, runnerProfiles = [], clock = Date.now }) {
+  workerServiceAccountUniqueId, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [], clock = Date.now }) {
+  const effectiveRequiredLabels = requiredLabels === undefined ? defaultRequiredLabels(routingLabel) : requiredLabels;
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const isMultiRepo = repoScope.entries.length > 1;
@@ -103,6 +104,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
       return {
         name: DEFAULT_PROFILE_NAME,
         registeredLabels: [...registeredLabels],
+        requiredLabels: [...effectiveRequiredLabels],
         routingLabel,
         zones: allowedZones,
       };
@@ -115,6 +117,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
     return {
       name: p.name,
       registeredLabels: [...p.registeredRunnerLabels],
+      requiredLabels: [...p.requiredRunnerLabels],
       routingLabel: p.routingLabel,
       instanceTemplateName: p.instanceTemplateName,
       zones: new Set(Array.isArray(p.zones) && p.zones.length ? p.zones : [...allowedZones]),
@@ -175,7 +178,8 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
       typeof workerServiceAccountEmail !== 'string' ||
       !/^[0-9]{6,32}$/.test(workerServiceAccountUniqueId) ||
-      !validRoutingLabels(registeredLabels, routingLabel)) deny('BOOTSTRAP_INVALID');
+      !validRoutingLabels(registeredLabels, routingLabel) ||
+      !validRequiredLabels(effectiveRequiredLabels, registeredLabels, routingLabel)) deny('BOOTSTRAP_INVALID');
   const poolRef = firestore.collection('provisioning_pools').doc('global');
   const read = async (tx, request, evidenceOnly = false) => {
     assertRequest(request);
@@ -194,7 +198,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
     if (!profile) deny('BOOTSTRAP_BINDING_REJECTED');
     if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
         ['repositoryOwner', 'repositoryName', 'runId', 'jobId', 'attempt'].some(k => binding[k] !== request[k]) ||
-        !binding.labels.includes('self-hosted') || !binding.labels.includes(profile.routingLabel) ||
+        profile.requiredLabels.some(label => !binding.labels.includes(label)) ||
         binding.labels.some(label => !profile.registeredLabels.includes(label)) ||
         entry.token !== request.reservationToken || entry.instanceId !== request.instanceId ||
         entry.project !== project || !profile.zones.has(entry.zone) ||
@@ -309,7 +313,7 @@ function createAllocationBootstrapStore({ firestore, project, zone, zones,
             job.bootstrap !== undefined) return null;
         const binding = eventBinding(decode(job.event));
         if (!repoScope.includes(binding.repositoryOwner, binding.repositoryName) ||
-            !binding.labels.includes('self-hosted') || !binding.labels.includes(profile.routingLabel) ||
+            profile.requiredLabels.some(label => !binding.labels.includes(label)) ||
             binding.labels.some(label => !profile.registeredLabels.includes(label))) return null;
         if (!(await vmTenantConsistent(tx, entries, allocationKey, entry, binding, profile))) return null;
         const effectiveRunnersPerVm = Number.isSafeInteger(entry.runnersPerVm) ? entry.runnersPerVm : 1;

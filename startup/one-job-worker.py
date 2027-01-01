@@ -6,6 +6,7 @@ ephemeral runners, each exchanging its own single-use GitHub App JIT token.
 Provider material exists in memory and the required upstream runner argv only;
 that argv exposure is a qualification limit, not a claim of secret erasure.
 """
+import grp
 import importlib.util
 import json
 import os
@@ -163,7 +164,7 @@ def prepare_slot_dirs(base_state, base_runner, slot_index):
     if not slots_root.exists():
         slots_root.mkdir(mode=0o700, exist_ok=True)
     slots_root_stat = slots_root.stat()
-    if not stat.S_ISDIR(slots_root_stat.st_mode) or slots_root_stat.st_uid != os.getuid() or slots_root_stat.st_mode & 0o077:
+    if not stat.S_ISDIR(slots_root_stat.st_mode) or slots_root_stat.st_uid != os.getuid() or slots_root_stat.st_mode & 0o067:
         fail()
     slot_state = slots_root / f'slot-{slot_index}'
     if slot_state.is_symlink():
@@ -171,7 +172,7 @@ def prepare_slot_dirs(base_state, base_runner, slot_index):
     if not slot_state.exists():
         slot_state.mkdir(mode=0o700, exist_ok=False)
     s = slot_state.stat()
-    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o067:
         fail()
     slot_runner_dir = slot_state / 'runner'
     if slot_runner_dir.is_symlink() or slot_runner_dir.exists():
@@ -264,11 +265,50 @@ def prepare_slot_tmp_dir(slot_state):
     return slot_tmp
 
 
+def prepare_slot_docker_workspace(slot_state, runner_dir, slot_index, is_multi,
+                                  grnam_fn=grp.getgrnam, chown_fn=os.chown, chmod_fn=os.chmod,
+                                  run_fn=subprocess.run, setfacl_path='/usr/bin/setfacl'):
+    """Grant the slot's rootless Docker daemon traverse access to its own _work directory.
+
+    Parent directories are set to traverse-only (0o710) so private runner
+    credentials and bootstrap markers outside _work remain inaccessible (0o600).
+    """
+    try:
+        slot_gid = grnam_fn(f'runner-docker-{slot_index}').gr_gid
+    except KeyError:
+        return False
+    if is_multi:
+        if slot_state.is_symlink():
+            fail()
+        chown_fn(slot_state, -1, slot_gid)
+        chmod_fn(slot_state, 0o710)
+    if runner_dir.is_symlink():
+        fail()
+    chown_fn(runner_dir, -1, slot_gid)
+    chmod_fn(runner_dir, 0o710)
+    work_dir = runner_dir / '_work'
+    if work_dir.is_symlink():
+        fail()
+    if not work_dir.exists():
+        work_dir.mkdir(mode=0o775, exist_ok=True)
+    if work_dir.is_symlink() or not work_dir.is_dir():
+        fail()
+    chown_fn(work_dir, -1, slot_gid)
+    chmod_fn(work_dir, 0o775)
+    acl_spec = f'u::rwx,g::rwx,g:runner-docker-{slot_index}:rwx,m::rwx,o::r-x'
+    if os.path.isfile(setfacl_path) and os.access(setfacl_path, os.X_OK):
+        run_fn([setfacl_path, '-m', acl_spec, str(work_dir)],
+               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run_fn([setfacl_path, '-d', '-m', acl_spec, str(work_dir)],
+               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
 def validate_base_dirs():
     if os.geteuid() == 0 or len(sys.argv) != 1 or STATE.is_symlink() or RUNNER.is_symlink():
         fail()
     s = STATE.stat()
-    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o067:
         fail()
     if not RUNNER.is_file() or RUNNER.stat().st_uid != os.getuid() or RUNNER.stat().st_mode & 0o022:
         fail()
@@ -479,11 +519,14 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     slot_docker_sock = DOCKER_SLOTS_ROOT / f'slot-{slot_index}' / 'docker.sock'
     if not DOCKER_SLOTS_ROOT.is_symlink() and not slot_docker_sock.parent.is_symlink() and \
             not slot_docker_sock.is_symlink():
+        is_docker_sock = False
         try:
-            if stat.S_ISSOCK(slot_docker_sock.stat().st_mode):
-                child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
+            is_docker_sock = stat.S_ISSOCK(slot_docker_sock.stat().st_mode)
         except OSError:
-            pass
+            is_docker_sock = False
+        if is_docker_sock:
+            child_env['DOCKER_HOST'] = f'unix://{slot_docker_sock}'
+            prepare_slot_docker_workspace(slot_state, slot_runner.parent, slot_index, is_multi)
     if gcs_cache_token_value is not None:
         token_path = write_gcs_cache_token(slot_state, gcs_cache_token_value)
         gcs_cache_token_value = None

@@ -144,6 +144,16 @@ function validateLabelList(labels, routingLabel) {
   return labels.includes('self-hosted') && labels.includes(routingLabel);
 }
 
+function validateRequiredLabelList(labels, registeredLabels, routingLabel) {
+  if (!Array.isArray(labels) || labels.length < 1 || labels.length > 16 || new Set(labels).size !== labels.length) {
+    return false;
+  }
+  if (!labels.every(label => typeof label === 'string' && PROFILE_LABEL_RE.test(label) && registeredLabels.includes(label))) {
+    return false;
+  }
+  return labels.includes(routingLabel);
+}
+
 function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
   if (mode !== 'controller' && mode !== 'provisioner') throw new Error('Invalid RUNNER_PROFILES_JSON');
   if (env.RUNNER_PROFILES_JSON === undefined || env.RUNNER_PROFILES_JSON === '') {
@@ -234,8 +244,7 @@ function parseRunnerProfiles(env = {}, { mode = 'controller' } = {}) {
       throw new Error('Invalid RUNNER_PROFILES_JSON');
     }
     if (!validateLabelList(registeredRunnerLabels, routingLabel) ||
-        !validateLabelList(requiredRunnerLabels, routingLabel) ||
-        !requiredRunnerLabels.every(label => registeredRunnerLabels.includes(label))) {
+        !validateRequiredLabelList(requiredRunnerLabels, registeredRunnerLabels, routingLabel)) {
       throw new Error('Invalid RUNNER_PROFILES_JSON');
     }
     const lowerRegistered = new Set(registeredRunnerLabels.map(label => label.toLowerCase()));

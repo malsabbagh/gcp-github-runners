@@ -139,11 +139,16 @@ class RootlessDockerUnitTests(unittest.TestCase):
             'Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true',
             'ExecStartPre=/usr/bin/install -d -m 0700 /run/ephemeral-docker/slot-%i/xdg',
             'ExecStart=/usr/local/bin/dockerd-rootless.sh',
+            '--group=0',
+            '--exec-opt native.cgroupdriver=cgroupfs',
             '--host=unix:///run/ephemeral-docker/slot-%i/docker.sock',
+            'chgrp runner-docker-%i /run/ephemeral-docker/slot-%i/docker.sock',
+            'chmod 0660 /run/ephemeral-docker/slot-%i/docker.sock',
             'Restart=on-failure',
             'RestartSec=5',
             'UMask=0007',
             'ProtectSystem=strict',
+            'ReadWritePaths=-/var/lib/ephemeral-runner',
             'ProtectHome=yes',
             'PrivateTmp=yes',
             'TasksMax=512',
@@ -171,10 +176,10 @@ class RootlessDockerUnitTests(unittest.TestCase):
         self.assertNotIn('SupplementaryGroups=docker', bake)
         self.assertNotIn('systemctl enable docker.socket docker.service', bake)
 
-        ci_prefix, rest = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)
+        ci_prefix, rest = bake.split('if [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; then', 1)
         ci_block, ci_suffix = rest.split('\nfi\n', 1)
-        # Strip the later ci-docker-only docker-cli.txt provenance block before checking outside_ci.
-        prov_marker = 'if [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ] && [ -x /usr/local/bin/docker ]; then'
+        # Strip the later docker-cli.txt provenance block before checking outside_ci.
+        prov_marker = 'if { [ "$WORKER_TOOLCHAIN_PROFILE" = "base-docker" ] || [ "$WORKER_TOOLCHAIN_PROFILE" = "ci-docker" ]; } && [ -x /usr/local/bin/docker ]; then'
         prov_prefix, prov_rest = ci_suffix.split(prov_marker, 1)
         _, prov_suffix = prov_rest.split('\nfi\n', 1)
         outside_ci = ci_prefix + prov_prefix + prov_suffix
@@ -307,6 +312,8 @@ class RootlessDockerUnitTests(unittest.TestCase):
         contract = json.loads(CONTRACT_PATH.read_text(encoding='utf-8'))
         rows = {row['path']: row['mode'] for row in contract['files']}
         self.assertEqual(rows.get('startup/docker-slot@.service'), '0644')
+        self.assertEqual(rows.get('startup/docker-slots-prep.service'), '0644')
+        self.assertEqual(rows.get('startup/start-docker-slots.py'), '0644')
 
         actual_sha = hashlib.sha256(CONTRACT_PATH.read_bytes()).hexdigest()
         plan = json.loads(PLAN_PATH.read_text(encoding='utf-8'))
@@ -331,6 +338,135 @@ class RootlessDockerUnitTests(unittest.TestCase):
         ):
             self.assertIn(token, docs)
         self.assertNotIn('preventing cross-slot daemon access', docs)
+
+    def test_docker_slots_prep_unit_and_launcher(self):
+        prep_unit = (ROOT / 'startup' / 'docker-slots-prep.service').read_text(encoding='utf-8')
+        for token in (
+            'Type=oneshot',
+            'RemainAfterExit=yes',
+            'After=network-online.target ephemeral-nvme-prep.service apparmor.service',
+            'Before=one-job-worker.service',
+            'ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/start-docker-slots.py',
+        ):
+            self.assertIn(token, prep_unit)
+
+        spec = importlib.util.spec_from_file_location('start_docker_slots', ROOT / 'startup' / 'start-docker-slots.py')
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+
+        self.assertEqual(launcher.parse_runner_count(None), 1)
+        self.assertEqual(launcher.parse_runner_count(''), 1)
+        self.assertEqual(launcher.parse_runner_count('4'), 4)
+        for bad in ('0', '17', 'abc', '-1'):
+            with self.assertRaises(RuntimeError):
+                launcher.parse_runner_count(bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / 'state'
+            state_dir.mkdir(mode=0o700)
+            docker_root = root / 'docker'
+            docker_root.mkdir(mode=0o755)
+            slot0 = docker_root / 'slot-0'
+            slot0.mkdir(mode=0o750)
+            sock0 = slot0 / 'docker.sock'
+            srv0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv0.bind(str(sock0))
+                sock0.chmod(0o660)
+                slot1 = docker_root / 'slot-1'
+                slot1.mkdir(mode=0o750)
+                sock1 = slot1 / 'docker.sock'
+                srv1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    srv1.bind(str(sock1))
+                    sock1.chmod(0o660)
+                    started = []
+                    chmods = []
+                    chowns = []
+                    sock_gid = sock0.lstat().st_gid
+                    state_uid = state_dir.lstat().st_uid
+                    rc = launcher.start_docker_slots(
+                        runner_count=2,
+                        state_dir=state_dir,
+                        docker_root=docker_root,
+                        run_fn=lambda cmd, **kw: started.append(cmd),
+                        grnam_fn=lambda name: types.SimpleNamespace(gr_gid=sock_gid),
+                        chown_fn=lambda p, u, g: chowns.append((p, u, g)),
+                        chmod_fn=lambda p, m: chmods.append((p, m)),
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(started, [['systemctl', 'start', '--no-block', 'docker-slot@0.service', 'docker-slot@1.service']])
+                    self.assertIn((state_dir, 0o710), chmods)
+                    self.assertTrue((state_dir / 'slots').is_dir())
+                    self.assertIn((state_dir / 'slots', state_uid, sock_gid), chowns)
+                    self.assertIn((state_dir / 'slots', 0o710), chmods)
+                    # Reject socket with mismatched group ownership (e.g. subordinate docker GID).
+                    self.assertFalse(launcher.is_valid_unix_socket(
+                        docker_root,
+                        0,
+                        grnam_fn=lambda name: types.SimpleNamespace(gr_gid=sock_gid + 100000),
+                    ))
+                finally:
+                    srv1.close()
+            finally:
+                srv0.close()
+
+            # Reject symlink state directory.
+            link_state = root / 'link-state'
+            link_state.symlink_to(state_dir)
+            with self.assertRaises(RuntimeError):
+                launcher.ensure_traverse_dir(link_state)
+
+            # Reject symlink socket.
+            sym_root = root / 'sym-docker'
+            sym_root.mkdir()
+            sym_slot = sym_root / 'slot-0'
+            sym_slot.mkdir()
+            (sym_slot / 'docker.sock').symlink_to(root / 'nope')
+            self.assertFalse(launcher.is_valid_unix_socket(sym_root, 0))
+
+    def test_prepare_slot_docker_workspace_sets_traverse_only_parents(self):
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slots = root / 'slots'
+            slots.mkdir(mode=0o700)
+            slot_state = slots / 'slot-1'
+            slot_state.mkdir(mode=0o700)
+            runner_dir = slot_state / 'runner'
+            runner_dir.mkdir(mode=0o700)
+            chowns = []
+            chmods = []
+            cmds = []
+            gids = {'runner-docker-1': 1101, 'runner-docker': 1100}
+            fake_setfacl = root / 'setfacl'
+            fake_setfacl.write_text('#!/bin/sh\nexit 0\n')
+            fake_setfacl.chmod(0o755)
+            ok = worker.prepare_slot_docker_workspace(
+                slot_state,
+                runner_dir,
+                1,
+                True,
+                grnam_fn=lambda name: types.SimpleNamespace(gr_gid=gids[name]),
+                chown_fn=lambda p, u, g: chowns.append((p, g)),
+                chmod_fn=lambda p, m: chmods.append((p, m)),
+                run_fn=lambda cmd, **kw: cmds.append(cmd),
+                setfacl_path=str(fake_setfacl),
+            )
+            self.assertTrue(ok)
+            self.assertNotIn((slots, 1100), chowns)
+            self.assertNotIn((slots, 0o710), chmods)
+            self.assertIn((slot_state, 1101), chowns)
+            self.assertIn((slot_state, 0o710), chmods)
+            self.assertIn((runner_dir, 1101), chowns)
+            self.assertIn((runner_dir, 0o710), chmods)
+            self.assertIn((runner_dir / '_work', 1101), chowns)
+            self.assertIn((runner_dir / '_work', 0o775), chmods)
+            self.assertTrue((runner_dir / '_work').is_dir())
+            expected_acl = 'u::rwx,g::rwx,g:runner-docker-1:rwx,m::rwx,o::r-x'
+            self.assertIn([str(fake_setfacl), '-m', expected_acl, str(runner_dir / '_work')], cmds)
+            self.assertIn([str(fake_setfacl), '-d', '-m', expected_acl, str(runner_dir / '_work')], cmds)
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ const { createAllocationRecovery } = require('../recovery/allocation-recovery');
 const { createLifecycleDispatcher } = require('../../cleanup-function/lifecycle-dispatcher');
 const { createScheduledRecovery } = require('../recovery/scheduled-recovery');
 const { createRepositoryScope, parseAllowedRepositories, resolveRunnerProfile, DEFAULT_PROFILE_NAME } = require('../../shared-domain/allocation-domain');
+const { defaultRequiredLabels } = require('../admission/runner-labels');
 
 // Source-only composition for the management identity. The caller supplies the
 // controller's existing clients and canonical labels; no parallel state store.
@@ -26,6 +27,17 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
       !appConfig.privateKeyVersion.startsWith(`projects/${infrastructureConfig.PROJECT_ID}/`)) {
     throw new Error('CONTROLLER_PROFILE_INVALID');
   }
+  const requiredLabels = (() => {
+    const reqText = environment.REQUIRED_RUNNER_LABELS_B64
+      ? Buffer.from(environment.REQUIRED_RUNNER_LABELS_B64, 'base64').toString('utf8')
+      : environment.REQUIRED_RUNNER_LABELS;
+    if (reqText === undefined || reqText === '') return undefined;
+    try {
+      return JSON.parse(reqText);
+    } catch (_) {
+      throw new Error('CONTROLLER_PROFILE_INVALID');
+    }
+  })();
   const repoScope = createRepositoryScope(
     suppliedAllowedRepositories ||
       (environment.ALLOWED_REPOS_JSON !== undefined
@@ -103,6 +115,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
           workerServiceAccountUniqueId: cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
           registeredLabels,
           routingLabel: environment.RUNNER_ROUTING_LABEL,
+          requiredLabels,
           runnerProfiles: cfg.RUNNER_PROFILES,
         });
         const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
@@ -135,7 +148,7 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     };
   })() : createBootstrapRuntime({ infrastructureConfig, firestore,
     repositoryOwner, repositoryName, allowedRepositories: repoScope.entries, registeredLabels,
-    routingLabel: environment.RUNNER_ROUTING_LABEL, appConfig,
+    routingLabel: environment.RUNNER_ROUTING_LABEL, requiredLabels, appConfig,
     transportGuard, jitProviderLifetimeQualified });
   const runnerAdapter = injectedRunnerAdapter || {
     async inspectOwnedRunner(input) { return (await getAdapter(input?.repositoryOwner, input?.repositoryName, input?.profileName)).inspectOwnedRunner(input); },
@@ -160,21 +173,18 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
     brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
     bootstrapTTLms: infrastructureConfig.BOOTSTRAP_TTL_MS,
-    registeredLabels, routingLabel: environment.RUNNER_ROUTING_LABEL });
+    registeredLabels, routingLabel: environment.RUNNER_ROUTING_LABEL, requiredLabels });
   const dispatcher = createLifecycleDispatcher({firestore, compute, runnerAdapter, workerControl,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries,
     dispatchEnabled, workerDrainQualified, workerStopQualified, approvedQuiescence});
   const runnerProfiles = infrastructureConfig.RUNNER_PROFILES || [];
   const resolveProfile = runnerProfiles.length > 0 ? event => {
-    const reqText = environment.REQUIRED_RUNNER_LABELS_B64
-      ? Buffer.from(environment.REQUIRED_RUNNER_LABELS_B64, 'base64').toString('utf8')
-      : environment.REQUIRED_RUNNER_LABELS;
     const defaultProfile = {
       name: DEFAULT_PROFILE_NAME,
       instanceTemplateName: infrastructureConfig.INSTANCE_TEMPLATE_NAME,
       routingLabel: environment.RUNNER_ROUTING_LABEL,
-      requiredRunnerLabels: JSON.parse(reqText || '[]'),
+      requiredRunnerLabels: requiredLabels || defaultRequiredLabels(environment.RUNNER_ROUTING_LABEL),
       registeredRunnerLabels: registeredLabels,
       maxRunnerVms: infrastructureConfig.MAX_RUNNER_VMS,
       runnersPerVm: infrastructureConfig.RUNNERS_PER_VM,

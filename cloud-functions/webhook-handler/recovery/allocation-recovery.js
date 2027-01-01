@@ -4,7 +4,7 @@
 // registration/mint or inventory-based absence inference exists in this module.
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
-const { validRoutingLabels } = require('../admission/runner-labels');
+const { validRoutingLabels, validRequiredLabels, defaultRequiredLabels } = require('../admission/runner-labels');
 const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
@@ -79,7 +79,8 @@ function mirroredBootstrap(entry, job) {
 
 function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail, workerServiceAccountUniqueId,
-  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, runnerProfiles = [], identity, clock = Date.now }) {
+  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [], identity, clock = Date.now }) {
+  const effectiveRequiredLabels = requiredLabels === undefined ? defaultRequiredLabels(routingLabel) : requiredLabels;
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const profileMap = new Map();
@@ -92,7 +93,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const profileName = normalizeProfileName(entry?.profileName);
     if (!profileName) problem();
     if (profileName === DEFAULT_PROFILE_NAME) {
-      return { name: DEFAULT_PROFILE_NAME, registeredLabels, routingLabel, zones: allowedZones };
+      return { name: DEFAULT_PROFILE_NAME, registeredLabels, requiredLabels: effectiveRequiredLabels, routingLabel, zones: allowedZones };
     }
     const p = profileMap.get(profileName);
     if (!p) problem();
@@ -100,6 +101,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     return {
       name: p.name,
       registeredLabels: p.registeredRunnerLabels,
+      requiredLabels: p.requiredRunnerLabels,
       routingLabel: p.routingLabel,
       zones: new Set(Array.isArray(p.zones) && p.zones.length ? p.zones : [...allowedZones]),
     };
@@ -112,7 +114,8 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
       typeof repositoryOwner !== 'string' || typeof repositoryName !== 'string' ||
       typeof workerServiceAccountEmail !== 'string' || !/^[1-9][0-9]{5,30}$/.test(workerServiceAccountUniqueId) ||
       !Number.isSafeInteger(bootstrapTTLms) || bootstrapTTLms < 1 || bootstrapTTLms > 900000 ||
-      !validRoutingLabels(registeredLabels, routingLabel)) problem();
+      !validRoutingLabels(registeredLabels, routingLabel) ||
+      !validRequiredLabels(effectiveRequiredLabels, registeredLabels, routingLabel)) problem();
   const url = new URL(brokerUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) problem();
   // Root composes its pure source-derived job identity helper. Injection allows
@@ -156,7 +159,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
           (typeof entry.repoOwner !== 'string' || typeof entry.repoName !== 'string' ||
            entry.repoOwner.toLowerCase() !== event.repo_owner.toLowerCase() ||
            entry.repoName.toLowerCase() !== event.repo_name.toLowerCase())) ||
-        !Array.isArray(event.labels) || !event.labels.includes('self-hosted') || !event.labels.includes(profile.routingLabel) ||
+        !Array.isArray(event.labels) || profile.requiredLabels.some(label => !event.labels.includes(label)) ||
         event.labels.some(label => typeof label !== 'string' || !profile.registeredLabels.includes(label))) problem();
     const scoped = repoScope.find(event.repo_owner, event.repo_name);
     for (const field of ['repositoryId', 'appId', 'installationId']) {

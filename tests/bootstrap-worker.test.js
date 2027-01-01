@@ -167,3 +167,49 @@ test('HTTP transport proof defaults closed without broker call', async () => {
   const res = { set() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
   await handler({}, res); assert.equal(res.code, 403); assert.equal(called, false);
 });
+test('single-label requiredLabels permits routing-label-only jobs in readBootstrapAllocation and readSlotAssignment', async () => {
+  const f = fixture();
+  const jobKey = 'job_provisioning/' + f.key;
+  const hostKey = 'b'.repeat(64);
+  const slotEntry = { ...f.entry, state: 'active', runnersPerVm: 4, slotIndex: 1, reusedVm: true,
+    hostAllocationKey: hostKey, runnerName: 'fixture-worker-slot-1', bootstrapExpiresAtMs: 200000 };
+  f.records['provisioning_pools/global'] = { entries: JSON.stringify({
+    [hostKey]: { ...f.entry, state: 'active', runnersPerVm: 4, slotIndex: 0, bootstrap: { version: 1, state: 'issued' } },
+    [f.key]: slotEntry,
+  }) };
+  f.records['job_provisioning/' + hostKey] = { done: false, state: 'waiting', event: JSON.stringify({
+    repo_owner: 'example', repo_name: 'fixture', run_id: '1', job_id: '1', run_attempt: '1',
+    labels: ['fixture-route'] }) };
+  f.records[jobKey] = { done: false, state: 'waiting', event: JSON.stringify({
+    repo_owner: 'example', repo_name: 'fixture', run_id: '1', job_id: '2', run_attempt: '1',
+    labels: ['fixture-route'] }) };
+  const firestore = { collection: name => ({ doc: id => name + '/' + id }),
+    async runTransaction(callback) {
+      return callback({ get: async ref => ({ exists: Object.hasOwn(f.records, ref),
+        data: () => structuredClone(f.records[ref]) }), update: () => {} });
+    } };
+  const store = createAllocationBootstrapStore({ firestore, project: f.entry.project, zone: f.entry.zone,
+    repositoryOwner: 'example', repositoryName: 'fixture', workerServiceAccountEmail: f.entry.workerServiceAccountEmail,
+    workerServiceAccountUniqueId: f.entry.workerServiceAccountUniqueId,
+    registeredLabels: ['self-hosted', 'linux', 'x64', 'fixture-route'],
+    requiredLabels: ['fixture-route'], routingLabel: 'fixture-route', clock: f.clock });
+  const req = { ...f.request, slotIndex: 1 };
+  const readAlloc = await store.readBootstrapAllocation(req);
+  assert.equal(readAlloc.allocationKey, f.key);
+  assert.deepEqual(readAlloc.labels, ['fixture-route']);
+  const discovered = await store.readSlotAssignment({ vmName: f.entry.name, instanceId: f.entry.instanceId, slotIndex: 1 });
+  assert.equal(discovered.allocationKey, f.key);
+  assert.deepEqual(discovered.labels, ['fixture-route']);
+  for (const bad of [[], ['self-hosted'], ['linux'], ['fixture-route', 'missing']]) {
+    assert.throws(() => createAllocationBootstrapStore({ firestore, project: f.entry.project, zone: f.entry.zone,
+      repositoryOwner: 'example', repositoryName: 'fixture', workerServiceAccountEmail: f.entry.workerServiceAccountEmail,
+      workerServiceAccountUniqueId: f.entry.workerServiceAccountUniqueId,
+      registeredLabels: ['self-hosted', 'linux', 'x64', 'fixture-route'],
+      requiredLabels: bad, routingLabel: 'fixture-route', clock: f.clock }), /BOOTSTRAP_INVALID/);
+  }
+  f.records[jobKey] = { done: false, state: 'waiting', event: JSON.stringify({
+    repo_owner: 'example', repo_name: 'fixture', run_id: '1', job_id: '2', run_attempt: '1',
+    labels: ['fixture-route', 'unregistered'] }) };
+  await assert.rejects(store.readBootstrapAllocation(req), /BOOTSTRAP_BINDING_REJECTED/);
+  assert.equal(await store.readSlotAssignment({ vmName: f.entry.name, instanceId: f.entry.instanceId, slotIndex: 1 }), null);
+});

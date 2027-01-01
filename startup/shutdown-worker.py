@@ -31,7 +31,7 @@ def main():
     if os.geteuid() == 0:
         raise RuntimeError('WORKER_STOP_UNAVAILABLE')
     directory = Path('/var/lib/ephemeral-runner')
-    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o067:
         raise RuntimeError('WORKER_STOP_UNAVAILABLE')
     path = directory / 'local-stop-requested.json'
     try:

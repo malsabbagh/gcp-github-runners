@@ -951,6 +951,40 @@ run "org_mode_reject_org_runner_registration_without_org" {
   expect_failures = [var.org_runner_registration]
 }
 
+run "accept_single_label_required_runner_labels_default_and_profile" {
+  command = plan
+  variables {
+    required_runner_labels = ["gcp-one-job"]
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 40
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+      }
+    }
+  }
+}
+
+run "reject_empty_required_runner_labels" {
+  command = plan
+  variables {
+    required_runner_labels = []
+  }
+  expect_failures = [var.required_runner_labels]
+}
+
+run "reject_required_runner_labels_missing_routing_label" {
+  command = plan
+  variables {
+    required_runner_labels = ["self-hosted"]
+  }
+  expect_failures = [var.registered_runner_labels]
+}
+
 run "gcs_build_cache_disabled_by_default" {
   command = plan
   assert {

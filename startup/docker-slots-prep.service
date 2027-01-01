@@ -1,0 +1,16 @@
+[Unit]
+Description=Start isolated per-slot rootless Docker daemons for ephemeral runner slots
+After=network-online.target ephemeral-nvme-prep.service apparmor.service
+Wants=network-online.target
+Before=one-job-worker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/start-docker-slots.py
+TimeoutStartSec=90
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

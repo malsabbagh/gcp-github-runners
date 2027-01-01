@@ -154,16 +154,16 @@ variable "required_runner_labels" {
   type    = list(string)
   default = ["self-hosted", "gcp-one-job"]
   validation {
-    condition     = length(distinct(var.required_runner_labels)) == length(var.required_runner_labels)
-    error_message = "Required routing labels must not contain duplicates."
+    condition     = length(var.required_runner_labels) >= 1 && length(var.required_runner_labels) <= 16 && length(distinct(var.required_runner_labels)) == length(var.required_runner_labels)
+    error_message = "Required routing labels must contain 1 to 16 unique labels."
   }
 }
 variable "registered_runner_labels" {
   type    = list(string)
   default = ["self-hosted", "linux", "x64", "gcp-one-job"]
   validation {
-    condition     = length(var.registered_runner_labels) >= 2 && length(var.registered_runner_labels) <= 16 && length(distinct(var.registered_runner_labels)) == length(var.registered_runner_labels) && alltrue([for label in var.registered_runner_labels : can(regex("^[A-Za-z0-9_-]{1,100}$", label))]) && contains(var.registered_runner_labels, "self-hosted") && contains(var.registered_runner_labels, var.runner_routing_label) && alltrue([for label in var.required_runner_labels : contains(var.registered_runner_labels, label)]) && contains(var.required_runner_labels, "self-hosted") && contains(var.required_runner_labels, var.runner_routing_label) && !contains(["self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"], lower(var.runner_routing_label))
-    error_message = "Registered and required labels must include self-hosted and a dedicated routing label, with no duplicates or unmatched requirements."
+    condition     = length(var.registered_runner_labels) >= 2 && length(var.registered_runner_labels) <= 16 && length(distinct(var.registered_runner_labels)) == length(var.registered_runner_labels) && alltrue([for label in var.registered_runner_labels : can(regex("^[A-Za-z0-9_-]{1,100}$", label))]) && contains(var.registered_runner_labels, "self-hosted") && contains(var.registered_runner_labels, var.runner_routing_label) && alltrue([for label in var.required_runner_labels : contains(var.registered_runner_labels, label)]) && contains(var.required_runner_labels, var.runner_routing_label) && !contains(["self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"], lower(var.runner_routing_label))
+    error_message = "Registered labels must include self-hosted and a dedicated routing label; required labels must be a subset of registered labels and include the dedicated routing label, with no duplicates."
   }
 }
 variable "runtime_readiness" {
@@ -339,18 +339,18 @@ variable "runner_profiles" {
       for name, p in var.runner_profiles :
       length(p.registered_runner_labels) >= 2 &&
       length(p.registered_runner_labels) <= 16 &&
-      length(p.required_runner_labels) >= 2 &&
+      length(p.required_runner_labels) >= 1 &&
+      length(p.required_runner_labels) <= 16 &&
       length(distinct(p.registered_runner_labels)) == length(p.registered_runner_labels) &&
       length(distinct(p.required_runner_labels)) == length(p.required_runner_labels) &&
       alltrue([for label in p.registered_runner_labels : can(regex("^[A-Za-z0-9_-]{1,100}$", label))]) &&
       contains(p.registered_runner_labels, "self-hosted") &&
       contains(p.registered_runner_labels, p.runner_routing_label) &&
-      contains(p.required_runner_labels, "self-hosted") &&
       contains(p.required_runner_labels, p.runner_routing_label) &&
       alltrue([for label in p.required_runner_labels : contains(p.registered_runner_labels, label)]) &&
       !contains(["self-hosted", "linux", "windows", "macos", "x64", "arm", "arm64"], lower(p.runner_routing_label))
     ])
-    error_message = "Each runner profile must define valid non-empty registered and required labels including self-hosted and a dedicated routing label."
+    error_message = "Each runner profile must define valid non-empty registered labels including self-hosted and a dedicated routing label, and required labels as a subset including the dedicated routing label."
   }
 
   validation {

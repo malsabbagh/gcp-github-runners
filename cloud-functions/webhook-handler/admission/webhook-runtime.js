@@ -4,7 +4,7 @@ const { InstancesClient } = require("@google-cloud/compute");
 const crypto = require("node:crypto");
 const { coordinator, identity, BuildNotSubmitted } = require("../provisioning/provisioning-state");
 const { createProvisionerDispatcher } = require("../provisioning/provisioner-dispatcher");
-const { validRoutingLabels } = require("./runner-labels");
+const { validRoutingLabels, validRequiredLabels } = require("./runner-labels");
 const { createActualJobAssociation } = require("../worker-control/actual-job-association");
 const { createAllocationRecovery } = require("../recovery/allocation-recovery");
 const { readInfrastructureConfiguration, validateConfiguration } = require("../runtime/infrastructure-config");
@@ -201,8 +201,9 @@ function requiredLabels() {
   const text = environment.REQUIRED_RUNNER_LABELS_B64 ? Buffer.from(environment.REQUIRED_RUNNER_LABELS_B64, "base64").toString("utf8") : environment.REQUIRED_RUNNER_LABELS;
   const labels = JSON.parse(text || "null");
   const registered = registeredLabels();
-  if (!Array.isArray(labels) || !labels.includes("self-hosted") || !labels.includes(environment.RUNNER_ROUTING_LABEL) ||
-      !labels.every(v => registered.includes(v))) throw new Error("Invalid required labels");
+  if (!validRequiredLabels(labels, registered, environment.RUNNER_ROUTING_LABEL)) {
+    throw new Error("Invalid required labels");
+  }
   return labels;
 }
 function getDefaultProfile() {
