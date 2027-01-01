@@ -5,16 +5,14 @@
   "observedSourceCommit": "79e61e3875708b7b61145c2c520ba5f38cf914c0",
   "sourceInventory": "deployment/dependency-inventory.json",
   "lockSha256": {
-    "package-lock.json": "fba2669470f6ceeaa329b8d43ddaad1373fab46b98cd410f8bb5d227e04c598a",
-    "deployment/deployment-package-lock.json": "dd136fe82546cdd56314774bb14aa705e4916cf651495c5923712481eafd9169",
-    "source-compatible/templates/package-lock.json": "b001ad934ee374fdcfe5233038962eae277c845a5599efc94d755ce73b6dd123",
-    "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json": "e349534e00c1c78966c57935fe302f1d92402145dc1258e5ecc8ef91f707dba3"
+    "package-lock.json": "49c94320abc11ca8bbbd63506c12479c264a0d801dea1a94bc1120d7e75bde4d",
+    "deployment/deployment-package-lock.json": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
   },
   "ownership": {
     "canonicalRuntime": "package.json dependencies; exact pins, Node24, CommonJS",
     "standalone": "deployment/deployment-package.json mirrors canonical runtime but retains an independent production lock; only this manifest is staged as package.json",
     "workspaces": "Private CommonJS test/compatibility contexts with dependency subsets; not independently deployed",
-    "references": "Two separately installed offline reference closures; never substituted for the supported controller"
+    "references": "Retired in v0.2.0 along with source-compatible/ templates and legacy reference locks."
   },
   "alertObservation": {
     "source": "Authorized read-only GitHub Dependabot API snapshot",
@@ -546,6 +544,23 @@
           "body_parser_boundary"
         ],
         "stateChangesPerformed": false
+      }
+    },
+    {
+      "versionAlignment": "0.2.0-cleanup",
+      "observedAt": "2026-12-31",
+      "scope": "Removed @google-cloud/cloudbuild from package.json, deployment/deployment-package.json, cloud-functions/webhook-handler/package.json, package-lock.json, and deployment/deployment-package-lock.json as part of #105 cloud_build_legacy removal, and retired both source-compatible/ reference locks from scripts/dependency-inventory.cjs. Historical advisory/API observations retain their original dates; this maintenance record is not a new advisory clearance.",
+      "direct_dependencies_changed": true,
+      "removedDirectDependencies": [
+        "@google-cloud/cloudbuild"
+      ],
+      "retiredLocks": [
+        "source-compatible/templates/package-lock.json",
+        "source-compatible/templates/cloud-functions/hybrid-cleanup-handler/package-lock.json"
+      ],
+      "lockSha256": {
+        "package-lock.json": "49c94320abc11ca8bbbd63506c12479c264a0d801dea1a94bc1120d7e75bde4d",
+        "deployment/deployment-package-lock.json": "5b51dac85fb60bf014abc98bc9646cbe6026d46778484a3072bdde639263605e"
       }
     }
   ]

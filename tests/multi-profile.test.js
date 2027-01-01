@@ -328,7 +328,7 @@ test('infrastructure-config enforces cloud_run_direct for non-empty runner_profi
   validateConfiguration(validEnv, cfg);
 
   const legacyEnv = baseEnv({ PROVISIONING_TRANSPORT: 'cloud_build_legacy', RUNNER_PROFILES_JSON: profilesJson });
-  assert.throws(() => readInfrastructureConfiguration(legacyEnv), /cloud_run_direct/);
+  assert.throws(() => readInfrastructureConfiguration(legacyEnv), /Invalid PROVISIONING_TRANSPORT/);
   assert.throws(() => validateConfiguration(legacyEnv, { ...cfg, PROVISIONING_TRANSPORT: 'cloud_build_legacy' }), /cloud_run_direct/);
   assert.equal(readInfrastructureConfiguration(baseEnv()).RUNNER_PROFILES, undefined);
 });

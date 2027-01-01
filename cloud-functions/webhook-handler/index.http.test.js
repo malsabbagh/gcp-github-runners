@@ -1,12 +1,16 @@
 const {load} = require('../../tests/provisioning/harness.cjs');
 const originalEnv = {...process.env};
 function subject(options={}) {
-  return load(options, ({env,factories}) => {
+  return load(options, ({env,factories,authClient,fetchImpl}) => {
     jest.resetModules();
     process.env = {...originalEnv, ...env};
     for(const name of ['GITHUB_WEBHOOK_SECRET','GITHUB_WEBHOOK_SECRET_NAME','SKIP_SIGNATURE_VERIFICATION','REQUIRED_RUNNER_LABELS','REQUIRED_RUNNER_LABELS_B64']) if(!(name in env)) delete process.env[name];
     Object.entries(factories).forEach(([name,value])=>jest.doMock(name,()=>value));
-    return require('./index');
+    const runtime = require('./admission/webhook-runtime').createWebhookRuntime({
+      environment: env,
+      clients: { authClient, fetchImpl },
+    });
+    return runtime;
   });
 }
 beforeEach(()=>{jest.spyOn(console,'log').mockImplementation(()=>{});jest.spyOn(console,'error').mockImplementation(()=>{});jest.spyOn(console,'warn').mockImplementation(()=>{});});
@@ -75,24 +79,24 @@ test('definitive rejection retries identical delivery and later duplicates retai
 test.each([{failSubmission:6},{failSubmission:13},{failSubmission:14},{missingBuildId:true}])('ambiguous acceptance stays charged and never resubmits: %j',async(options)=>{
   const t=subject(options);expect((await t.request()).statusCode).toBe(500);expect((await t.request({delivery:'other'})).statusCode).toBe(503);expect(t.calls.builds).toHaveLength(1);
 });
-test('terminal asynchronous failure retries only after absent VM proof',async()=>{
-  const t=subject();await t.request();t.builds.get('build-1').status='FAILURE';expect((await t.request()).statusCode).toBe(202);expect(t.calls.builds).toHaveLength(2);
-  const u=subject();await u.request();u.builds.get('build-1').status='FAILURE';u.live.add(Object.values(u.pool())[0].name);expect((await u.request()).statusCode).toBe(200);expect(u.calls.builds).toHaveLength(1);
+test('terminal asynchronous failure retries only after absent VM proof and direct terminal flag',async()=>{
+  const t=subject();await t.request();
+  const key=Object.keys(t.pool())[0];
+  t.store.set('provisioning_pools/global',{entries:JSON.stringify({[key]:{...t.pool()[key],creationStarted:false,provisionerTerminalFailure:true,provisionerTransport:'cloud_run_direct'}})});
+  expect((await t.request()).statusCode).toBe(202);expect(t.calls.builds).toHaveLength(2);
+  const u=subject();await u.request();
+  const ukey=Object.keys(u.pool())[0];
+  u.store.set('provisioning_pools/global',{entries:JSON.stringify({[ukey]:{...u.pool()[ukey],creationStarted:false,provisionerTerminalFailure:true,provisionerTransport:'cloud_run_direct'}})});
+  u.live.add(Object.values(u.pool())[0].name);expect((await u.request()).statusCode).toBe(200);expect(u.calls.builds).toHaveLength(1);
 });
-test('success without observable VM remains uncertain rather than reinserted',async()=>{
-  const t=subject();await t.request();t.builds.get('build-1').status='SUCCESS';expect((await t.request()).statusCode).toBe(202);expect(t.calls.builds).toHaveLength(1);
+test('direct submission without terminal failure flag remains uncertain rather than reinserted',async()=>{
+  const t=subject();await t.request();expect((await t.request()).statusCode).toBe(202);expect(t.calls.builds).toHaveLength(1);
 });
 test.each(['token','state'])('stale reconciliation cannot overwrite changed reservation %s',async(field)=>{
-  const t=subject();await t.request();t.builds.get('build-1').status='FAILURE';
-  const readBuild=t.builds.get.bind(t.builds);
-  let replacement;
-  t.builds.get=id=>{
-    const pool=t.pool();const key=Object.keys(pool)[0];
-    pool[key]={...pool[key],[field]:field==='token'?'new-owner-token':'active'};
-    replacement=pool[key];
-    t.store.set('provisioning_pools/global',{entries:JSON.stringify(pool)});
-    return readBuild(id);
-  };
+  const t=subject();await t.request();
+  const pool=t.pool();const key=Object.keys(pool)[0];
+  const replacement={...pool[key],[field]:field==='token'?'new-owner-token':'active'};
+  t.store.set('provisioning_pools/global',{entries:JSON.stringify({[key]:replacement})});
   expect((await t.request()).statusCode).toBe(field==='token'?202:200);
   expect(Object.values(t.pool())).toEqual([replacement]);
   expect(t.calls.builds).toHaveLength(1);
@@ -107,11 +111,11 @@ test.each([{live:['one','two']},{failInventory:true},{failStore:true},{failBuild
 test('completion/cancellation durable tombstones prevent late queue events',async()=>{
   for(const action of ['completed','cancelled']) {const t=subject();expect((await t.request({action})).statusCode).toBe(200);expect((await t.request()).statusCode).toBe(200);expect(t.calls.builds).toHaveLength(0);expect(t.pool()).toEqual({});}
 });
-test('completed demand cannot free a successful build with unqualified creation outcome',async()=>{
-  const t=subject();await t.request();const allocation=Object.values(t.pool())[0];t.live.add(allocation.name);t.builds.get('build-1').status='SUCCESS';await t.request();await t.request({action:'completed'});t.live.clear();await t.request();expect(Object.keys(t.pool())).toHaveLength(1);expect(t.calls.builds).toHaveLength(1);
+test('completed demand cannot free a direct allocation with unqualified creation outcome',async()=>{
+  const t=subject();await t.request();const allocation=Object.values(t.pool())[0];t.live.add(allocation.name);await t.request();await t.request({action:'completed'});t.live.clear();await t.request();expect(Object.keys(t.pool())).toHaveLength(1);expect(t.calls.builds).toHaveLength(1);
 });
-test('Spot absence after successful build retains uncertain creation instead of resubmitting',async()=>{
-  const t=subject();await t.request();const allocation=Object.values(t.pool())[0];t.live.add(allocation.name);t.builds.get('build-1').status='SUCCESS';await t.request();t.live.clear();expect((await t.request()).statusCode).toBe(200);expect(t.calls.builds).toHaveLength(1);
+test('Spot absence after direct allocation retains uncertain creation instead of resubmitting',async()=>{
+  const t=subject();await t.request();const allocation=Object.values(t.pool())[0];t.live.add(allocation.name);await t.request();t.live.clear();expect((await t.request()).statusCode).toBe(200);expect(t.calls.builds).toHaveLength(1);
 });
 test('method and malformed identity cannot create infrastructure',async()=>{
   const t=subject();const res={status:jest.fn().mockReturnThis(),send:jest.fn().mockReturnThis()};await t.handler.webhookHandler({method:'GET'},res);expect(res.status).toHaveBeenCalledWith(405);

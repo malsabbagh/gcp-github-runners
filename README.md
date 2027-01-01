@@ -81,7 +81,7 @@ Terraform owns all cloud deployment; setup scripts generate ignored local inputs
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Canonical Terraform deployment, operator setup, acceptance matrix, and removal |
 | [CLEANUP_SCRIPTS_README.md](CLEANUP_SCRIPTS_README.md) | Conservative cleanup, fenced management CLI (`scripts/management.py`), and recovery |
 | [TEST_SCRIPTS_README.md](TEST_SCRIPTS_README.md) | Local test commands, 81% per-file JS coverage gate, and archive/packaging checks |
-| [docs/CI_AND_QUALIFICATION.md](docs/CI_AND_QUALIFICATION.md) | Public PR CI automation, Node 24 source-profile qualification, and offline limits |
+| [docs/CI_AND_QUALIFICATION.md](docs/CI_AND_QUALIFICATION.md) | Public PR CI automation, Node 24 standalone qualification, and offline limits |
 | [docs/JOB_USAGE.md](docs/JOB_USAGE.md) | Workflow routing labels and trusted private repository job examples |
 | [docs/WORKER_IMAGE.md](docs/WORKER_IMAGE.md) | Native image staging, pinned runner provenance, and `ci-docker` toolchain profile |
 | [docs/MONITORING.md](docs/MONITORING.md) | Recovery signals, structured monitoring guidelines, and optional error alerts |
@@ -90,11 +90,9 @@ Terraform owns all cloud deployment; setup scripts generate ignored local inputs
 | [docs/MIGRATION.md](docs/MIGRATION.md) | Compatibility boundaries and change ledger |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Dated dependency assessment, locked versions, and API exposure notes |
 
-## Offline compatibility references
+## Retired legacy surfaces
 
-The [compatibility reference](source-compatible/README.md) retains older handlers, worker variants, and operator tools for inspection and isolated offline regression qualification. It is **not** a supported deployment profile. Privileged, shared-host, and worker-credential variants must never run public PRs or hostile jobs.
-
-The deprecated `cloud_build_legacy` transport (`@google-cloud/cloudbuild`) and `source-compatible/` tree are planned for removal in `v0.2.0`; see the [legacy deprecation roadmap](docs/MIGRATION.md#legacy-deprecation-and-retirement-roadmap).
+The deprecated `cloud_build_legacy` transport (`@google-cloud/cloudbuild`, `provision-runner.py`) and offline `source-compatible/` tree were removed in `v0.2.0`; private Cloud Run v2 direct provisioning (`cloud_run_direct`) is the sole supported transport. See [docs/MIGRATION.md](docs/MIGRATION.md#legacy-deprecation-and-retirement-roadmap).
 
 ## License and notices
 

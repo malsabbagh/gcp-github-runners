@@ -21,7 +21,7 @@ test('each direct runtime dependency resolves inside the independent standalone 
 });
 test('actual standalone SDK APIs and framework target load without credentials or provider operations',()=>{
   for(const [name,exported,method] of [
-    ['@google-cloud/compute','InstancesClient','get'],['@google-cloud/cloudbuild','CloudBuildClient','createBuild'],
+    ['@google-cloud/compute','InstancesClient','get'],
     ['@google-cloud/firestore','Firestore','runTransaction'],['@google-cloud/secret-manager','SecretManagerServiceClient','accessSecretVersion'],
     ['google-auth-library','OAuth2Client','verifyIdToken'],
   ])assert.equal(typeof staged(name)[exported].prototype[method],'function');

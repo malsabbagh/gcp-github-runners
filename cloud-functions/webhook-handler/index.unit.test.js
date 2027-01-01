@@ -21,23 +21,15 @@ test('store and secret failures stay retryable; no false successful evidence',as
   const u=load();u.handler.clients.firestore.collection=()=>({doc:()=>({set:async()=>{throw Error('unavailable');}})});
   await expect(u.handler.markEventProcessed('one',{})).rejects.toThrow('unavailable');
 });
-test('build request keeps provisioning script and distinct identities and refuses unreserved creation',async()=> {
-  const fs=require('node:fs'),path=require('node:path');
-  const script=fs.readFileSync(path.join(__dirname,'provisioning','provision-runner.py'),'utf8');
-  const expectedSha=crypto.createHash('sha256').update(script,'utf8').digest('hex');
+test('direct provisioner dispatch carries reservation metadata without credentials and refuses unreserved creation',async()=> {
   const t=load();await expect(t.handler.createVMInstance('example','repo')).rejects.toThrow('Durable reservation');
-  await t.request();const build=t.calls.builds[0].build;
-  const step=build.steps[0];
-  expect(build.serviceAccount).toBe('projects/example-project/serviceAccounts/provisioner@example-project.iam.gserviceaccount.com');
-  expect(step.entrypoint).toBe('python3');
-  expect(step.args[0]).toBe('-c');
-  expect(step.args[2]).toBe(expectedSha);
-  expect(step.args.every(arg=>arg.length<=10000)).toBe(true);
-  expect(step.args.every(arg=>!arg.includes('$'))).toBe(true);
-  const decoded=Buffer.from(step.args.slice(3).join(''),'base64').toString('utf8');
-  expect(decoded).toBe(script);
-  expect(step.env).toContain('WORKER_SERVICE_ACCOUNT=worker@example-project.iam.gserviceaccount.com');
-  expect(step.env.some(v=>/PAT|PRIVATE_KEY/.test(v))).toBe(false);
+  await t.request();expect(t.calls.builds).toHaveLength(1);
+  const dispatch=t.calls.builds[0];
+  expect(dispatch.url).toBe('https://us-central1-example-project.cloudfunctions.net/runner-provisioner');
+  expect(dispatch.body.repoOwner).toBe('example');
+  expect(dispatch.body.repoName).toBe('repo');
+  expect(dispatch.body.zone).toBe('us-central1-a');
+  expect(Object.keys(dispatch.body).some(k=>/PAT|PRIVATE_KEY|SECRET/i.test(k))).toBe(false);
 });
 test('unrecognized workflow actions and run completion do not provision or change allocation ownership',async()=> {
   jest.spyOn(console,'log').mockImplementation(()=>{});const t=load();

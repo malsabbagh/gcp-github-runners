@@ -468,9 +468,9 @@ test('multi-slot association, worker-control, recovery, dispatcher, and retireme
   assert.deepEqual(db.pool(), {});
 });
 
-test('webhook-runtime passes RUNNERS_PER_VM to Cloud Build only when > 1', async () => {
+test('webhook-runtime passes RUNNERS_PER_VM to direct provisioner dispatch', async () => {
   const db = makeStore();
-  const builds = [];
+  const requests = [];
   const env = {
     GOOGLE_CLOUD_PROJECT: 'example-project', DEFAULT_ZONE: 'us-central1-a',
     INSTANCE_TEMPLATE_NAME: 'fixture-template', MAX_RUNNER_VMS: '2', RUNNERS_PER_VM: '4',
@@ -482,6 +482,7 @@ test('webhook-runtime passes RUNNERS_PER_VM to Cloud Build only when > 1', async
     ALLOCATION_BROKER_URL: 'https://controller.example.invalid/bootstrap',
     GITHUB_REPOSITORY_ID: '1', GITHUB_REPO_OWNER: 'example', GITHUB_REPO_NAME: 'repo',
     CLOUDBUILD_SERVICE_ACCOUNT: 'builder@example-project.iam.gserviceaccount.com',
+    PROVISIONER_URL: 'https://us-central1-example-project.cloudfunctions.net/runner-provisioner',
     RUNNER_ROUTING_LABEL: 'fixture-route',
     RUNNER_LABELS_JSON: JSON.stringify(['self-hosted', 'fixture-route']),
     REQUIRED_RUNNER_LABELS: JSON.stringify(['self-hosted', 'fixture-route']),
@@ -489,7 +490,8 @@ test('webhook-runtime passes RUNNERS_PER_VM to Cloud Build only when > 1', async
   const runtime = createWebhookRuntime({
     environment: env,
     clients: {
-      cloudBuild: { async createBuild(input) { builds.push(input); return [{ metadata: { build: { id: 'b1' } } }]; }, async getBuild() { return [{}]; } },
+      authClient: { getIdToken: async () => 'synthetic-oidc-token' },
+      fetchImpl: async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ operationName: 'op-1' }) }; },
       compute: { async *aggregatedListAsync() {}, async get() { throw Object.assign(Error('not found'), { code: 5 }); } },
       secretManager: { async accessSecretVersion() { return [{ payload: { data: Buffer.from('secret') } }]; } },
       firestore: db.firestore,
@@ -498,8 +500,8 @@ test('webhook-runtime passes RUNNERS_PER_VM to Cloud Build only when > 1', async
   });
   const ev = jobEvent(50);
   await runtime.createVMInstance('example', 'repo', 'main', identity(ev), '00000000-0000-4000-8000-000000000050', { ...ev, repo_id: 1, repo_private: true });
-  assert.equal(builds.length, 1);
-  assert.ok(builds[0].build.steps[0].env.includes('RUNNERS_PER_VM=4'));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.runnersPerVm, 4);
 });
 
 test('coordinator fails closed and launches new VM when live VM identity mismatches anchor', async () => {

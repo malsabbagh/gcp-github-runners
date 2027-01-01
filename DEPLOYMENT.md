@@ -34,7 +34,7 @@ The local receipt binds commit/tree, tool versions, tool/lock/inventory hashes, 
 
 ## Apply only after operator authorization
 
-Initialize the intended backend and inspect a saved Terraform plan in the target project. Confirm identity separation, service-account attachment, numbered secret references, private networking, ingress and authenticated management routes. Terraform is the canonical deployment owner; do not deploy the historical webhook subdirectory independently. New deployments should use the default `provisioning_transport = "cloud_run_direct"`; the deprecated `cloud_build_legacy` fallback and offline `source-compatible/` tree are planned for removal in `v0.2.0` (see [docs/MIGRATION.md](docs/MIGRATION.md#legacy-deprecation-and-retirement-roadmap)).
+Initialize the intended backend and inspect a saved Terraform plan in the target project. Confirm identity separation, service-account attachment, numbered secret references, private networking, ingress and authenticated management routes. Terraform is the canonical deployment owner; do not deploy the historical webhook subdirectory independently. Only `provisioning_transport = "cloud_run_direct"` is supported (the deprecated `cloud_build_legacy` fallback and offline `source-compatible/` tree were removed in `v0.2.0`; see [docs/MIGRATION.md](docs/MIGRATION.md#legacy-deprecation-and-retirement-roadmap)).
 
 After an approved apply, the configuration exporter reads `infrastructure_config.runtime_environment`:
 

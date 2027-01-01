@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 20
     env:
       CI: "true"
-      CI_REQUIRE_PWSH: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -34,8 +33,6 @@ jobs:
           python-version: "3.12"
       - name: Install the checked-in lock without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Require the complete setup qualification runtime
-        run: command -v pwsh
       - name: Current source archive and pinned dependency closure
         run: npm run check:archive
       - name: All Node, Jest and Python suites with coverage above 80 percent per production file
@@ -45,8 +42,8 @@ jobs:
       - name: Source-compatible removal behavior without external writes
         if: ${{ hashFiles('.github/scripts/remove-review-sensei.py') != '' }}
         run: python .github/scripts/test-review-removal.py
-      - name: Original source executable contracts without provider operations
-        run: python scripts/qualify-source-profile.py
+      - name: Standalone controller lock install and offline contracts
+        run: python scripts/qualify-standalone.py
       - name: JavaScript, Python and Bash syntax
         run: |
           python - <<'PY'

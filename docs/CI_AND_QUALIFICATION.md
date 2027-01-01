@@ -1,6 +1,6 @@
 # CI and offline qualification
 
-This guide documents repository automation, offline source-profile qualification, and the boundary between automated checks and live cloud acceptance.
+This guide documents repository automation, offline standalone qualification, and the boundary between automated checks and live cloud acceptance.
 
 ## Repository automation
 
@@ -10,17 +10,17 @@ The core CI workflow ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
 
 - **Node 24 regression suites:** built-in Node fixtures (`tests/*.test.js`), full `webhook-handler` Jest suite, and full `cleanup-function` Jest suite via `npm ci --ignore-scripts --no-audit --no-fund && npm test`.
 - **Coverage gate:** `npm run test:coverage-check` enforcing at least **81% per production JavaScript file** across lines, branches, functions, and statements (including unexecuted production files).
-- **Python regression suites:** `scripts/test-python.py`, which discovers all core Python regression directories (including `scripts/operator_cli.py` tests) and treats skipped core suites as failures. PowerShell (`pwsh`) is optional on POSIX developer machines; CI sets `CI_REQUIRE_PWSH=1` on `ubuntu-24.04` and runs `.ps1` wrapper smoke tests on `windows-latest`.
+- **Python regression suites:** `scripts/test-python.py`, which discovers all core Python regression directories (including `scripts/operator_cli.py` tests) and treats skipped core suites as failures. PowerShell (`pwsh`) is optional on POSIX developer machines; CI runs `.ps1` wrapper smoke tests on `windows-latest` (`powershell-wrappers`).
 - **Syntax, dependency, and archive checks:** JavaScript, Python, Bash, and PowerShell syntax checks, `npm run check:dependencies`, `npm run check:archive`, and `npm run check:state-observations`.
 - **Terraform validation:** `terraform init -backend=false -input=false -lockfile=readonly`, `fmt -check -recursive`, `validate`, and mocked `terraform test`. No backend state is accessed and nothing is deployed.
 
-## Source-profile qualification
+## Standalone controller qualification
 
-Core CI also runs `python3 scripts/qualify-source-profile.py` on Node 24. It:
+Core CI also runs `python3 scripts/qualify-standalone.py` on Node 24. It:
 
-1. Materializes a temporary offline qualification tree with synthetic inputs outside the repository.
-2. Independently installs the supported standalone deployment lock and both retained reference locks (`source-compatible/` and `hybrid-cleanup-handler`).
-3. Runs reference regression and coverage checks using synthetic clients and loopback transports with zero provider operations.
+1. Stages only the reviewed controller archive inputs outside the repository.
+2. Runs `npm ci --ignore-scripts --engine-strict --no-audit --no-fund --workspaces=false` on the standalone lock and verifies the lock hash is unchanged.
+3. Exercises SDK APIs, Functions Framework registration, raw-body HTTP signature handling, and disabled-by-default production routes with zero provider operations.
 
 Coverage reports are generated locally during checks; no coverage report publisher or artifact upload is configured.
 
@@ -37,7 +37,7 @@ Local testing requires no cloud credentials. See [validation instructions](../TE
 
 ## What offline CI does not qualify
 
-Successful fixtures, static checks, offline Terraform validation, and passing source-profile qualification are source evidence only. They do **not** establish:
+Successful fixtures, static checks, offline Terraform validation, and passing standalone qualification are source evidence only. They do **not** establish:
 
 - Effective live IAM boundaries, impersonation policies, or secret access controls.
 - Worker image provenance, boot behavior, guest-agent metadata, or post-start runner auto-update state.

@@ -1,4 +1,3 @@
-const { CloudBuildClient } = require("@google-cloud/cloudbuild");
 const { SecretManagerServiceClient } = require("@google-cloud/secret-manager");
 const { Firestore } = require("@google-cloud/firestore");
 const { InstancesClient } = require("@google-cloud/compute");
@@ -22,7 +21,7 @@ const {
 function createWebhookRuntime({environment = process.env, infrastructureConfig, clients = {}} = {}) {
 const INFRASTRUCTURE_CONFIG = infrastructureConfig || readInfrastructureConfiguration(environment);
 // Initialize clients
-const cloudBuild = clients.cloudBuild || new CloudBuildClient();
+const cloudBuild = clients.cloudBuild || null;
 const computeClient = clients.compute || new InstancesClient();
 const secretManager = clients.secretManager || new SecretManagerServiceClient({
   projectId: INFRASTRUCTURE_CONFIG.PROJECT_ID,
@@ -166,34 +165,13 @@ function verifySignature(payload, signature, secret) {
 
 // Management-only asynchronous provisioning; worker bootstrap is allocation-bound.
 const dispatcher = createProvisionerDispatcher({
-  transport: INFRASTRUCTURE_CONFIG.PROVISIONING_TRANSPORT || "cloud_build_legacy",
+  transport: INFRASTRUCTURE_CONFIG.PROVISIONING_TRANSPORT || "cloud_run_direct",
   project: PROJECT_ID,
   zone: DEFAULT_ZONE,
-  runnerZones: INFRASTRUCTURE_CONFIG.RUNNER_ZONES || [DEFAULT_ZONE],
-  instanceTemplate: INSTANCE_TEMPLATE_NAME,
-  firestoreDatabaseId: INFRASTRUCTURE_CONFIG.FIRESTORE_DATABASE_ID,
-  maxRunnerVms: MAX_RUNNER_VMS,
   runnersPerVm: RUNNERS_PER_VM,
-  builderImage: INFRASTRUCTURE_CONFIG.BUILDER_IMAGE,
-  cloudBuildServiceAccount: environment.CLOUDBUILD_SERVICE_ACCOUNT,
-  workerServiceAccount: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT,
-  workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
-  brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
-  pilotWorkerMaxRuntimeSeconds: INFRASTRUCTURE_CONFIG.PILOT_WORKER_MAX_RUNTIME_SECONDS,
-  bootstrapTTLms: INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS,
-  reconciliationBatchSize: INFRASTRUCTURE_CONFIG.RECONCILIATION_BATCH_SIZE,
-  vmCreationTimeoutSeconds: INFRASTRUCTURE_CONFIG.VM_CREATION_TIMEOUT_SECONDS,
-  allowedOwner: environment.GITHUB_REPO_OWNER,
-  allowedRepo: environment.GITHUB_REPO_NAME,
-  allowedRepositories: repoScope.entries,
-  runnerProfiles,
-  registeredLabels: () => registeredLabels(),
-  requiredLabels: () => requiredLabels(),
-  routingLabel: environment.RUNNER_ROUTING_LABEL,
   provisionerUrl: INFRASTRUCTURE_CONFIG.PROVISIONER_URL,
   cloudTasksQueuePath: INFRASTRUCTURE_CONFIG.CLOUD_TASKS_QUEUE_PATH,
   controllerServiceAccount: INFRASTRUCTURE_CONFIG.CONTROLLER_SERVICE_ACCOUNT,
-  cloudBuild,
   authClient: clients.authClient,
   fetchImpl: clients.fetchImpl,
   authorizeDemand,

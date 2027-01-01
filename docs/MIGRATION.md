@@ -1,6 +1,6 @@
 # Compatibility and supported profiles
 
-The root implementation is the supported trusted-private one-job Spot VM deployment. Public PR validation belongs on GitHub-hosted runners. The compatibility templates are retained for readable reference and isolated offline regression qualification; they are not an alternate deployment path.
+The root implementation is the supported trusted-private one-job Spot VM deployment. Public PR validation belongs on GitHub-hosted runners. The legacy `source-compatible/` reference tree and `cloud_build_legacy` transport were removed in `v0.2.0`.
 
 | Capability | Supported implementation | Acceptance boundary |
 | --- | --- | --- |
@@ -9,9 +9,9 @@ The root implementation is the supported trusted-private one-job Spot VM deploym
 | Worker startup and retirement | Allocation-bound App JIT, one unprivileged runner per private VM, controller-owned exact retirement | No management credentials on workers; live IAM/image/JIT/network/lifecycle evidence remains necessary. |
 | Contributor validation | Hosted read-only CI, complete regression scope, 81% per-file JavaScript coverage and mocked Terraform tests | Source evidence does not establish a successful deployment or hostile-workload isolation. |
 | Optional review automation | [Checked-in caller](../.github/workflows/review-sensei-review.yml) and [configuration](../.reviewsensei.yml) | Maintainer tooling independent of controller deployment. |
-| Compatibility templates | `source-compatible/manifest.json` and reference materializer | Non-executable CLI outputs; explicit internal offline-qualification mode retains executable fixtures. No supported legacy operator deployment. |
+| Compatibility templates | Removed in `v0.2.0` | The offline `source-compatible/` tree, reference locks, and `scripts/source-profile.py` / `scripts/qualify-source-profile.py` are retired. |
 
-The [path ledger](migration-map.json) records retained paths, replacements and exclusions. The [behavior matrix](../source-compatible/behavior-matrix.json) distinguishes template integrity, adaptations and inherited defects. Endpoint validation, safe hosted examples, license metadata and reference-only materialization are deliberate adaptations; unchanged-file counts do not describe the final security boundary.
+The [path ledger](migration-map.json) retains historical migration paths, replacements, and exclusions from prior releases. Endpoint validation, safe hosted examples, license metadata, and direct Cloud Run v2 provisioning are the canonical security boundary.
 
 Worker-image builds now use the [allowlisted local source stage](WORKER_IMAGE.md) instead of submitting the repository root. Run `python3 packaging/worker-image-source.py stage --output dist/worker-image-source` and verify that stage before using the updated build command. Existing stages are never overwritten. This repairs omitted Packer/bake/runner inputs without relaxing the root ignore policy or changing image/runtime versions, IAM or deployment settings. The previous root upload is not a supported fallback; reverting the packaging change requires withholding image builds until their source closure is corrected.
 
@@ -27,7 +27,7 @@ The root runtime dependency declaration is canonical; standalone deployment keep
 
 The management CLI now prints the controller-reported status and a fixed explanation instead of a generic operation confirmation. Update any consumers of its human-readable stdout. With `--execute`, exit code 0 still means a handled request, including preserved/denied outcomes; it does not mean lifecycle convergence. A scheduled `completed` outcome is not per-allocation retirement evidence. Missing or unknown outcomes use the existing generic failure path. Controller state transitions, authentication, request formats and default local validation are unchanged.
 
-Core CI now owns the supported Node 24 reference qualification. The redundant `source-compatible-ci.yml` workflow, its historical Node 20 validation lane and automatic coverage-report publication are retired. All reference regression and coverage checks remain in `scripts/qualify-source-profile.py`; Node 24 results do not establish Node 20 compatibility. The report index, artifact transfer and branch publication are intentionally removed outputs, not replaced by a new publisher. Existing branches/sites and repository activation settings are unchanged. Historical startup failures remain dated observations. Restoring the old workflow would require separately reviewing its runtime and write-publication behavior.
+Core CI runs the supported Node 24 standalone qualification (`scripts/qualify-standalone.py`). The redundant `source-compatible-ci.yml` workflow, its historical Node 20 validation lane, automatic coverage-report publication, and the `source-compatible/` reference qualification harness (`scripts/qualify-source-profile.py`) are retired. Node 24 results do not establish Node 20 compatibility.
 
 The optional `pilot_worker_max_runtime_seconds` input bounds a single short worker (30–1800 whole seconds). Omitted/null preserves the earlier worker duration. See [the first-job guide](FIRST_JOB.md). Existing images, deployments and evidence do not change automatically.
 
@@ -38,7 +38,7 @@ The root controller already defaults to the private Cloud Run v2 direct provisio
 | Release window | `cloud_build_legacy` (`@google-cloud/cloudbuild`, `provision-runner.py`) | `source-compatible/` reference tree and locks |
 | --- | --- | --- |
 | **`v0.1.x` (current transition)** | **Deprecated opt-in fallback.** Retained so existing transition deployments can switch to `cloud_run_direct` without forced cutover. Not recommended for new installs. | **Offline regression reference only.** Retained for `scripts/qualify-source-profile.py` and historical inspection; never a supported deployment path. |
-| **`v0.2.0` (planned breaking removal)** | Remove the `cloud_build_legacy` transport option, `cloud-functions/webhook-handler/provisioning/provision-runner.py`, and `@google-cloud/cloudbuild` from `package.json`, `deployment/deployment-package.json`, `cloud-functions/webhook-handler/package.json`, and their lockfiles. Drop `cloudbuild.googleapis.com` from controller runtime service requirements (Cloud Build remains optional only for operator-initiated worker-image builds). | Remove `source-compatible/` templates and legacy reference locks (also retiring reference-only Dependabot alerts `#94`, `#155`, `#234`, and `#235`). |
+| **`v0.2.0` (completed)** | Removed the `cloud_build_legacy` transport option, `cloud-functions/webhook-handler/provisioning/provision-runner.py`, controller/provisioner Cloud Build provisioning IAM bindings, `cloudbuild.googleapis.com` from controller runtime service requirements (Cloud Build remains optional only for operator-initiated worker-image builds), and `@google-cloud/cloudbuild` from `package.json`, `deployment/deployment-package.json`, `cloud-functions/webhook-handler/package.json`, and their lockfiles. | Removed `source-compatible/` templates, `scripts/source-profile.py`, `scripts/qualify-source-profile.py`, parity test suites, and legacy reference locks from `scripts/dependency-inventory.cjs` (retiring reference-only Dependabot alerts `#94`, `#155`, `#234`, and `#235`). |
 
 ### Pre-upgrade operator checklist for `v0.2.0`
 

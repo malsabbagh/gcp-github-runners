@@ -4,6 +4,7 @@ output "zone" { value = var.zone }
 output "webhook_url" { value = "${local.controller_url}/webhook" }
 output "controller_url" { value = local.controller_url }
 output "instance_template_name" { value = google_compute_instance_template.worker.name }
+# Retained as provisioner SA alias for existing operator tooling compatibility.
 output "cloudbuild_service_account" { value = google_service_account.runtime["provisioner"].email }
 output "infrastructure_config" {
   value = {
