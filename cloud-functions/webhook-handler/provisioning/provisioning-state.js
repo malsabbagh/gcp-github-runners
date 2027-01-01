@@ -169,11 +169,13 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
     for await (const [scopeName, scope] of compute.aggregatedListAsync({ project, filter: "labels.purpose = github-runner" })) {
       if ((scope.instances || []).length && !scopeName.startsWith("zones/")) throw new Error("Invalid VM zone inventory");
       for (const instance of scope.instances || []) {
+        const rawPoolLabel = instance.labels?.["worker-pool"];
+        const workerPool = rawPoolLabel === undefined ? undefined : normalizeProfileName(rawPoolLabel);
         instances.set(`${scopeName.slice(6)}/${instance.name}`, {
           id: instance.id ? String(instance.id) : null,
           creationTimestamp: typeof instance.creationTimestamp === "string" && instance.creationTimestamp ? instance.creationTimestamp : null,
           status: typeof instance.status === "string" ? instance.status : null,
-          workerPool: normalizeProfileName(instance.labels?.["worker-pool"]),
+          workerPool,
         });
       }
       if (scope.warning && scope.warning.code !== "NO_RESULTS_ON_PAGE") throw new Error("Incomplete VM inventory");
@@ -311,16 +313,43 @@ function coordinator({ firestore, cloudBuild, compute, project, zone, limit, run
         }
       }
       // Count undetermined/invalid profile identities conservatively against every
-      // profile so malformed worker-pool labels or entries cannot under-count capacity.
+      // profile so malformed or unlabeled worker-pool instances cannot under-count capacity.
+      const effectiveEntryProfile = (e) => {
+        const p = entryProfileName(e);
+        if (!p) return null;
+        if (e?.profileName === undefined && e?.instanceTemplateName !== undefined) return null;
+        if (p !== DEFAULT_PROFILE_NAME && (typeof e?.instanceTemplateName !== "string" || !e.instanceTemplateName)) return null;
+        return p;
+      };
+      const vmProfilesFromEntries = new Map();
+      if (hasProfiles) {
+        for (const e of Object.values(entries)) {
+          const vmKey = `${e.zone}/${e.name}`;
+          const ep = effectiveEntryProfile(e);
+          if (!vmProfilesFromEntries.has(vmKey)) vmProfilesFromEntries.set(vmKey, new Set());
+          vmProfilesFromEntries.get(vmKey).add(ep);
+        }
+      }
       const profileLiveKeys = hasProfiles
         ? [...live.entries()]
-            .filter(([, info]) => info.workerPool === null || info.workerPool === profileName)
+            .filter(([vmKey, info]) => {
+              if (typeof info.workerPool === "string") return info.workerPool === profileName;
+              if (info.workerPool === null) return true;
+              // Missing worker-pool label: charge tracked VM's known profile if unambiguous;
+              // otherwise charge every profile conservatively.
+              const tracked = vmProfilesFromEntries.get(vmKey);
+              if (tracked && tracked.size === 1) {
+                const [onlyProfile] = tracked;
+                return onlyProfile === null || onlyProfile === profileName;
+              }
+              return true;
+            })
             .map(([k]) => k)
         : [...live.keys()];
       const profileEntryKeys = hasProfiles
         ? Object.values(entries)
             .filter(e => {
-              const p = entryProfileName(e);
+              const p = effectiveEntryProfile(e);
               return p === null || p === profileName;
             })
             .map(e => `${e.zone}/${e.name}`)

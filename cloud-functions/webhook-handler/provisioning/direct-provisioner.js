@@ -287,7 +287,15 @@ function createDirectProvisioner({
       return res.status(400).json({ ok: false, code: 'PROVISIONER_INVALID_REQUEST' });
     }
     const requestId = deterministicRequestId(input.allocationKey, input.token, input.attempt);
-    const requestedTemplate = input.instanceTemplateName || profileByName.get(input.profileName)?.instanceTemplateName;
+    const hasConfiguredProfiles = Array.isArray(runnerProfiles) && runnerProfiles.length > 0;
+    const expectedProfileEntry = profileByName.get(input.profileName);
+    const requestedTemplate = input.instanceTemplateName !== undefined
+      ? input.instanceTemplateName
+      : expectedProfileEntry?.instanceTemplateName;
+    if (!expectedProfileEntry || requestedTemplate !== expectedProfileEntry.instanceTemplateName) {
+      await markTerminalFailure(input.allocationKey, input.token);
+      return res.status(412).json({ ok: false, code: 'PROVISIONER_TEMPLATE_INVALID' });
+    }
     const allowedProfile = requestedTemplate ? templateAllowlist.get(requestedTemplate) : null;
     if (!allowedProfile || allowedProfile.name !== input.profileName) {
       await markTerminalFailure(input.allocationKey, input.token);
@@ -322,8 +330,17 @@ function createDirectProvisioner({
       }
       const currentProfile = normalizeProfileName(current.profileName);
       if (!currentProfile || currentProfile !== allowedProfile.name) return 'rejected';
-      if (current.instanceTemplateName !== undefined && current.instanceTemplateName !== requestedTemplate) return 'rejected';
-      if (current.instanceTemplateName === undefined && allowedProfile.name !== DEFAULT_PROFILE_NAME) return 'rejected';
+      if (current.profileName !== undefined) {
+        if (typeof current.instanceTemplateName !== 'string' || current.instanceTemplateName !== requestedTemplate) {
+          return 'rejected';
+        }
+      } else {
+        if (current.instanceTemplateName !== undefined ||
+            allowedProfile.name !== DEFAULT_PROFILE_NAME ||
+            requestedTemplate !== instanceTemplateName) {
+          return 'rejected';
+        }
+      }
       if (job.event !== undefined) {
         let ev;
         try { ev = JSON.parse(job.event); } catch (_) { return 'rejected'; }
@@ -375,7 +392,9 @@ function createDirectProvisioner({
       labels: {
         purpose: 'github-runner',
         allocation: input.allocationKey.slice(0, 40),
-        ...(allowedProfile.name !== DEFAULT_PROFILE_NAME ? { 'worker-pool': allowedProfile.name } : {}),
+        ...(hasConfiguredProfiles || allowedProfile.name !== DEFAULT_PROFILE_NAME
+          ? { 'worker-pool': allowedProfile.name }
+          : {}),
       },
       metadata: { items: Object.entries(metadata).map(([key, value]) => ({ key, value })) },
       networkInterfaces: [{ subnetwork: tpl.subnetwork }],

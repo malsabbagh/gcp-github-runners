@@ -42,6 +42,7 @@ function createWaitingRecovery({firestore, provisioning, isEligible, resolveProf
       const pageLimit = typeof resolveProfile === 'function' ? maxPages : 1;
       const saturatedProfiles = new Set();
       const seenKeys = new Set();
+      const skippedSaturatedKeys = new Set();
       let processed = 0, failures = 0;
       for (let pageIndex = 0; pageIndex < pageLimit; pageIndex++) {
         let batch;
@@ -50,17 +51,19 @@ function createWaitingRecovery({firestore, provisioning, isEligible, resolveProf
           failures++;
           break;
         }
-        const {rows} = batch;
+        const {rows, wrapped} = batch;
         if (!rows.length) break;
         let newRows = 0;
         let attemptedOnPage = 0;
+        let skippedSaturatedOnPage = 0;
         for (const {key,data} of rows) {
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
+          if (seenKeys.has(key) || skippedSaturatedKeys.has(key)) continue;
           newRows++;
           try {
-            if (!object(data) || data.state !== 'waiting' || data.done !== false || data.executedBy)
+            if (!object(data) || data.state !== 'waiting' || data.done !== false || data.executedBy) {
+              seenKeys.add(key);
               continue;
+            }
             if (typeof data.event !== 'string' || data.event.length > 16384) throw Error('WAITING_EVENT_UNKNOWN');
             const event = JSON.parse(data.event);
             if (!object(event) || event.action !== 'queued' || event.verifiedWebhook !== true ||
@@ -68,10 +71,16 @@ function createWaitingRecovery({firestore, provisioning, isEligible, resolveProf
             let profileName = DEFAULT_PROFILE_NAME;
             if (typeof resolveProfile === 'function') {
               const resolved = resolveProfile(event);
-              profileName = normalizeProfileName(resolved?.name);
+              if (!resolved) throw Error('WAITING_EVENT_UNKNOWN');
+              profileName = normalizeProfileName(resolved.name);
               if (!profileName) throw Error('WAITING_EVENT_UNKNOWN');
-              if (saturatedProfiles.has(profileName)) continue;
+              if (saturatedProfiles.has(profileName)) {
+                skippedSaturatedKeys.add(key);
+                skippedSaturatedOnPage++;
+                continue;
+              }
             }
+            seenKeys.add(key);
             // provision() re-reads job state and exact VM capacity transactionally;
             // completion/actual assignment since the page read cannot create a VM.
             const result = await provisioning.provision(event);
@@ -83,12 +92,16 @@ function createWaitingRecovery({firestore, provisioning, isEligible, resolveProf
             processed++;
             attemptedOnPage++;
             if (typeof resolveProfile === 'function' && processed >= batchSize) break;
-          } catch (_) {failures++;}
+          } catch (_) {
+            seenKeys.add(key);
+            failures++;
+          }
         }
-        if (typeof resolveProfile !== 'function' || newRows === 0 || rows.length < batchSize || processed >= batchSize) {
+        if (typeof resolveProfile !== 'function' || newRows === 0 || rows.length < batchSize ||
+            processed >= batchSize || (wrapped && pageIndex > 0) ||
+            (attemptedOnPage === 0 && skippedSaturatedOnPage === 0)) {
           break;
         }
-        if (attemptedOnPage === 0 && saturatedProfiles.size === 0) break;
       }
       return {status:'completed',processed,failures};
     }

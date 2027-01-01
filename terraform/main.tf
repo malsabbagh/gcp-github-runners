@@ -60,7 +60,7 @@ locals {
   }
   effective_profile_zones = {
     for name, p in var.runner_profiles : name => (
-      p.runner_zones != null && length(p.runner_zones) > 0 ? p.runner_zones : local.effective_runner_zones
+      p.runner_zones == null ? local.effective_runner_zones : (length(p.runner_zones) > 0 ? p.runner_zones : local.effective_runner_zones)
     )
   }
   profile_worker_images = toset([

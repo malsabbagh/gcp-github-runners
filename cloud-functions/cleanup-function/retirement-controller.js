@@ -59,6 +59,9 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
   const isMultiRunner = isMultiRunnerEntry;
   function sameProfile(a, b) {
     if (!a || !b) return false;
+    const aHasExplicit = a.profileName !== undefined;
+    const bHasExplicit = b.profileName !== undefined;
+    if (aHasExplicit !== bHasExplicit) return false;
     const pa = normalizeProfileName(a.profileName);
     const pb = normalizeProfileName(b.profileName);
     if (!pa || !pb || pa !== pb) return false;
@@ -66,9 +69,8 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
       return typeof a.instanceTemplateName === 'string' && a.instanceTemplateName.length > 0 &&
         a.instanceTemplateName === b.instanceTemplateName;
     }
-    // Named profiles must carry an explicit matching instanceTemplateName;
-    // only legacy single-profile default entries may omit both template fields.
-    return pa === DEFAULT_PROFILE_NAME;
+    // Only legacy single-profile entries (neither profileName nor template set) may omit both.
+    return !aHasExplicit && pa === DEFAULT_PROFILE_NAME;
   }
   function sameVm(a, b) {
     return a && b && a.zone === b.zone && a.name === b.name &&

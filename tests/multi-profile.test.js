@@ -1020,3 +1020,245 @@ test('fail-closed profile identity guards across retirement, capacity accounting
   const matchRes = await invokeProv(makeProv({ done: false, state: 'pending', event: JSON.stringify(ev) }));
   assert.equal(matchRes.status, 200);
 });
+
+test('RS-137E08, RS-6A51F2, RS-C8775D, RS-168398, RS-52F401 regressions', async () => {
+  const now = 1735689600000;
+  const inc = '2026-12-31T00:00:00.000Z';
+  const ev = makeJobEvent(201, ['self-hosted', 'gcp-fast']);
+  const alloc = identity(ev);
+  const token = '11111111-2222-4333-8444-555555555555';
+
+  // 1) RS-6A51F2: direct-provisioner rejects named profile with missing current.instanceTemplateName,
+  // rejects explicit default with mismatched template, rejects cross-profile template override,
+  // and attaches worker-pool: 'default' when runnerProfiles is non-empty.
+  const makeProvWith = ({ poolEntry, runnerProfiles = [FAST_PROFILE], onInsert = () => {} }) => {
+    const db = makeFirestore({
+      'provisioning_pools/global': { entries: JSON.stringify({ [alloc.key]: poolEntry }) },
+      [`job_provisioning/${alloc.key}`]: { done: false, state: 'pending' },
+    });
+    return createDirectProvisioner({
+      firestore: db,
+      compute: {
+        async insert(args) { onInsert(args); return [{ latestResponse: { targetId: '1' } }]; },
+        async get() { return [{ id: '1', creationTimestamp: inc, status: 'RUNNING' }]; },
+      },
+      instanceTemplates: {
+        async get({ instanceTemplate }) {
+          const isFast = instanceTemplate === FAST_TPL;
+          return [{
+            name: instanceTemplate,
+            selfLink: `https://compute.googleapis.com/compute/v1/projects/${PROJECT}/regions/us-central1/instanceTemplates/${instanceTemplate}`,
+            properties: {
+              machineType: isFast ? 'n2d-standard-8' : 'e2-standard-2',
+              disks: [{ boot: true, autoDelete: true, initializeParams: { sourceImage: 'projects/example-project/global/images/w' } }],
+              networkInterfaces: [{ subnetwork: `projects/${PROJECT}/regions/us-central1/subnetworks/workers` }],
+              serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+              scheduling: { provisioningModel: 'SPOT', preemptible: true, automaticRestart: false, onHostMaintenance: 'TERMINATE', instanceTerminationAction: 'DELETE' },
+              shieldedInstanceConfig: { enableSecureBoot: true, enableVtpm: true, enableIntegrityMonitoring: true },
+              metadata: {
+                items: [
+                  { key: 'runner-count', value: isFast ? '4' : '1' },
+                  { key: 'worker-profile', value: isFast ? 'trusted-private-multi-runner' : 'trusted-private-one-job' },
+                  ...(isFast ? [{ key: 'worker-pool', value: 'fast' }] : []),
+                  { key: 'block-project-ssh-keys', value: 'true' },
+                  { key: 'enable-oslogin', value: 'true' },
+                  { key: 'serial-port-enable', value: 'false' },
+                ],
+              },
+            },
+          }];
+        },
+      },
+      project: PROJECT,
+      instanceTemplateName: DEFAULT_TPL,
+      workerServiceAccount: WORKER_SA,
+      workerServiceAccountUniqueId: WORKER_SA_ID,
+      brokerUrl: BROKER_URL,
+      repositoryOwner: OWNER,
+      repositoryName: REPO,
+      runnerZones: [ZONE],
+      runnerProfiles,
+      authenticate: async () => ({ verified: true }),
+      clock: () => now,
+    });
+  };
+  const callProv = async (prov, overrides = {}) => {
+    const body = {
+      project: PROJECT, repoOwner: OWNER, repoName: REPO,
+      allocationKey: alloc.key, token, name: alloc.name, zone: ZONE,
+      runId: '100', jobId: '201', runAttempt: '1', attempt: '1',
+      runnersPerVm: 4, bootstrapExpiresAtMs: now + 60000,
+      profileName: 'fast', instanceTemplateName: FAST_TPL,
+      ...overrides,
+    };
+    let status; let payload;
+    const res = { set() { return this; }, status(s) { status = s; return this; }, json(p) { payload = p; return this; } };
+    await prov.handle({ method: 'POST', rawBody: Buffer.from(JSON.stringify(body)), body }, res);
+    return { status, payload };
+  };
+  const namedMissingTpl = await callProv(makeProvWith({
+    poolEntry: {
+      name: alloc.name, token, state: 'submitting', zone: ZONE, project: PROJECT,
+      profileName: 'fast', bootstrapExpiresAtMs: now + 60000, creationStarted: false,
+    },
+  }));
+  assert.equal(namedMissingTpl.status, 409);
+
+  const explicitDefaultMismatch = await callProv(makeProvWith({
+    poolEntry: {
+      name: alloc.name, token, state: 'submitting', zone: ZONE, project: PROJECT,
+      profileName: 'default', instanceTemplateName: 'other-tpl',
+      bootstrapExpiresAtMs: now + 60000, creationStarted: false,
+    },
+  }), { runnersPerVm: 1, profileName: 'default', instanceTemplateName: DEFAULT_TPL });
+  assert.equal(explicitDefaultMismatch.status, 409);
+
+  const crossProfileOverride = await callProv(makeProvWith({
+    poolEntry: {
+      name: alloc.name, token, state: 'submitting', zone: ZONE, project: PROJECT,
+      profileName: 'fast', instanceTemplateName: FAST_TPL,
+      bootstrapExpiresAtMs: now + 60000, creationStarted: false,
+    },
+  }), { profileName: 'fast', instanceTemplateName: DEFAULT_TPL });
+  assert.equal(crossProfileOverride.status, 412);
+
+  let capturedInsert = null;
+  const multiDefaultOk = await callProv(makeProvWith({
+    poolEntry: {
+      name: alloc.name, token, state: 'submitting', zone: ZONE, project: PROJECT,
+      profileName: 'default', instanceTemplateName: DEFAULT_TPL,
+      bootstrapExpiresAtMs: now + 60000, creationStarted: false,
+    },
+    onInsert: (args) => { capturedInsert = args; },
+  }), { runnersPerVm: 1, profileName: 'default', instanceTemplateName: DEFAULT_TPL });
+  assert.equal(multiDefaultOk.status, 200);
+  assert.equal(capturedInsert.instanceResource.labels['worker-pool'], 'default');
+
+  // 2) RS-137E08: retirement sameProfile rejects legacy-no-name vs explicit default,
+  // default-with-template vs default-without-template, and named-without-template.
+  const otherEv = makeJobEvent(202, ['self-hosted', 'gcp-fast']);
+  const otherAlloc = identity(otherEv);
+  const claimId = '88888888-8888-4888-8888-888888888888';
+  const expiredBootstrap = { version: 1, state: 'claimed', claimId, claimedAtMs: now - 10000, expiresAtMs: now - 1 };
+  const makeRetireCtrl = (entries) => {
+    const db = makeFirestore({
+      'provisioning_pools/global': { entries: JSON.stringify(entries) },
+      [`job_provisioning/${alloc.key}`]: { done: false, state: 'active', event: JSON.stringify(ev), bootstrap: JSON.stringify(expiredBootstrap) },
+      [`job_provisioning/${otherAlloc.key}`]: { done: false, state: 'active', event: JSON.stringify(otherEv) },
+    });
+    return createRetirementController({
+      firestore: db,
+      projectId: PROJECT,
+      repositoryOwner: OWNER,
+      repositoryName: REPO,
+      approvedQuiescence: true,
+      runnerAdapter: {
+        async listRunnerPage() { return { total_count: 0, runners: [] }; },
+      },
+      compute: {
+        async get() { throw { code: 5 }; },
+        async delete() {},
+      },
+      clock: () => now,
+    });
+  };
+  const sharedVmBase = {
+    name: alloc.name, vmName: alloc.name, zone: ZONE, project: PROJECT,
+    instanceId: '100', instanceCreationTimestamp: inc, runnersPerVm: 2,
+    state: 'active', token,
+  };
+  const legacyVsExplicitDefault = makeRetireCtrl({
+    [alloc.key]: { ...sharedVmBase, slotIndex: 0, bootstrapExpiresAtMs: now - 1, bootstrap: expiredBootstrap },
+    [otherAlloc.key]: { ...sharedVmBase, slotIndex: 1, profileName: 'default', instanceTemplateName: DEFAULT_TPL, token: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', bootstrapExpiresAtMs: now + 60000 },
+  });
+  const resLegacy = await legacyVsExplicitDefault.retireExpiredClaimed({
+    key: alloc.key, token, name: alloc.name, zone: ZONE, instanceId: '100', instanceCreationTimestamp: inc, project: PROJECT, claimId,
+  });
+  assert.equal(resLegacy.status, 'retired');
+
+  const namedNoTpl = makeRetireCtrl({
+    [alloc.key]: { ...sharedVmBase, slotIndex: 0, profileName: 'fast', bootstrapExpiresAtMs: now - 1, bootstrap: expiredBootstrap },
+    [otherAlloc.key]: { ...sharedVmBase, slotIndex: 1, profileName: 'fast', token: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', bootstrapExpiresAtMs: now + 60000 },
+  });
+  const resNamedNoTpl = await namedNoTpl.retireExpiredClaimed({
+    key: alloc.key, token, name: alloc.name, zone: ZONE, instanceId: '100', instanceCreationTimestamp: inc, project: PROJECT, claimId,
+  });
+  assert.equal(resNamedNoTpl.status, 'retired');
+
+  // 3) RS-C8775D: capacity accounting for missing worker-pool label (untracked vs tracked)
+  // and invalid worker-pool label / named entry missing instanceTemplateName.
+  const makeCapCoord = (entries, liveInstances, targetLimit = 1) => {
+    const db = makeFirestore({ 'provisioning_pools/global': { entries: JSON.stringify(entries) } });
+    return coordinator({
+      firestore: db,
+      compute: {
+        async *aggregatedListAsync() {
+          yield [`zones/${ZONE}`, { instances: liveInstances }];
+        },
+      },
+      project: PROJECT,
+      zone: ZONE,
+      limit: targetLimit,
+      runnersPerVm: 1,
+      runnerProfiles: [{ ...FAST_PROFILE, maxRunnerVms: targetLimit }, { ...HEAVY_PROFILE, maxRunnerVms: targetLimit }],
+      instanceTemplateName: DEFAULT_TPL,
+      resolveProfile: (e) => e.labels.includes('gcp-heavy') ? { ...HEAVY_PROFILE, maxRunnerVms: targetLimit } : { ...FAST_PROFILE, maxRunnerVms: targetLimit },
+      workerServiceAccountEmail: WORKER_SA,
+      workerServiceAccountUniqueId: WORKER_SA_ID,
+      brokerUrl: BROKER_URL,
+      clock: () => now,
+      createBuild: async () => ({ metadata: { build: { id: 'b-1', projectId: PROJECT } } }),
+    });
+  };
+  // Untracked VM missing worker-pool label must charge named 'fast' profile conservatively.
+  assert.equal(await makeCapCoord({}, [{ id: '99', name: 'unlabeled-vm', creationTimestamp: inc, status: 'RUNNING', labels: { purpose: 'github-runner' } }]).provision(ev), 'capacity');
+  // Unlabeled live VM tracked as 'heavy' must charge 'heavy' (not 'fast').
+  const trackedHeavyEntries = {
+    'h1': { name: 'heavy-vm', zone: ZONE, project: PROJECT, state: 'active', token: 'c'.repeat(32), profileName: 'heavy', instanceTemplateName: HEAVY_TPL, runnersPerVm: 1 },
+  };
+  const fastReserved = await makeCapCoord(trackedHeavyEntries, [{ id: '98', name: 'heavy-vm', creationTimestamp: inc, status: 'RUNNING', labels: { purpose: 'github-runner' } }]).provision(ev);
+  assert.equal(fastReserved, 'pending');
+  const heavyBlocked = await makeCapCoord(trackedHeavyEntries, [{ id: '98', name: 'heavy-vm', creationTimestamp: inc, status: 'RUNNING', labels: { purpose: 'github-runner' } }]).provision(makeJobEvent(203, ['self-hosted', 'gcp-heavy']));
+  assert.equal(heavyBlocked, 'capacity');
+  // Named entry missing instanceTemplateName charges conservatively against every profile.
+  const badNamedEntry = {
+    'x1': { name: 'bad-named-vm', zone: ZONE, project: PROJECT, state: 'active', token: 'd'.repeat(32), profileName: 'heavy', runnersPerVm: 1 },
+  };
+  assert.equal(await makeCapCoord(badNamedEntry, []).provision(ev), 'capacity');
+
+  // 4) RS-168398: waiting-recovery wraps cleanly with saturated heavy profile and fails closed on null resolveProfile.
+  const heavyEv1 = makeJobEvent(301, ['self-hosted', 'gcp-heavy']);
+  const heavyEv2 = makeJobEvent(302, ['self-hosted', 'gcp-heavy']);
+  const fastEv1 = makeJobEvent(303, ['self-hosted', 'gcp-fast']);
+  const nullEv1 = makeJobEvent(304, ['self-hosted', 'unknown-route']);
+  const docs = {
+    [`job_provisioning/${identity(heavyEv1).key}`]: { state: 'waiting', done: false, event: JSON.stringify(heavyEv1) },
+    [`job_provisioning/${identity(heavyEv2).key}`]: { state: 'waiting', done: false, event: JSON.stringify(heavyEv2) },
+    [`job_provisioning/${identity(fastEv1).key}`]: { state: 'waiting', done: false, event: JSON.stringify(fastEv1) },
+    [`job_provisioning/${identity(nullEv1).key}`]: { state: 'waiting', done: false, event: JSON.stringify(nullEv1) },
+  };
+  const dbW = makeFirestore(docs);
+  const attempted = [];
+  const wr = createWaitingRecovery({
+    firestore: dbW,
+    configured: true,
+    batchSize: 2,
+    maxPages: 5,
+    isEligible: async () => true,
+    resolveProfile: (e) => {
+      if (e.labels.includes('gcp-heavy')) return HEAVY_PROFILE;
+      if (e.labels.includes('gcp-fast')) return FAST_PROFILE;
+      return null;
+    },
+    provisioning: {
+      async provision(e) {
+        attempted.push(e.job_id);
+        return e.labels.includes('gcp-heavy') ? 'capacity' : 'reserved';
+      },
+    },
+  });
+  const wrRes = await wr.recoverWaiting();
+  assert.equal(wrRes.status, 'completed');
+  assert.ok(attempted.includes('303'), 'fast job must dispatch even when heavy is saturated');
+  assert.equal(wrRes.failures, 1, 'null resolveProfile must fail closed');
+});
