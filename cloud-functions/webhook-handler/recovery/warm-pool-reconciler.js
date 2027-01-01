@@ -164,28 +164,43 @@ function readPool(doc) {
   return entries;
 }
 
-function validWarmInstanceMetadata(vm, entry, configuredBrokerUrl) {
-  if (!object(vm) || !Array.isArray(vm.metadata?.items)) return false;
+function validWarmInstanceMetadata(vm, entry, expectedConfig) {
+  if (!object(vm) || !Array.isArray(vm.metadata?.items) || !object(expectedConfig)) return false;
   const items = vm.metadata.items;
   if (items.some(it => !it || typeof it.key !== 'string' || typeof it.value !== 'string') ||
       new Set(items.map(it => it.key)).size !== items.length) return false;
   const meta = Object.fromEntries(items.map(it => [it.key, it.value]));
   const expectedPool = normalizeProfileName(entry.profileName);
   const actualPool = meta['worker-pool'] || DEFAULT_PROFILE_NAME;
-  const expectedBrokerUrl = configuredBrokerUrl || entry.brokerUrl;
-  if (typeof expectedBrokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(expectedBrokerUrl) ||
-      (configuredBrokerUrl && entry.brokerUrl !== undefined && entry.brokerUrl !== configuredBrokerUrl)) {
+  const { project, brokerUrl: configuredBrokerUrl, workerServiceAccountEmail, workerServiceAccountUniqueId } = expectedConfig;
+  if (typeof project !== 'string' || !project || entry.project !== project) return false;
+  if (typeof configuredBrokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(configuredBrokerUrl) ||
+      entry.brokerUrl !== configuredBrokerUrl) {
+    return false;
+  }
+  if (typeof workerServiceAccountEmail !== 'string' || !workerServiceAccountEmail ||
+      entry.workerServiceAccountEmail !== workerServiceAccountEmail ||
+      typeof workerServiceAccountUniqueId !== 'string' || !workerServiceAccountUniqueId ||
+      entry.workerServiceAccountUniqueId !== workerServiceAccountUniqueId) {
+    return false;
+  }
+  if (!Array.isArray(vm.serviceAccounts) || vm.serviceAccounts.length !== 1 ||
+      vm.serviceAccounts[0]?.email !== workerServiceAccountEmail) {
+    return false;
+  }
+  const zoneStr = typeof vm.zone === 'string' ? vm.zone : '';
+  const zoneMatch = /(?:^|\/projects\/([^/]+)\/zones\/)([^/]+)$/.exec(zoneStr);
+  if (!zoneMatch || (zoneMatch[1] !== undefined && zoneMatch[1] !== project) || zoneMatch[2] !== entry.zone) {
     return false;
   }
   const effectiveRunners = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm >= 1 ? entry.runnersPerVm : 1;
   const expectedWorkerProfile = effectiveRunners === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
   return vm.name === entry.name &&
-    vm.zone?.split('/').pop() === entry.zone &&
     vm.labels?.purpose === 'github-runner' &&
     meta['warm-standby'] === 'true' &&
     meta['warm-anchor-id'] === entry.warmAnchorId &&
     meta['vm-id'] === entry.name &&
-    meta['allocation-broker-url'] === expectedBrokerUrl &&
+    meta['allocation-broker-url'] === configuredBrokerUrl &&
     meta['worker-profile'] === expectedWorkerProfile &&
     meta['runner-count'] === String(effectiveRunners) &&
     actualPool === expectedPool &&
@@ -330,7 +345,8 @@ function createWarmPoolReconciler({
       return { status: 'preserved' };
     }
     const vm = observed.vm;
-    if (vm?.status !== 'RUNNING' || !validWarmInstanceMetadata(vm, entry, brokerUrl) ||
+    if (vm?.status !== 'RUNNING' ||
+        !validWarmInstanceMetadata(vm, entry, { project, brokerUrl, workerServiceAccountEmail, workerServiceAccountUniqueId }) ||
         !/^[1-9][0-9]*$/.test(String(vm.id || '')) ||
         typeof vm.creationTimestamp !== 'string' || !vm.creationTimestamp) {
       return { status: 'preserved' };
@@ -376,7 +392,7 @@ function createWarmPoolReconciler({
     const observed = await inspectVm(fenced);
     if (observed.kind === 'unknown') return { status: 'preserved' };
     if (observed.kind === 'live') {
-      if (!validWarmInstanceMetadata(observed.vm, fenced, brokerUrl) ||
+      if (!validWarmInstanceMetadata(observed.vm, fenced, { project, brokerUrl, workerServiceAccountEmail, workerServiceAccountUniqueId }) ||
           (fenced.instanceId !== undefined && String(observed.vm.id) !== fenced.instanceId) ||
           (fenced.instanceCreationTimestamp !== undefined && observed.vm.creationTimestamp !== fenced.instanceCreationTimestamp)) {
         return { status: 'preserved' };

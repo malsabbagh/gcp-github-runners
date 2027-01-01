@@ -8,7 +8,7 @@ const {isMultiRunnerEntry, DEFAULT_PROFILE_NAME, normalizeProfileName} = require
 // Cleanup/worker identities cannot supply their own provider or state objects.
 // All durable writes use the existing allocation pool and job record.
 function createRetirementController({firestore, compute, runnerAdapter, projectId, repositoryOwner, repositoryName,
-                                     allowedRepositories, brokerUrl,
+                                     allowedRepositories, brokerUrl, workerServiceAccountEmail, workerServiceAccountUniqueId,
                                      poolDocument = 'provisioning_pools/global', approvedQuiescence = false,
                                      workerStopQualified = false, absentRunnerGraceMs = 60000,
                                      unresponsiveDrainGraceMs = 5 * 60 * 1000, clock = Date.now}) {
@@ -136,9 +136,18 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (entry.warmStandby !== true ||
         typeof entry.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(entry.warmAnchorId) ||
         typeof entry.name !== 'string' || !entry.name.startsWith('warm-')) return false;
-    const expectedBrokerUrl = brokerUrl || entry.brokerUrl;
-    if (typeof expectedBrokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(expectedBrokerUrl) ||
-        (brokerUrl && entry.brokerUrl !== undefined && entry.brokerUrl !== brokerUrl)) return false;
+    if (entry.project !== projectId) return false;
+    if (typeof brokerUrl !== 'string' || !/^https:\/\/[^\s?#]+$/.test(brokerUrl) ||
+        entry.brokerUrl !== brokerUrl) return false;
+    if (typeof workerServiceAccountEmail !== 'string' || !workerServiceAccountEmail ||
+        entry.workerServiceAccountEmail !== workerServiceAccountEmail ||
+        typeof workerServiceAccountUniqueId !== 'string' || !workerServiceAccountUniqueId ||
+        entry.workerServiceAccountUniqueId !== workerServiceAccountUniqueId) return false;
+    if (!Array.isArray(vm.serviceAccounts) || vm.serviceAccounts.length !== 1 ||
+        vm.serviceAccounts[0]?.email !== workerServiceAccountEmail) return false;
+    const zoneStr = typeof vm.zone === 'string' ? vm.zone : '';
+    const zoneMatch = /(?:^|\/projects\/([^/]+)\/zones\/)([^/]+)$/.exec(zoneStr);
+    if (!zoneMatch || (zoneMatch[1] !== undefined && zoneMatch[1] !== projectId) || zoneMatch[2] !== entry.zone) return false;
     const effectiveRepo = repo || (typeof entry.repoOwner === 'string' && typeof entry.repoName === 'string'
       ? {repositoryOwner: entry.repoOwner, repositoryName: entry.repoName}
       : null);
@@ -148,13 +157,12 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     const effectiveRunners = Number.isSafeInteger(entry.runnersPerVm) && entry.runnersPerVm >= 1 ? entry.runnersPerVm : 1;
     const expectedWorkerProfile = effectiveRunners === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
     return vm.name === entry.name &&
-      vm.zone?.split('/').pop() === entry.zone &&
       vm.labels?.purpose === 'github-runner' &&
       (metadata['worker-pool'] || DEFAULT_PROFILE_NAME) === normalizeProfileName(entry.profileName) &&
       metadata['warm-standby'] === 'true' &&
       metadata['warm-anchor-id'] === entry.warmAnchorId &&
       metadata['vm-id'] === entry.name &&
-      metadata['allocation-broker-url'] === expectedBrokerUrl &&
+      metadata['allocation-broker-url'] === brokerUrl &&
       metadata['worker-profile'] === expectedWorkerProfile &&
       metadata['runner-count'] === String(effectiveRunners);
   }

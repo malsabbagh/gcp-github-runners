@@ -146,6 +146,8 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries,
     brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
+    workerServiceAccountEmail: infrastructureConfig.WORKER_SERVICE_ACCOUNT,
+    workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
     approvedQuiescence,workerStopQualified });
   const association = createActualJobAssociation({ firestore, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries });

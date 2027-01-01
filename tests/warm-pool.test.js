@@ -705,7 +705,11 @@ test('coordinator warm slot claim enforces 5-tuple isolation, emits warm/cold te
       deregisterOwnedRunner: async () => ({ status: 'absent' }),
     },
     projectId: PROJECT, repositoryOwner: OWNER, repositoryName: REPO,
-    allowedRepositories: [allowedRepo(), repo2], approvedQuiescence: true, workerStopQualified: true,
+    allowedRepositories: [allowedRepo(), repo2],
+    brokerUrl: BROKER_URL,
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    approvedQuiescence: true, workerStopQualified: true,
   });
   const retiredSlot = await retirement.retireAllocation({
     key: key0, token: entry0.token, name: warmName, zone: ZONE, project: PROJECT,
@@ -850,13 +854,15 @@ test('controller-runtime routes /management/reconcileWarmPool and warm-pool-reco
           name: n1, vmName: n1, warmStandby: true, warmAnchor: true, warmAnchorId: a1, token: randomUUID(),
           state: 'pending', zone: ZONE, project: PROJECT, repoOwner: OWNER, repoName: REPO,
           repositoryId: REPO_ID, installationId: INSTALL_ID, profileName: 'fast', instanceTemplateName: FAST_TPL,
-          runnersPerVm: 4, creationStarted: true,
+          runnersPerVm: 4, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, creationStarted: true,
         },
         [a2]: {
           name: n2, vmName: n2, warmStandby: true, warmAnchor: true, warmAnchorId: a2, token: randomUUID(),
           state: 'warm_idle', zone: ZONE, project: PROJECT, repoOwner: OWNER, repoName: REPO,
           repositoryId: REPO_ID, installationId: INSTALL_ID, profileName: 'fast', instanceTemplateName: FAST_TPL,
-          runnersPerVm: 4, creationStarted: true, instanceId: '9002', instanceCreationTimestamp: '2026-10-05T13:00:00.000Z',
+          runnersPerVm: 4, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, creationStarted: true, instanceId: '9002', instanceCreationTimestamp: '2026-10-05T13:00:00.000Z',
         },
       }),
     },
@@ -988,7 +994,8 @@ test('controller-runtime routes /management/reconcileWarmPool and warm-pool-reco
           name: stickyName, vmName: stickyName, warmStandby: true, warmAnchor: true, warmAnchorId: stickyAnchor,
           token: randomUUID(), state: 'warm_idle', zone: ZONE, project: PROJECT, repoOwner: OWNER, repoName: REPO,
           repositoryId: REPO_ID, installationId: INSTALL_ID, profileName: 'fast', instanceTemplateName: FAST_TPL,
-          runnersPerVm: 4, instanceId: '9011',
+          runnersPerVm: 4, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, instanceId: '9011',
         },
       }),
     },
@@ -1044,7 +1051,8 @@ test('controller-runtime routes /management/reconcileWarmPool and warm-pool-reco
           name: stickyName, vmName: stickyName, warmStandby: true, warmAnchor: true, warmAnchorId: stickyAnchor,
           token: randomUUID(), state: 'warm_idle', zone: ZONE, project: PROJECT, repoOwner: OWNER, repoName: REPO,
           repositoryId: REPO_ID, installationId: INSTALL_ID, profileName: 'fast', instanceTemplateName: FAST_TPL,
-          runnersPerVm: 4, instanceId: '9011',
+          runnersPerVm: 4, workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+          brokerUrl: BROKER_URL, instanceId: '9011',
         },
       }),
     },
@@ -1140,7 +1148,7 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
     ...entryOverrides,
   });
 
-  const runRetire = async ({ entry, vm, configuredBrokerUrl }) => {
+  const runRetire = async ({ entry, vm, configuredBrokerUrl, configuredSaEmail = WORKER_SA, configuredSaUid = WORKER_UID }) => {
     const siblingKey = '8'.repeat(64);
     const db = makeFirestore({
       'provisioning_pools/global': {
@@ -1164,6 +1172,8 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
       projectId: PROJECT, repositoryOwner: OWNER, repositoryName: REPO,
       allowedRepositories: [allowedRepo()],
       ...(configuredBrokerUrl !== undefined ? { brokerUrl: configuredBrokerUrl } : {}),
+      ...(configuredSaEmail ? { workerServiceAccountEmail: configuredSaEmail } : {}),
+      ...(configuredSaUid ? { workerServiceAccountUniqueId: configuredSaUid } : {}),
       approvedQuiescence: true, workerStopQualified: true,
     });
     return retirement.retireAllocation({
@@ -1172,7 +1182,7 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
     });
   };
 
-  // Matching configured brokerUrl and metadata passes.
+  // Matching configured brokerUrl, project, worker SA, and metadata passes.
   assert.equal((await runRetire({
     entry: makeEntry(),
     vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
@@ -1186,10 +1196,11 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
     configuredBrokerUrl: BROKER_URL,
   })).status, 'preserved');
 
-  // Mismatched allocation-broker-url metadata vs entry.brokerUrl is rejected.
+  // Mismatched allocation-broker-url metadata vs configured brokerUrl is rejected.
   assert.equal((await runRetire({
     entry: makeEntry(),
     vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: 'https://evil.example.invalid/bootstrap' }),
+    configuredBrokerUrl: BROKER_URL,
   })).status, 'preserved');
 
   // Mismatched entry.brokerUrl vs configured brokerUrl is rejected.
@@ -1199,14 +1210,62 @@ test('RS-B86417: retirement validWarmMetadata enforces allocation-broker-url aga
     configuredBrokerUrl: BROKER_URL,
   })).status, 'preserved');
 
-  // Non-HTTPS or missing brokerUrl is rejected.
+  // RS-DD8DB1 / RS-32C691: omitting configured brokerUrl fails closed even when entry.brokerUrl is set.
+  assert.equal((await runRetire({
+    entry: makeEntry({ brokerUrl: BROKER_URL }),
+    vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: undefined,
+  })).status, 'preserved');
+
+  // Non-HTTPS or missing entry brokerUrl is rejected.
   assert.equal((await runRetire({
     entry: makeEntry({ brokerUrl: undefined }),
     vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: 'http://insecure.example.invalid/bootstrap' }),
+    configuredBrokerUrl: 'http://insecure.example.invalid/bootstrap',
   })).status, 'preserved');
   assert.equal((await runRetire({
     entry: makeEntry({ brokerUrl: undefined }),
     vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: BROKER_URL,
+  })).status, 'preserved');
+
+  // RS-DD8DB1: mismatched project, zone project URL, worker SA email/uniqueId, or vm.serviceAccounts are rejected.
+  assert.equal((await runRetire({
+    entry: makeEntry({ workerServiceAccountEmail: `wrong@${PROJECT}.iam.gserviceaccount.com` }),
+    vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: BROKER_URL,
+  })).status, 'preserved');
+  assert.equal((await runRetire({
+    entry: makeEntry({ workerServiceAccountUniqueId: '999999999999999999999' }),
+    vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: BROKER_URL,
+  })).status, 'preserved');
+  assert.equal((await runRetire({
+    entry: makeEntry(),
+    vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: BROKER_URL,
+    configuredSaEmail: null,
+  })).status, 'preserved');
+  assert.equal((await runRetire({
+    entry: makeEntry(),
+    vm: {
+      ...makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+      serviceAccounts: [{ email: `attacker@${PROJECT}.iam.gserviceaccount.com`, scopes: [] }],
+    },
+    configuredBrokerUrl: BROKER_URL,
+  })).status, 'preserved');
+  assert.equal((await runRetire({
+    entry: makeEntry(),
+    vm: {
+      ...makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+      zone: `https://www.googleapis.com/compute/v1/projects/other-project/zones/${ZONE}`,
+    },
+    configuredBrokerUrl: BROKER_URL,
+  })).status, 'preserved');
+  assert.equal((await runRetire({
+    entry: makeEntry({ project: 'other-project' }),
+    vm: makeWarmVm({ name: warmName, warmAnchorId, id: vmBase.id, brokerUrl: BROKER_URL }),
+    configuredBrokerUrl: BROKER_URL,
   })).status, 'preserved');
 });
 
@@ -1219,6 +1278,7 @@ test('RS-24D287 / RS-FD444A / RS-BB116C: reconciler validates brokerUrl/worker-p
     token: randomUUID(), state: 'pending', zone: ZONE, project: PROJECT,
     repoOwner: OWNER, repoName: REPO, repositoryId: REPO_ID, installationId: INSTALL_ID,
     profileName: 'fast', instanceTemplateName: FAST_TPL, runnersPerVm: 4,
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
     brokerUrl: BROKER_URL, creationStarted: true,
     ...overrides,
   });
@@ -1364,5 +1424,133 @@ test('RS-B26F07 / RS-BB116C: coordinator refuses warm anchor with mismatched pro
     assert.equal(await prov.provision(ev), 'pending');
     assert.equal(coldBoots, 1);
     assert.ok(makePool(db)[warmAnchorId]); // Mismatched warm anchor was NOT claimed or overwritten!
+  }
+});
+
+test('RS-102B47 / RS-DD8DB1 / RS-32C691 / RS-BB116C: strict reconciler config checks, stale live inventory, and releaseAbsentAnchor token fence', async () => {
+  const now = Date.parse('2026-10-05T15:00:00Z');
+  const anchorId = 'd'.repeat(64);
+  const vmName = `warm-fast-${anchorId.slice(0, 16)}`;
+  const baseAnchor = (overrides = {}) => ({
+    name: vmName, vmName, warmStandby: true, warmAnchor: true, warmAnchorId: anchorId,
+    token: randomUUID(), state: 'pending', zone: ZONE, project: PROJECT,
+    repoOwner: OWNER, repoName: REPO, repositoryId: REPO_ID, appId: APP_ID, installationId: INSTALL_ID,
+    profileName: 'fast', instanceTemplateName: FAST_TPL, runnersPerVm: 4,
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL, creationStarted: true,
+    ...overrides,
+  });
+
+  // RS-102B47 / RS-DD8DB1: reconciler fails closed when configured brokerUrl is omitted,
+  // or when entry.project, worker SA email/uniqueId, vm.serviceAccounts, or vm.zone project mismatches.
+  const badCases = [
+    { entryOverrides: {}, vmOverrides: {}, configOverrides: { brokerUrl: undefined } },
+    { entryOverrides: { project: 'other-project' }, vmOverrides: {}, configOverrides: {} },
+    { entryOverrides: { workerServiceAccountEmail: `wrong@${PROJECT}.iam.gserviceaccount.com` }, vmOverrides: {}, configOverrides: {} },
+    { entryOverrides: { workerServiceAccountUniqueId: '999999999999999999999' }, vmOverrides: {}, configOverrides: {} },
+    { entryOverrides: {}, vmOverrides: { serviceAccounts: [{ email: `wrong@${PROJECT}.iam.gserviceaccount.com`, scopes: [] }] }, configOverrides: {} },
+    { entryOverrides: {}, vmOverrides: { serviceAccounts: [] }, configOverrides: {} },
+    { entryOverrides: {}, vmOverrides: { zone: `https://www.googleapis.com/compute/v1/projects/other-project/zones/${ZONE}` }, configOverrides: {} },
+    { entryOverrides: { brokerUrl: undefined }, vmOverrides: {}, configOverrides: {} },
+  ];
+  for (const { entryOverrides, vmOverrides, configOverrides } of badCases) {
+    const db = makeFirestore({
+      'provisioning_pools/global': { entries: JSON.stringify({ [anchorId]: baseAnchor(entryOverrides) }) },
+    });
+    const vm = { ...makeWarmVm({ name: vmName, warmAnchorId: anchorId, id: '9901' }), ...vmOverrides };
+    const rec = createWarmPoolReconciler({
+      firestore: db,
+      compute: { get: async () => [vm], delete: async () => { throw new Error('must not delete'); } },
+      createWarmVm: async () => ({}),
+      project: PROJECT, zone: ZONE, allowedRepositories: [allowedRepo()],
+      runnerProfiles: [fastProfile({ minWarmVms: 1, maxRunnerVms: 1 })],
+      workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+      ...configOverrides,
+      clock: () => now, logger: () => {}, enabled: true, approvedQuiescence: true,
+    });
+    assert.equal((await rec.reconcileWarmPools()).hydrated, 0);
+    assert.equal(makePool(db)[anchorId].state, 'pending');
+  }
+
+  // RS-BB116C: releaseAbsentAnchor preserves a replacement anchor if token changed before tx commit.
+  const origToken = randomUUID();
+  const replacementToken = randomUUID();
+  const baseDb = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [anchorId]: baseAnchor({ token: origToken, state: 'warm_idle', instanceId: '9902', instanceCreationTimestamp: '2026-10-05T13:00:00.000Z' }),
+      }),
+    },
+  });
+  let replaced = false;
+  const tokenRaceDb = {
+    doc: baseDb.doc,
+    collection: baseDb.collection,
+    async runTransaction(fn) {
+      if (!replaced) {
+        replaced = true;
+        const cur = makePool(baseDb);
+        cur[anchorId] = { ...cur[anchorId], token: replacementToken };
+        await baseDb.doc('provisioning_pools/global').set({ entries: JSON.stringify(cur) });
+      }
+      return baseDb.runTransaction(fn);
+    },
+  };
+  const absentRec = createWarmPoolReconciler({
+    firestore: tokenRaceDb,
+    compute: { get: async () => { throw Object.assign(new Error('nf'), { code: 5 }); } },
+    createWarmVm: async () => ({}),
+    project: PROJECT, zone: ZONE, allowedRepositories: [allowedRepo()],
+    runnerProfiles: [fastProfile({ minWarmVms: 1, maxRunnerVms: 1 })],
+    workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID, brokerUrl: BROKER_URL,
+    clock: () => now, logger: () => {}, enabled: true, approvedQuiescence: true,
+  });
+  assert.equal((await absentRec.reconcileWarmPools()).expired, 0);
+  assert.equal(makePool(baseDb)[anchorId].token, replacementToken);
+
+  // RS-32C691 / RS-C9DBCF: coordinator rejects warm_idle anchor when live inventory id/creationTimestamp
+  // differs or when warmAnchorId does not match the pool entry key.
+  const profile = fastProfile({ maxRunnerVms: 2 });
+  const ev = {
+    repo_owner: OWNER, repo_name: REPO, run_id: '710', job_id: '810',
+    run_attempt: '1', action: 'queued', verifiedWebhook: true, labels: ['self-hosted', 'gcp-fast'],
+  };
+  for (const [entryKey, entryOverrides, vmOverrides] of [
+    [anchorId, {}, { id: '9998' }],
+    [anchorId, {}, { creationTimestamp: '2026-10-05T14:00:00.000Z' }],
+    ['e'.repeat(64), {}, {}],
+  ]) {
+    const db = makeFirestore({
+      'provisioning_pools/global': {
+        entries: JSON.stringify({
+          [entryKey]: baseAnchor({
+            state: 'warm_idle',
+            consumedSlotIndices: [],
+            instanceId: '9903',
+            instanceCreationTimestamp: '2026-10-05T13:00:00.000Z',
+            ...entryOverrides,
+          }),
+        }),
+      },
+    });
+    const vm = makeWarmVm({ name: vmName, warmAnchorId: anchorId, id: '9903', creationTimestamp: '2026-10-05T13:00:00.000Z', ...vmOverrides });
+    let coldBoots = 0;
+    const prov = coordinator({
+      firestore: db,
+      compute: { async *aggregatedListAsync() { yield [`zones/${ZONE}`, { instances: [vm] }]; } },
+      project: PROJECT, zone: ZONE, limit: 1, runnersPerVm: 1,
+      instanceTemplateName: DEFAULT_TPL,
+      allowedRepositories: [allowedRepo()],
+      runnerProfiles: [profile],
+      resolveProfile: () => profile,
+      workerServiceAccountEmail: WORKER_SA, workerServiceAccountUniqueId: WORKER_UID,
+      brokerUrl: BROKER_URL,
+      clock: () => now,
+      logger: () => {},
+      createBuild: async () => { coldBoots++; return { metadata: { build: { id: 'cold-fallback-2' } } }; },
+    });
+    assert.equal(await prov.provision(ev), 'pending');
+    assert.equal(coldBoots, 1);
+    assert.ok(makePool(db)[entryKey]); // Stale/mismatched warm anchor was NOT claimed or deleted!
   }
 });

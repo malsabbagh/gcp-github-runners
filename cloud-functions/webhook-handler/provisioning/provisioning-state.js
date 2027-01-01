@@ -105,9 +105,10 @@ function findWarmStandbySlot(entries, live, runnersPerVm, tenant, targetProfile,
     if (!liveInfo) continue;
     const rows = groups.get(vmKey);
     // Strict 5-tuple isolation: (repositoryId, installationId, profileName, instanceTemplateName, warmStandby: true)
-    if (rows.some(([, e]) =>
+    if (rows.some(([entryKey, e]) =>
         e.warmStandby !== true ||
         typeof e.warmAnchorId !== 'string' || !/^[a-f0-9]{64}$/.test(e.warmAnchorId) ||
+        (e.warmAnchor === true && e.warmAnchorId !== entryKey) ||
         typeof e.name !== 'string' || !e.name.startsWith('warm-') ||
         e.repositoryId !== tenant.repositoryId ||
         e.installationId !== tenant.installationId ||

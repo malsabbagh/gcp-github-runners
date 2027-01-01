@@ -16,7 +16,7 @@
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "5e8387f7d59507f5a6d67edf51cf2ca3c2c54705214a2cc177c0e62f4430a078"
+      "sha256": "92854f423b9926246c175b995cd607b50ec7db7f429d6a86b16a87b59106e39a"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -76,7 +76,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/provisioning/provisioning-state.js",
-      "sha256": "fdac40623ced90dc9c2127ea05302c99dedf85bb5c2683aabff5b18a86d44cbb"
+      "sha256": "32a6d73bb26b00e250e4f405bc4275f4980e6fe5f13f71fdb62d169878b0e485"
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/allocation-recovery.js",
@@ -92,11 +92,11 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/warm-pool-reconciler.js",
-      "sha256": "35cb31a2c6cf38c136e3841e1b7951ae4b45799f01321941efa7b7b8fa864d4e"
+      "sha256": "2535c4068f479f0f8b382dd3164ddab6755418f965145f51f089a70288431093"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/controller-profile.js",
-      "sha256": "fdb99571a9dedbe51c3d295d8030189b032e1ed487596203f30f3f4432589e7d"
+      "sha256": "043d5568a41140a1c373bf5d44964f904c3b41bcabd0d3d5a994a9cb6b3e35e1"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/controller-runtime.js",
