@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/management.py'
-STATUSES = ('preserved', 'intent_recorded', 'retired', 'orphan_reconciled', 'hydrated',
+STATUSES = ('preserved', 'intent_recorded', 'retired', 'slot_retired', 'orphan_reconciled', 'hydrated',
             'released', 'absent', 'dispatched', 'acknowledged', 'completed', 'reconciled', 'disabled', 'denied')
 CANARY = 'synthetic-response-detail-must-not-be-printed'
 

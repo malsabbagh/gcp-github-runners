@@ -111,6 +111,19 @@ def private_marker(name, value, directory=None):
         os.close(dir_fd)
 
 
+def _runner_copy_fn(base_dir):
+    def copy_file(src, dst):
+        rel_parts = Path(src).relative_to(base_dir).parts
+        if rel_parts and rel_parts[0] in ('bin', 'externals'):
+            try:
+                os.link(src, dst)
+                return dst
+            except OSError:
+                pass
+        return shutil.copy2(src, dst)
+    return copy_file
+
+
 def prepare_slot_dirs(base_state, base_runner, slot_index):
     slots_root = base_state / 'slots'
     if slots_root.is_symlink():
@@ -131,7 +144,8 @@ def prepare_slot_dirs(base_state, base_runner, slot_index):
     slot_runner_dir = slot_state / 'runner'
     if slot_runner_dir.is_symlink() or slot_runner_dir.exists():
         fail()
-    shutil.copytree(base_runner.parent, slot_runner_dir, symlinks=False)
+    shutil.copytree(base_runner.parent, slot_runner_dir, symlinks=False,
+                    copy_function=_runner_copy_fn(base_runner.parent))
     slot_runner = slot_runner_dir / 'run.sh'
     if slot_runner.is_symlink() or not slot_runner.is_file():
         fail()
@@ -181,6 +195,29 @@ def prepare_slot_toolcache(slot_state, base_toolcache):
     if not _safe_owned_dir(slot_toolcache):
         fail()
     return slot_toolcache
+
+
+def cleanup_slot_mutable_dirs(slot_state):
+    for name in ('_work', 'tmp'):
+        target = slot_state / name
+        if target.is_symlink() or not target.exists():
+            continue
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def read_worker_pool():
+    try:
+        raw = metadata('instance/attributes/worker-pool')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return 'default'
+        fail()
+    if not raw:
+        return 'default'
+    if not isinstance(raw, str) or not re.fullmatch(r'default|[a-z][a-z0-9-]{1,15}', raw):
+        fail()
+    return raw
 
 
 def prepare_slot_tmp_dir(slot_state):
@@ -318,6 +355,10 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
                 assigned_owner.lower() != vm_repo_owner.lower() or \
                 assigned_name.lower() != vm_repo_name.lower():
             fail()
+        vm_worker_pool = read_worker_pool()
+        assigned_pool = assigned.get('profileName') or 'default'
+        if not isinstance(assigned_pool, str) or assigned_pool != vm_worker_pool:
+            fail()
         deadline = int(number(str(assigned['bootstrapExpiresAtMs'])))
         now_ms = int(time.time() * 1000)
         if not now_ms < deadline <= now_ms + 900000:
@@ -410,8 +451,11 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     worker = {**body, 'runnerId': result['runnerId'], 'runnerName': result['runnerName'],
         'incarnation': result['incarnation']}
     if is_multi:
-        control.supervise(worker, child, broker_url, metadata, bounded,
-            opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+        try:
+            control.supervise(worker, child, broker_url, metadata, bounded,
+                opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+        finally:
+            cleanup_slot_mutable_dirs(slot_state)
     else:
         control.supervise(worker, child, broker_url, metadata, bounded,
             opener, marker)

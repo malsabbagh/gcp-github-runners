@@ -34,6 +34,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
           reservationToken: assignment.reservationToken, repositoryOwner: assignment.repositoryOwner,
           repositoryName: assignment.repositoryName, runId: assignment.runId,
           jobId: assignment.jobId, attempt: assignment.attempt, slotIndex: assignment.slotIndex,
+          ...(assignment.profileName ? { profileName: assignment.profileName } : {}),
           bootstrapExpiresAtMs: assignment.bootstrapExpiresAtMs };
       } catch (error) {
         return { ok: false, code: redactedBootstrapCode(error) };
@@ -91,6 +92,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
             event: 'bootstrap_issued',
             allocationId: request.allocationKey,
             zone: claimed.zone,
+            profileName: claimed.profileName || 'default',
             runnersPerVm: claimed.runnersPerVm || 1,
             slotIndex: claimed.slotIndex || 0,
             ...(originMs === null ? {} : { queueToBootstrapMs: Math.max(0, issuedAtMs - originMs) }),

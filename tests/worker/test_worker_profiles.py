@@ -1,0 +1,240 @@
+"""Unit tests for multi-profile worker startup hardlinking, pool checks, and slot cleanup."""
+import importlib.util
+import json
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+WORKER_PATH = Path(__file__).resolve().parents[2] / 'startup' / 'one-job-worker.py'
+
+
+def load_worker():
+    spec = importlib.util.spec_from_file_location('one_job_worker_profiles', WORKER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class WorkerProfileTests(unittest.TestCase):
+    def test_prepare_slot_dirs_hardlinks_bin_and_externals_and_copies_mutable_files(self):
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            runner_dir = base / 'runner'
+            (runner_dir / 'bin').mkdir(parents=True)
+            (runner_dir / 'externals').mkdir(parents=True)
+            run_sh = runner_dir / 'run.sh'
+            bin_file = runner_dir / 'bin' / 'Runner.Listener'
+            ext_file = runner_dir / 'externals' / 'node'
+            run_sh.write_text('#!/bin/sh\necho ok\n')
+            bin_file.write_bytes(b'immutable-bin')
+            ext_file.write_bytes(b'immutable-ext')
+
+            slot_state, slot_runner = worker.prepare_slot_dirs(base, run_sh, 0)
+            self.assertEqual(stat.S_IMODE(slot_state.stat().st_mode), 0o700)
+            self.assertNotEqual(slot_runner.stat().st_ino, run_sh.stat().st_ino)
+            self.assertEqual((slot_state / 'runner' / 'bin' / 'Runner.Listener').stat().st_ino, bin_file.stat().st_ino)
+            self.assertEqual((slot_state / 'runner' / 'externals' / 'node').stat().st_ino, ext_file.stat().st_ino)
+
+    def test_read_worker_pool_defaults_legacy_and_rejects_invalid(self):
+        worker = load_worker()
+        with patch.object(worker, 'metadata', side_effect=urllib.error.HTTPError('u', 404, 'nf', {}, None)):
+            self.assertEqual(worker.read_worker_pool(), 'default')
+        with patch.object(worker, 'metadata', return_value=''):
+            self.assertEqual(worker.read_worker_pool(), 'default')
+        with patch.object(worker, 'metadata', return_value='fast'):
+            self.assertEqual(worker.read_worker_pool(), 'fast')
+        with patch.object(worker, 'metadata', return_value='INVALID!'):
+            with self.assertRaises(RuntimeError):
+                worker.read_worker_pool()
+
+    def test_cleanup_slot_mutable_dirs_purges_work_and_tmp_and_preserves_tombstones(self):
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            slot_state = Path(tmp)
+            outside = slot_state / 'outside'
+            outside.mkdir()
+            (outside / 'keep.txt').write_text('keep')
+            work = slot_state / '_work'
+            work.mkdir()
+            (work / 'artifact.bin').write_bytes(b'1234')
+            tmp_dir = slot_state / 'tmp'
+            tmp_dir.mkdir()
+            (tmp_dir / 'scratch').write_text('temp')
+            consumed = slot_state / 'consumed-startup.json'
+            exited = slot_state / 'local-exit.json'
+            issued = slot_state / 'issued-runner.json'
+            for marker in (consumed, exited, issued):
+                marker.write_text('{"ok":true}\n')
+
+            worker.cleanup_slot_mutable_dirs(slot_state)
+            self.assertFalse(work.exists())
+            self.assertFalse(tmp_dir.exists())
+            self.assertTrue(consumed.is_file())
+            self.assertTrue(exited.is_file())
+            self.assertTrue(issued.is_file())
+
+            # Symlink _work must not follow and delete target outside slot.
+            work.symlink_to(outside)
+            worker.cleanup_slot_mutable_dirs(slot_state)
+            self.assertTrue((outside / 'keep.txt').is_file())
+
+    def test_secondary_slot_rejects_mismatched_worker_pool_before_exchange(self):
+        worker = load_worker()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner_dir = base / 'runner'
+            runner_dir.mkdir(mode=0o755)
+            runner = runner_dir / 'run.sh'
+            runner.write_text('#!/bin/sh\n')
+            operations = []
+
+            def fake_metadata(path):
+                values = {
+                    'instance/name': 'runner-vm-1',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                    'instance/attributes/repo-owner': 'example',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/worker-pool': 'fast',
+                    'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                }
+                return values[path]
+
+            def fake_bounded(_opener, request, limit=131072):
+                op = request.headers.get('X-bootstrap-operation')
+                operations.append(op)
+                return b'{"ok":true,"ready":true,"slotIndex":1,"repositoryOwner":"example","repositoryName":"repo","profileName":"heavy","bootstrapExpiresAtMs":9999999999999,"allocationKey":"' + b'a' * 64 + b'","reservationToken":"11111111-1111-4111-8111-111111111111","runId":"1","jobId":"2","attempt":"1"}'
+
+            with patch.object(worker, 'STATE', base), \
+                    patch.object(worker, 'RUNNER', runner), \
+                    patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                    patch.object(worker, 'bounded', side_effect=fake_bounded):
+                with self.assertRaises(RuntimeError):
+                    worker.run_slot(1, 2, threading.Event(), [], threading.Lock(), register_signals=False)
+
+            self.assertEqual(operations, ['slot-readiness'])
+            self.assertFalse((base / 'slots' / 'slot-1' / 'consumed-startup.json').exists())
+
+    def test_broker_inspect_slot_named_profile_passes_worker_run_slot(self):
+        worker = load_worker()
+        repo_root = Path(__file__).resolve().parents[2]
+        now_ms = int(time.time() * 1000)
+        expires_ms = now_ms + 60000
+        alloc_key = 'a' * 64
+        res_token = '11111111-1111-4111-8111-111111111111'
+        js = f"""
+const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker');
+(async () => {{
+  const assignment = {{
+    allocationKey: '{alloc_key}',
+    reservationToken: '{res_token}',
+    repositoryOwner: 'example',
+    repositoryName: 'repo',
+    runId: '1',
+    jobId: '2',
+    attempt: '1',
+    slotIndex: 1,
+    profileName: 'fast',
+    bootstrapExpiresAtMs: {expires_ms},
+    incarnation: '2026-10-05T00:00:00.000Z',
+    instanceId: '12345',
+    name: 'runner-vm-1',
+  }};
+  const broker = createAllocationBootstrapBroker({{
+    store: {{
+      readBootstrapAllocation: async () => null,
+      readSlotAssignment: async () => assignment,
+      claimBootstrap: async () => null,
+      recordBootstrapMintEvidence: async () => null,
+      commitBootstrapReceipt: async () => null,
+    }},
+    verifyIdentity: async (_assertion, a) => ({{ incarnation: a.incarnation, instanceId: a.instanceId, name: a.name }}),
+    github: {{ mintJit: async () => {{ throw new Error('unused'); }} }},
+    jitProviderLifetimeQualified: true,
+    clock: () => {now_ms},
+  }});
+  const out = await broker.inspectSlot({{ vmName: 'runner-vm-1', instanceId: '12345', slotIndex: 1 }}, 'tok');
+  process.stdout.write(JSON.stringify(out));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        raw_slot = subprocess.check_output(['node', '-e', js], cwd=repo_root)
+        parsed_slot = json.loads(raw_slot.decode())
+        self.assertEqual(parsed_slot.get('profileName'), 'fast')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner_dir = base / 'runner'
+            runner_dir.mkdir(mode=0o755)
+            runner = runner_dir / 'run.sh'
+            runner.write_text('#!/bin/sh\n')
+            operations = []
+
+            def fake_metadata(path):
+                values = {
+                    'instance/name': 'runner-vm-1',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                    'instance/attributes/repo-owner': 'example',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/worker-pool': 'fast',
+                    'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                }
+                return values[path]
+
+            def fake_bounded(_opener, request, limit=131072):
+                op = request.headers.get('X-bootstrap-operation')
+                operations.append(op)
+                if op == 'slot-readiness':
+                    return raw_slot
+                return json.dumps({
+                    'ok': True,
+                    'allocationKey': alloc_key,
+                    'instanceId': '12345',
+                    'encodedJitConfig': 'AAAA',
+                    'runnerId': 99,
+                    'runnerName': 'runner-vm-1-s1',
+                    'incarnation': '2026-10-05T00:00:00.000Z',
+                    'releaseBeforeMs': expires_ms,
+                }).encode()
+
+            fake_child = types.SimpleNamespace(pid=4242, wait=lambda: 0, poll=lambda: 0)
+            fake_control = types.SimpleNamespace(supervise=lambda *a, **kw: None)
+            orig_spec_from_file = importlib.util.spec_from_file_location
+            orig_module_from_spec = importlib.util.module_from_spec
+
+            def fake_spec(name, location, *args, **kwargs):
+                if name == 'worker_control':
+                    return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                return orig_spec_from_file(name, location, *args, **kwargs)
+
+            def fake_mod(spec):
+                if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                    return fake_control
+                return orig_module_from_spec(spec)
+
+            with patch.object(worker, 'STATE', base), \
+                    patch.object(worker, 'RUNNER', runner), \
+                    patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                    patch.object(worker, 'bounded', side_effect=fake_bounded), \
+                    patch.object(worker.subprocess, 'Popen', return_value=fake_child), \
+                    patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
+                    patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod):
+                rc = worker.run_slot(1, 2, threading.Event(), [], threading.Lock(), register_signals=False)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(operations, ['slot-readiness', 'exchange'])
+            self.assertTrue((base / 'slots' / 'slot-1' / 'consumed-startup.json').is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()
