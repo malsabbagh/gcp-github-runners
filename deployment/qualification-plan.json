@@ -29,14 +29,14 @@
     "commit": "98da2b30b11bd40048728b66776152422622699b",
     "tree": "81e9fbcad1bec5b249e33f01505cea6ad98d48cb",
     "sha256": {
-      "deployment/archive-manifest.json": "6bba41fae66875bf37df1aa479f18bc429dea6b8418dd2e0cb6e70a81d1f67d9",
+      "deployment/archive-manifest.json": "968b11711ee1bb18b946b560295dbb654b155896848d6df6b670e36625d896eb",
       "deployment/archive-source-map.json": "fb43caf1f2b5eba694d0567723d9bbda402768f63ee1c8c35cc0075e893e0b71",
       "deployment/dependency-inventory.json": "adcb122e95c73eeed69f4fd19e9ac818eca795ffa8e7acadd2c8757cca7147fe",
       "packaging/worker-image-source.json": "28bc304974ca5a8f665ef6748db83e2f9981afe6b3b656486bff2ab27ca055f6",
       "docker/runner-release.json": "aba16a0c764659c1cbb36ad7d1b8820fece3bb5a96ce2e38f4324f2a2036e195",
       "cloud-functions/webhook-handler/runtime/deployment-runtime.js": "310a89489a63c397738bdc789e34a0e514cea11c2ac66e76955a6fbe0b6494de"
     },
-    "selection_context": "v0.1.0-rc.2 experimental source-only prerelease candidate (metadata-only version alignment across root/workspace/standalone manifests and locks plus regenerated static inventories on top of PRs #95-#105, including ci-docker parity, multi-repo support, unbootstrapped VM retirement, strict per-repo/per-installation VM tenant isolation, and the v0.2.0 legacy deprecation roadmap). All eight readiness flags remain false and all live GCP prerequisites remain pending. Do not borrow live or prior-build evidence."
+    "selection_context": "v0.1.0-rc.2 experimental source-only prerelease candidate plus native multi-profile label-routed runner pools (runner_profiles) and management-http/management.py 'slot_retired' contract alignment, with regenerated static archive-manifest SHA-256 binding. All eight readiness flags remain false and all live GCP prerequisites remain pending. Do not borrow live or prior-build evidence."
   },
   "flag_requirements": {
     "WEBHOOK_ENABLED": [

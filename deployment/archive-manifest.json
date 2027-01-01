@@ -116,7 +116,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/management-http.js",
-      "sha256": "d72474c5829cb465e3e8be3da8bff52e3692ebfceec9f6c54235f3f06ae232da"
+      "sha256": "0c73a15607dac6e2214fd32af703aae4341e98672a13cdd97e909d3ccfba4a89"
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control/actual-job-association.js",
