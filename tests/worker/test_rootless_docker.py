@@ -159,6 +159,8 @@ class RootlessDockerUnitTests(unittest.TestCase):
         self.assertNotIn('/var/run/docker.sock', text)
         self.assertNotIn('NoNewPrivileges=yes', text)
         self.assertNotIn('RestrictSUIDSGID=yes', text)
+        self.assertIn('does not provide cross-slot Unix DAC isolation', text)
+        self.assertNotIn('blocks other slots', text)
 
     def test_bake_script_configures_rootless_docker_only_in_ci_docker_profile(self):
         syntax = subprocess.run(['bash', '-n', str(BAKE_PATH)], text=True, capture_output=True)
@@ -325,8 +327,10 @@ class RootlessDockerUnitTests(unittest.TestCase):
             ROOTLESS_SHA256_ARM64,
             'DOCKER_HOST=unix:///run/ephemeral-docker/slot-<i>/docker.sock',
             r'Slice=system-docker\x2dslot.slice',
+            'does **not** prevent a job in slot `i` from connecting to `/run/ephemeral-docker/slot-j/docker.sock`',
         ):
             self.assertIn(token, docs)
+        self.assertNotIn('preventing cross-slot daemon access', docs)
 
 
 if __name__ == '__main__':

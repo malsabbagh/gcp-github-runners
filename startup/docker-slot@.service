@@ -30,7 +30,9 @@ ExecStart=/usr/local/bin/dockerd-rootless.sh \
 Restart=on-failure
 RestartSec=5
 # Allow group-read/write on docker.sock for the per-slot group (runner is a member);
-# the 0750 RuntimeDirectory blocks other slots and unprivileged users.
+# the 0750 RuntimeDirectory blocks non-runner unprivileged users and other
+# runner-docker-* daemon accounts. Because multi-runner slots share the runner UID,
+# this does not provide cross-slot Unix DAC isolation between jobs on the same VM.
 UMask=0007
 # Do not enable NoNewPrivileges or RestrictSUIDSGID here: rootlesskit requires
 # newuidmap/newgidmap (setuid/file-cap) to establish unprivileged user namespaces.
