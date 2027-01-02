@@ -1,5 +1,6 @@
 'use strict';
 const { BootstrapDenied, saneNow } = require('./allocation-bootstrap-store');
+const { DEFAULT_WORKER_EGRESS_MODE, normalizeWorkerEgressMode, isValidWorkerAccessConfigs } = require('../../shared-domain/allocation-domain');
 function reject() { throw new BootstrapDenied('BOOTSTRAP_IDENTITY_REJECTED'); }
 function metadata(instance) {
   const result = new Map();
@@ -14,8 +15,10 @@ function metadata(instance) {
 // Official SDK constructors are injectable only for later offline regressions.
 // No certificates/JWT signatures or auth tokens are implemented by this module.
 function createManagedInstanceVerifier({ audience, clock = Date.now,
-  idTokenClient, instancesClient }) {
-  if (typeof audience !== 'string' || !/^https:\/\/[^\s?#]+$/.test(audience) ||
+  idTokenClient, instancesClient, workerEgressMode = DEFAULT_WORKER_EGRESS_MODE }) {
+  const normalizedEgressMode = normalizeWorkerEgressMode(workerEgressMode);
+  if (!normalizedEgressMode ||
+      typeof audience !== 'string' || !/^https:\/\/[^\s?#]+$/.test(audience) ||
       !idTokenClient || typeof idTokenClient.verifyIdToken !== 'function' ||
       !instancesClient || typeof instancesClient.get !== 'function') reject();
   return async function verifyIdentity(assertion, allocation) {
@@ -45,8 +48,7 @@ function createManagedInstanceVerifier({ audience, clock = Date.now,
           !Array.isArray(instance.serviceAccounts) || instance.serviceAccounts.length !== 1 ||
           instance.serviceAccounts[0].email !== allocation.workerServiceAccountEmail ||
           !Array.isArray(instance.networkInterfaces) || !instance.networkInterfaces.length ||
-          instance.networkInterfaces.some(n => (n.accessConfigs || []).length ||
-            (n.ipv6AccessConfigs || []).length)) reject();
+          instance.networkInterfaces.some(n => !isValidWorkerAccessConfigs(n, normalizedEgressMode))) reject();
       const attrs = metadata(instance);
       let expected;
       if (allocation.warmStandby === true) {

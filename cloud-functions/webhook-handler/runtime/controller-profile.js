@@ -118,7 +118,10 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
           requiredLabels,
           runnerProfiles: cfg.RUNNER_PROFILES,
         });
-        const verifyIdentity = createGoogleManagedInstanceVerifier({ audience: cfg.ALLOCATION_BROKER_URL });
+        const verifyIdentity = createGoogleManagedInstanceVerifier({
+          audience: cfg.ALLOCATION_BROKER_URL,
+          workerEgressMode: cfg.WORKER_EGRESS_MODE,
+        });
         const github = {
           async mintJit(input) {
             return (await getAdapter(input.repositoryOwner, input.repositoryName, input.profileName)).mintJit(input);
@@ -173,7 +176,8 @@ function createControllerProfile({ infrastructureConfig, firestore, compute, clo
     workerServiceAccountUniqueId: infrastructureConfig.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
     brokerUrl: infrastructureConfig.ALLOCATION_BROKER_URL,
     bootstrapTTLms: infrastructureConfig.BOOTSTRAP_TTL_MS,
-    registeredLabels, routingLabel: environment.RUNNER_ROUTING_LABEL, requiredLabels });
+    registeredLabels, routingLabel: environment.RUNNER_ROUTING_LABEL, requiredLabels,
+    workerEgressMode: infrastructureConfig.WORKER_EGRESS_MODE });
   const dispatcher = createLifecycleDispatcher({firestore, compute, runnerAdapter, workerControl,
     projectId: infrastructureConfig.PROJECT_ID, repositoryOwner, repositoryName,
     allowedRepositories: repoScope.entries,

@@ -1025,3 +1025,80 @@ run "gcs_build_cache_enabled_and_nvme_scratch_disks" {
     error_message = "Profile with local_ssd_count = 2 must attach two NVMe Local SSD SCRATCH disks after the boot disk."
   }
 }
+
+run "worker_egress_cloud_nat_standard_default" {
+  command = plan
+  assert {
+    condition     = length(google_compute_router.workers) == 1 && length(google_compute_router_nat.workers) == 1 && google_compute_router_nat.workers[0].auto_network_tier == "STANDARD" && length(google_compute_firewall.workers_deny_ingress) == 0 && length(google_compute_firewall.workers_deny_ingress_ipv6) == 0
+    error_message = "Default cloud_nat egress mode must create one Cloud Router and one STANDARD-tier Cloud NAT with no deny-ingress firewalls."
+  }
+  assert {
+    condition     = length(google_compute_instance_template.worker.network_interface[0].access_config) == 0 && !contains(module.iam.role_permissions.provisioner, "compute.subnetworks.useExternalIp") && !contains(keys(local.runtime_environment), "WORKER_EGRESS_MODE") && !contains(keys(local.provisioner_environment), "WORKER_EGRESS_MODE") && output.infrastructure_config.worker_egress_mode == "cloud_nat" && output.infrastructure_config.nat_network_tier == "STANDARD"
+    error_message = "Default cloud_nat mode must keep workers private without external IP IAM or WORKER_EGRESS_MODE env churn."
+  }
+}
+
+run "worker_egress_cloud_nat_premium_override" {
+  command = plan
+  variables {
+    nat_network_tier = "PREMIUM"
+  }
+  assert {
+    condition     = google_compute_router_nat.workers[0].auto_network_tier == "PREMIUM" && output.infrastructure_config.nat_network_tier == "PREMIUM"
+    error_message = "nat_network_tier = PREMIUM must wire through to google_compute_router_nat.workers[0]."
+  }
+}
+
+run "worker_egress_direct_standard_ephemeral" {
+  command = plan
+  variables {
+    worker_egress_mode = "direct_standard_ephemeral"
+    runner_profiles = {
+      fast = {
+        runner_routing_label     = "gcp-fast"
+        required_runner_labels   = ["self-hosted", "gcp-fast"]
+        registered_runner_labels = ["self-hosted", "linux", "x64", "gcp-fast"]
+        machine_type             = "e2-standard-4"
+        worker_disk_size_gb      = 40
+        max_runner_vms           = 2
+        runners_per_vm           = 1
+      }
+    }
+  }
+  assert {
+    condition     = length(google_compute_router.workers) == 0 && length(google_compute_router_nat.workers) == 0 && length(google_compute_firewall.workers_deny_ingress) == 1 && length(google_compute_firewall.workers_deny_ingress_ipv6) == 1
+    error_message = "direct_standard_ephemeral must remove Cloud Router/NAT and create both IPv4 and IPv6 deny-all-ingress VPC firewall rules."
+  }
+  assert {
+    condition     = google_compute_firewall.workers_deny_ingress[0].direction == "INGRESS" && google_compute_firewall.workers_deny_ingress[0].priority == 0 && contains(google_compute_firewall.workers_deny_ingress[0].source_ranges, "0.0.0.0/0") && anytrue([for d in google_compute_firewall.workers_deny_ingress[0].deny : d.protocol == "all"])
+    error_message = "workers_deny_ingress must deny all IPv4 ingress traffic at priority 0."
+  }
+  assert {
+    condition     = google_compute_firewall.workers_deny_ingress_ipv6[0].direction == "INGRESS" && google_compute_firewall.workers_deny_ingress_ipv6[0].priority == 0 && contains(google_compute_firewall.workers_deny_ingress_ipv6[0].source_ranges, "::/0") && anytrue([for d in google_compute_firewall.workers_deny_ingress_ipv6[0].deny : d.protocol == "all"])
+    error_message = "workers_deny_ingress_ipv6 must deny all IPv6 ingress traffic at priority 0."
+  }
+  assert {
+    condition     = length(google_compute_instance_template.worker.network_interface[0].access_config) == 1 && google_compute_instance_template.worker.network_interface[0].access_config[0].network_tier == "STANDARD" && length(google_compute_instance_template.worker_profile["fast"].network_interface[0].access_config) == 1 && google_compute_instance_template.worker_profile["fast"].network_interface[0].access_config[0].network_tier == "STANDARD"
+    error_message = "Both default and profile templates must attach one STANDARD-tier ephemeral access_config."
+  }
+  assert {
+    condition     = contains(module.iam.role_permissions.provisioner, "compute.subnetworks.useExternalIp") && length(module.iam.role_permissions.worker) == 0 && local.runtime_environment.WORKER_EGRESS_MODE == "direct_standard_ephemeral" && local.provisioner_environment.WORKER_EGRESS_MODE == "direct_standard_ephemeral" && output.infrastructure_config.worker_egress_mode == "direct_standard_ephemeral" && output.infrastructure_config.nat_network_tier == null
+    error_message = "direct_standard_ephemeral must grant useExternalIp to provisioner only and propagate WORKER_EGRESS_MODE to controller and provisioner."
+  }
+}
+
+run "reject_invalid_worker_egress_mode" {
+  command = plan
+  variables {
+    worker_egress_mode = "public_premium"
+  }
+  expect_failures = [var.worker_egress_mode]
+}
+
+run "reject_invalid_nat_network_tier" {
+  command = plan
+  variables {
+    nat_network_tier = "ECONOMY"
+  }
+  expect_failures = [var.nat_network_tier]
+}

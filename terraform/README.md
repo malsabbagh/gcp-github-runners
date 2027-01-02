@@ -5,8 +5,11 @@ Spot VM profile. Local formatting, provider schema validation and mocked plan
 tests do not deploy or prove provider readiness.
 
 The root enables required APIs, creates four distinct runtime service accounts,
-a named durable Firestore database, a private subnet with Cloud NAT egress, an
-exact-image Spot instance template, one Node 24 Gen2 HTTP controller and a paused
+a named durable Firestore database, a private subnet with configurable egress
+(Cloud NAT defaulting to `nat_network_tier = "STANDARD"`, or opt-in
+`worker_egress_mode = "direct_standard_ephemeral"` with an explicit deny-all
+ingress firewall and no Cloud NAT data-processing fees), an exact-image Spot
+instance template, one Node 24 Gen2 HTTP controller and a paused
 OIDC-authenticated recovery scheduler. It defines optional error monitoring.
 There are no source webhook Cloud Build triggers, PAT secrets, test VMs,
 shared-host workers, time-based cleanup build or separate legacy cleanup function.

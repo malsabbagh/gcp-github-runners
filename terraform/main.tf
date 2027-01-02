@@ -191,6 +191,8 @@ locals {
     ORG_RUNNER_REGISTRATION = "true"
     }, !var.enable_gcs_build_cache ? {} : {
     GCS_BUILD_CACHE_BUCKET = google_storage_bucket.build_cache[0].name
+    }, var.worker_egress_mode == "cloud_nat" ? {} : {
+    WORKER_EGRESS_MODE = var.worker_egress_mode
   })
   provisioner_environment = merge({
     GOOGLE_CLOUD_PROJECT                 = var.project_id
@@ -217,6 +219,8 @@ locals {
     ])
     }, length(var.runner_profiles) == 0 ? {} : {
     RUNNER_PROFILES_JSON = jsonencode(local.provisioner_runner_profiles)
+    }, var.worker_egress_mode == "cloud_nat" ? {} : {
+    WORKER_EGRESS_MODE = var.worker_egress_mode
   })
 }
 resource "google_project_service" "required" {
@@ -250,16 +254,27 @@ resource "google_compute_subnetwork" "workers" {
   network                  = google_compute_network.workers.id
   private_ip_google_access = true
 }
+moved {
+  from = google_compute_router.workers
+  to   = google_compute_router.workers[0]
+}
+moved {
+  from = google_compute_router_nat.workers
+  to   = google_compute_router_nat.workers[0]
+}
 resource "google_compute_router" "workers" {
+  count   = var.worker_egress_mode == "cloud_nat" ? 1 : 0
   name    = "${var.name_prefix}-egress"
   region  = var.region
   network = google_compute_network.workers.id
 }
 resource "google_compute_router_nat" "workers" {
+  count                              = var.worker_egress_mode == "cloud_nat" ? 1 : 0
   name                               = "${var.name_prefix}-egress"
-  router                             = google_compute_router.workers.name
+  router                             = google_compute_router.workers[0].name
   region                             = var.region
   nat_ip_allocate_option             = "AUTO_ONLY"
+  auto_network_tier                  = var.nat_network_tier
   source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
   subnetwork {
     name                    = google_compute_subnetwork.workers.id
@@ -270,6 +285,28 @@ resource "google_compute_router_nat" "workers" {
     enable = true
     filter = "ERRORS_ONLY"
 
+  }
+}
+resource "google_compute_firewall" "workers_deny_ingress" {
+  count         = var.worker_egress_mode == "direct_standard_ephemeral" ? 1 : 0
+  name          = "${var.name_prefix}-workers-deny-ingress"
+  network       = google_compute_network.workers.id
+  direction     = "INGRESS"
+  priority      = 0
+  source_ranges = ["0.0.0.0/0"]
+  deny {
+    protocol = "all"
+  }
+}
+resource "google_compute_firewall" "workers_deny_ingress_ipv6" {
+  count         = var.worker_egress_mode == "direct_standard_ephemeral" ? 1 : 0
+  name          = "${var.name_prefix}-workers-deny-ingress-ipv6"
+  network       = google_compute_network.workers.id
+  direction     = "INGRESS"
+  priority      = 0
+  source_ranges = ["::/0"]
+  deny {
+    protocol = "all"
   }
 }
 resource "google_compute_instance_template" "worker" {
@@ -286,7 +323,15 @@ resource "google_compute_instance_template" "worker" {
     disk_type    = "pd-balanced"
 
   }
-  network_interface { subnetwork = google_compute_subnetwork.workers.id }
+  network_interface {
+    subnetwork = google_compute_subnetwork.workers.id
+    dynamic "access_config" {
+      for_each = var.worker_egress_mode == "direct_standard_ephemeral" ? [1] : []
+      content {
+        network_tier = "STANDARD"
+      }
+    }
+  }
   service_account {
     email  = google_service_account.runtime["worker"].email
     scopes = []
@@ -347,7 +392,15 @@ resource "google_compute_instance_template" "worker_profile" {
       type         = "SCRATCH"
     }
   }
-  network_interface { subnetwork = google_compute_subnetwork.workers.id }
+  network_interface {
+    subnetwork = google_compute_subnetwork.workers.id
+    dynamic "access_config" {
+      for_each = var.worker_egress_mode == "direct_standard_ephemeral" ? [1] : []
+      content {
+        network_tier = "STANDARD"
+      }
+    }
+  }
   service_account {
     email  = google_service_account.runtime["worker"].email
     scopes = []
@@ -408,13 +461,14 @@ resource "google_storage_bucket" "build_cache" {
   depends_on = [google_project_service.required]
 }
 module "iam" {
-  source                 = "./modules/iam"
-  project_id             = var.project_id
-  service_accounts       = { for role, account in google_service_account.runtime : role => account.email }
-  name_prefix            = var.name_prefix
-  firestore_database_id  = google_firestore_database.state.name
-  gcs_build_cache_bucket = var.enable_gcs_build_cache ? google_storage_bucket.build_cache[0].name : null
-  depends_on             = [google_project_service.required]
+  source                   = "./modules/iam"
+  project_id               = var.project_id
+  service_accounts         = { for role, account in google_service_account.runtime : role => account.email }
+  name_prefix              = var.name_prefix
+  firestore_database_id    = google_firestore_database.state.name
+  gcs_build_cache_bucket   = var.enable_gcs_build_cache ? google_storage_bucket.build_cache[0].name : null
+  allow_worker_external_ip = var.worker_egress_mode == "direct_standard_ephemeral"
+  depends_on               = [google_project_service.required]
 }
 module "controller" {
   source                    = "./modules/cloud-function"

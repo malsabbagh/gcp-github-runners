@@ -213,3 +213,82 @@ test('single-label requiredLabels permits routing-label-only jobs in readBootstr
   await assert.rejects(store.readBootstrapAllocation(req), /BOOTSTRAP_BINDING_REJECTED/);
   assert.equal(await store.readSlotAssignment({ vmName: f.entry.name, instanceId: f.entry.instanceId, slotIndex: 1 }), null);
 });
+
+test('managed-instance verifier enforces workerEgressMode NIC policy', async () => {
+  const f = fixture();
+  const allocation = await f.store.readBootstrapAllocation(f.request);
+  const audience = 'https://broker.example.invalid';
+  const makeClient = networkInterfaces => ({
+    idTokenClient: {
+      verifyIdToken: async () => ({
+        getPayload: () => ({
+          iss: 'https://accounts.google.com',
+          aud: audience,
+          email_verified: true,
+          email: f.entry.workerServiceAccountEmail,
+          sub: f.entry.workerServiceAccountUniqueId,
+          iat: 50,
+          exp: 300,
+          google: {
+            compute_engine: {
+              instance_id: f.entry.instanceId,
+              instance_name: f.entry.name,
+              project_id: f.entry.project,
+              zone: f.entry.zone,
+            },
+          },
+        }),
+      }),
+    },
+    instancesClient: {
+      get: async () => [{
+        id: f.entry.instanceId,
+        name: f.entry.name,
+        status: 'RUNNING',
+        creationTimestamp: f.entry.instanceCreationTimestamp,
+        scheduling: { provisioningModel: 'SPOT', instanceTerminationAction: 'DELETE' },
+        serviceAccounts: [{ email: f.entry.workerServiceAccountEmail, scopes: [] }],
+        networkInterfaces,
+        metadata: {
+          items: Object.entries({
+            'allocation-key': allocation.allocationKey,
+            'reservation-token': allocation.reservationToken,
+            'repo-owner': allocation.repositoryOwner,
+            'repo-name': allocation.repositoryName,
+            'run-id': allocation.runId,
+            'job-id': allocation.jobId,
+            'run-attempt': allocation.attempt,
+            'allocation-broker-url': audience,
+            'bootstrap-expires-at-ms': String(allocation.bootstrapExpiresAtMs),
+          }).map(([key, value]) => ({ key, value })),
+        },
+      }],
+    },
+  });
+
+  const stdNic = [{
+    networkIP: '10.42.0.2',
+    accessConfigs: [{ name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD', natIP: '34.120.1.5' }],
+  }];
+  const verified = await createManagedInstanceVerifier({
+    audience, clock: () => 100000, workerEgressMode: 'direct_standard_ephemeral', ...makeClient(stdNic),
+  })('synthetic_assertion'.repeat(8), allocation);
+  assert.equal(verified.instanceId, f.entry.instanceId);
+
+  for (const badNic of [
+    [{ networkIP: '10.42.0.2' }],
+    [{ networkIP: '10.42.0.2', accessConfigs: [{ type: 'ONE_TO_ONE_NAT', networkTier: 'PREMIUM', natIP: '34.120.1.5' }] }],
+    [{ networkIP: '10.42.0.2', accessConfigs: stdNic[0].accessConfigs, ipv6AccessConfigs: [{}] }],
+  ]) {
+    await assert.rejects(
+      createManagedInstanceVerifier({
+        audience, clock: () => 100000, workerEgressMode: 'direct_standard_ephemeral', ...makeClient(badNic),
+      })('synthetic_assertion'.repeat(8), allocation),
+      /BOOTSTRAP_IDENTITY_REJECTED/
+    );
+  }
+  assert.throws(
+    () => createManagedInstanceVerifier({ audience, clock: () => 100000, workerEgressMode: 'invalid', ...makeClient(stdNic) }),
+    /BOOTSTRAP_IDENTITY_REJECTED/
+  );
+});

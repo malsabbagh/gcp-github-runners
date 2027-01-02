@@ -70,5 +70,8 @@ test('portable configuration rejects ambient/private fallbacks and unsafe bounds
   }
   const directEnv={...valid,PROVISIONING_TRANSPORT:'cloud_run_direct',PROVISIONER_URL:'https://provisioner.example/run',CLOUD_TASKS_QUEUE_PATH:'projects/example-project/locations/us-central1/queues/runner-provisioning',CONTROLLER_SERVICE_ACCOUNT:'controller@example-project.iam.gserviceaccount.com'};
   assert.equal(readInfrastructureConfiguration(directEnv).PROVISIONING_TRANSPORT,'cloud_run_direct');
+  assert.equal(readInfrastructureConfiguration(directEnv).WORKER_EGRESS_MODE,'cloud_nat');
+  assert.equal(readInfrastructureConfiguration({...directEnv,WORKER_EGRESS_MODE:'direct_standard_ephemeral'}).WORKER_EGRESS_MODE,'direct_standard_ephemeral');
+  assert.throws(()=>readInfrastructureConfiguration({...directEnv,WORKER_EGRESS_MODE:'invalid_mode'}),/Invalid WORKER_EGRESS_MODE/);
   validateConfiguration(directEnv,readInfrastructureConfiguration(directEnv));
 });
