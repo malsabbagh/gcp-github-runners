@@ -355,9 +355,7 @@ class EphemeralNvmePrepTests(unittest.TestCase):
             'Type=oneshot',
             'RemainAfterExit=yes',
             'NoNewPrivileges=yes',
-            'PrivateTmp=yes',
             'PrivateNetwork=yes',
-            'ProtectHome=yes',
             'LockPersonality=yes',
             'MemoryDenyWriteExecute=yes',
             'RestrictRealtime=yes',
@@ -366,6 +364,9 @@ class EphemeralNvmePrepTests(unittest.TestCase):
             'ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/prepare-ephemeral-nvme.py',
         ):
             self.assertIn(expected, unit)
+        # Mount-namespace-isolating directives hide host mounts from downstream services.
+        for forbidden in ('PrivateTmp=yes', 'ProtectHome=yes', 'ProtectSystem='):
+            self.assertNotIn(forbidden, unit)
 
         bake = BAKE_PATH.read_text(encoding='utf-8')
         for expected in ('cryptsetup', 'mdadm', 'ephemeral-nvme-prep.service', 'systemctl enable ephemeral-nvme-prep.service'):

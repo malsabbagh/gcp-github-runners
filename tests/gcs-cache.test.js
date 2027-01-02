@@ -173,7 +173,6 @@ test('buildGcsCacheBoundary builds strict per-repository CAB prefix rule', () =>
         availableResource: `//storage.googleapis.com/projects/_/buckets/${BUCKET}`,
         availablePermissions: ['inRole:roles/storage.objectUser'],
         availabilityCondition: {
-          title: 'Repository-scoped GCS build cache',
           expression: `resource.name.startsWith("projects/_/buckets/${BUCKET}/objects/repos/123/")`,
         },
       }],
@@ -243,7 +242,7 @@ test('exchange overlaps cache token mint with mintJit and settles before commitB
   assert.equal(res.ok, true);
   assert.equal(res.encodedJitConfig, 'synthetic_jit_fixture');
   assert.equal(Object.hasOwn(res, 'gcsCache'), false);
-  assert.equal(f.logs.some(e => e.event === 'gcs_cache_token_unavailable'), true);
+  assert.equal(f.logs.some(e => e.event === 'gcs_cache_token_unavailable' && e.reason === 'timeout'), true);
 
   const order = [];
   const fOrder = createAllocationBootstrapBroker({
@@ -411,8 +410,15 @@ test('exchange degrades gracefully on minter error, malformed token, expiry, or 
   const rErr = await fError.broker.exchange(fError.request, 'fixture');
   assert.equal(rErr.ok, true);
   assert.equal(Object.hasOwn(rErr, 'gcsCache'), false);
-  assert.equal(fError.logs.some(e => e.event === 'gcs_cache_token_unavailable'), true);
+  assert.equal(fError.logs.some(e => e.event === 'gcs_cache_token_unavailable' && e.reason === 'unknown'), true);
   assert.equal(JSON.stringify(fError.logs).includes('secret-sts-failure'), false);
+
+  const fStatus = makeFixture({
+    gcsCacheTokenMinter: async () => { const err = new Error('raw'); err.status = 400; throw err; },
+  });
+  const rStatus = await fStatus.broker.exchange(fStatus.request, 'fixture');
+  assert.equal(rStatus.ok, true);
+  assert.equal(fStatus.logs.some(e => e.event === 'gcs_cache_token_unavailable' && e.reason === '400'), true);
 
   for (const badResult of [
     { accessToken: '', expiresAtMs: 150000 },
