@@ -148,7 +148,8 @@ def acknowledge(operation, worker, child, quiet=cgroup_quiet, slot_mode=False, v
 
 
 def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
-              clock_sleep=time.sleep, quiet=cgroup_quiet, slot_mode=False, stop_event=None, vm_name=None):
+              clock_sleep=time.sleep, quiet=cgroup_quiet, slot_mode=False, stop_event=None, vm_name=None,
+              on_drained=None):
     url = urllib.parse.urlsplit(broker_url)
     if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('WORKER_CONTROL_REJECTED')
@@ -161,6 +162,7 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
             data=json.dumps(body, separators=(',', ':')).encode(), method='POST',
             headers={'Authorization': 'Bearer ' + assertion, 'Content-Type': 'application/json'})))
     seen = {}
+    drained_notified = False
     while stop_event is None or not stop_event.is_set():
         try:
             response = request('poll', worker)
@@ -186,6 +188,9 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
                     else:
                         ack = seen[phase]
                     request('ack', ack)
+                    if slot_mode and phase == 'drain' and on_drained is not None and not drained_notified:
+                        drained_notified = True
+                        on_drained()
         except (OSError, ValueError, RuntimeError):
             # Provider/HTTP errors may contain material. No exception text logs.
             pass

@@ -526,6 +526,190 @@ const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook
                     self.assertEqual(payloads['exchange']['slotIndex'], 0)
                     self.assertTrue((base / 'slots' / 'slot-0' / 'consumed-startup.json').is_file())
 
+    def test_supervise_on_drained_runs_once_after_slot_mode_drain_ack_succeeds(self):
+        control_path = Path(__file__).resolve().parents[2] / 'startup' / 'worker-control.py'
+        spec = importlib.util.spec_from_file_location('worker_control_on_drained_test', control_path)
+        control = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(control)
+
+        alloc_key = 'a' * 64
+        res_token = '11111111-1111-4111-8111-111111111111'
+        dispatch_id = '22222222-2222-4222-8222-222222222222'
+        claim_id = '33333333-3333-4333-8333-333333333333'
+        op = {
+            'version': 1,
+            'dispatchId': dispatch_id,
+            'phase': 'drain',
+            'binding': {
+                'key': alloc_key,
+                'token': res_token,
+                'name': 'runner-vm-1-s1',
+                'zone': 'us-central1-a',
+                'project': 'sample-project-1',
+                'instanceId': '12345',
+                'instanceCreationTimestamp': '2026-10-05T00:00:00.000Z',
+                'claimId': claim_id,
+                'runnerId': 99,
+                'runnerName': 'runner-vm-1-s1',
+                'labels': ['self-hosted', 'linux'],
+                'receiptSha256': 'b' * 64,
+            },
+            'evidenceSha256': 'c' * 64,
+        }
+        worker_body = {
+            'allocationKey': alloc_key,
+            'reservationToken': res_token,
+            'instanceId': '12345',
+            'incarnation': '2026-10-05T00:00:00.000Z',
+            'runnerId': 99,
+            'runnerName': 'runner-vm-1-s1',
+        }
+
+        def run_case(slot_mode, fail_first_ack):
+            drained_calls = []
+            ack_attempts = 0
+            sleeps = 0
+
+            def fake_bounded(_opener, request):
+                nonlocal ack_attempts
+                if request.full_url.endswith('/poll'):
+                    return json.dumps({'ok': True, 'operation': op}).encode()
+                ack_attempts += 1
+                if fail_first_ack and ack_attempts == 1:
+                    raise OSError('transient ack failure')
+                return b'{"ok":true}'
+
+            def fake_sleep(_delay):
+                nonlocal sleeps
+                sleeps += 1
+                if sleeps == 3:
+                    raise KeyboardInterrupt()
+
+            with patch.object(control, 'process_group_quiet', return_value=True):
+                with self.assertRaises(KeyboardInterrupt):
+                    control.supervise(
+                        worker_body,
+                        types.SimpleNamespace(pid=4242, poll=lambda: 0),
+                        'https://broker.example.invalid/bootstrap',
+                        lambda _path: 'synthetic_assertion',
+                        fake_bounded,
+                        object(),
+                        lambda _name, _value: None,
+                        clock_sleep=fake_sleep,
+                        quiet=lambda: True,
+                        slot_mode=slot_mode,
+                        on_drained=lambda: drained_calls.append(ack_attempts),
+                    )
+            return drained_calls, ack_attempts
+
+        # slot_mode=True retries failed ack without firing callback, then fires exactly once on success.
+        drained_calls, ack_attempts = run_case(slot_mode=True, fail_first_ack=True)
+        self.assertEqual(ack_attempts, 3)
+        self.assertEqual(drained_calls, [2])
+
+        # slot_mode=False never invokes on_drained.
+        drained_calls_single, ack_attempts_single = run_case(slot_mode=False, fail_first_ack=False)
+        self.assertEqual(ack_attempts_single, 3)
+        self.assertEqual(drained_calls_single, [])
+
+    def test_multi_runner_on_drained_cleans_slot_immediately_and_only_once(self):
+        worker = load_worker()
+        alloc_key = 'a' * 64
+        res_token = '11111111-1111-4111-8111-111111111111'
+        expires_ms = int(time.time() * 1000) + 60000
+        raw_slot = json.dumps({
+            'ok': True,
+            'ready': True,
+            'slotIndex': 1,
+            'repositoryOwner': 'example',
+            'repositoryName': 'repo',
+            'profileName': 'fast',
+            'bootstrapExpiresAtMs': expires_ms,
+            'allocationKey': alloc_key,
+            'reservationToken': res_token,
+            'runId': '10',
+            'jobId': '20',
+            'attempt': '1',
+        }).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            base.chmod(0o700)
+            runner_dir = base / 'runner'
+            runner_dir.mkdir(mode=0o755)
+            runner = runner_dir / 'run.sh'
+            runner.write_text('#!/bin/sh\n')
+            events = []
+
+            def fake_metadata(path):
+                return {
+                    'instance/name': 'runner-vm-1',
+                    'instance/id': '12345',
+                    'instance/attributes/allocation-broker-url': 'https://controller.example.invalid/bootstrap',
+                    'instance/attributes/repo-owner': 'example',
+                    'instance/attributes/repo-name': 'repo',
+                    'instance/attributes/worker-pool': 'fast',
+                    'instance/service-accounts/default/identity?audience=https%3A%2F%2Fcontroller.example.invalid%2Fbootstrap&format=full': 'tok',
+                }[path]
+
+            def fake_bounded(_opener, request, limit=131072):
+                if request.headers.get('X-bootstrap-operation') == 'slot-readiness':
+                    return raw_slot
+                return json.dumps({
+                    'ok': True,
+                    'allocationKey': alloc_key,
+                    'instanceId': '12345',
+                    'encodedJitConfig': 'AAAA',
+                    'runnerId': 99,
+                    'runnerName': 'runner-vm-1-s1',
+                    'incarnation': '2026-10-05T00:00:00.000Z',
+                    'releaseBeforeMs': expires_ms,
+                }).encode()
+
+            def fake_supervise(*args, **kwargs):
+                events.append('before_on_drained')
+                self.assertTrue(callable(kwargs.get('on_drained')))
+                kwargs['on_drained']()
+                events.append('after_on_drained')
+                # Calling twice must also be idempotent.
+                kwargs['on_drained']()
+
+            fake_child = types.SimpleNamespace(pid=4242, wait=lambda: 0, poll=lambda: 0)
+            fake_control = types.SimpleNamespace(supervise=fake_supervise)
+            orig_spec_from_file = importlib.util.spec_from_file_location
+            orig_module_from_spec = importlib.util.module_from_spec
+
+            def fake_spec(name, location, *args, **kwargs):
+                if name == 'worker_control':
+                    return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                return orig_spec_from_file(name, location, *args, **kwargs)
+
+            def fake_mod(spec):
+                if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                    return fake_control
+                return orig_module_from_spec(spec)
+
+            def fake_cleanup(slot_state, slot_index=None):
+                events.append(('cleanup', slot_state, slot_index))
+
+            with patch.object(worker, 'STATE', base), \
+                    patch.object(worker, 'RUNNER', runner), \
+                    patch.object(worker, 'DOCKER_CLI', base / 'no-docker'), \
+                    patch.object(worker, 'metadata', side_effect=fake_metadata), \
+                    patch.object(worker, 'bounded', side_effect=fake_bounded), \
+                    patch.object(worker.subprocess, 'Popen', return_value=fake_child), \
+                    patch.object(worker.importlib.util, 'spec_from_file_location', side_effect=fake_spec), \
+                    patch.object(worker.importlib.util, 'module_from_spec', side_effect=fake_mod), \
+                    patch.object(worker, 'cleanup_slot_mutable_dirs', side_effect=fake_cleanup) as mock_cleanup:
+                rc = worker.run_slot(1, 2, threading.Event(), [], threading.Lock(), register_signals=False)
+
+            self.assertEqual(rc, 0)
+            mock_cleanup.assert_called_once_with(base / 'slots' / 'slot-1', slot_index=1)
+            self.assertEqual(events, [
+                'before_on_drained',
+                ('cleanup', base / 'slots' / 'slot-1', 1),
+                'after_on_drained',
+            ])
+
 
 if __name__ == '__main__':
     unittest.main()
