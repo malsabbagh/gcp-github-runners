@@ -189,8 +189,8 @@ def supervise(worker, child, broker_url, metadata, bounded, opener, marker,
                         ack = seen[phase]
                     request('ack', ack)
                     if slot_mode and phase == 'drain' and on_drained is not None and not drained_notified:
-                        drained_notified = True
                         on_drained()
+                        drained_notified = True
         except (OSError, ValueError, RuntimeError):
             # Provider/HTTP errors may contain material. No exception text logs.
             pass

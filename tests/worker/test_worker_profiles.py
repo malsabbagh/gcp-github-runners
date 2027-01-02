@@ -612,6 +612,47 @@ const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook
         self.assertEqual(ack_attempts_single, 3)
         self.assertEqual(drained_calls_single, [])
 
+        # If on_drained raises OSError on first call, it is retried after the next successful ack.
+        retry_calls = []
+        retry_acks = 0
+        retry_sleeps = 0
+
+        def retry_bounded(_opener, request):
+            nonlocal retry_acks
+            if request.full_url.endswith('/poll'):
+                return json.dumps({'ok': True, 'operation': op}).encode()
+            retry_acks += 1
+            return b'{"ok":true}'
+
+        def retry_sleep(_delay):
+            nonlocal retry_sleeps
+            retry_sleeps += 1
+            if retry_sleeps == 3:
+                raise KeyboardInterrupt()
+
+        def flaky_on_drained():
+            retry_calls.append(retry_acks)
+            if len(retry_calls) == 1:
+                raise OSError('transient cleanup failure')
+
+        with patch.object(control, 'process_group_quiet', return_value=True):
+            with self.assertRaises(KeyboardInterrupt):
+                control.supervise(
+                    worker_body,
+                    types.SimpleNamespace(pid=4242, poll=lambda: 0),
+                    'https://broker.example.invalid/bootstrap',
+                    lambda _path: 'synthetic_assertion',
+                    retry_bounded,
+                    object(),
+                    lambda _name, _value: None,
+                    clock_sleep=retry_sleep,
+                    quiet=lambda: True,
+                    slot_mode=True,
+                    on_drained=flaky_on_drained,
+                )
+        self.assertEqual(retry_acks, 3)
+        self.assertEqual(retry_calls, [1, 2])
+
     def test_multi_runner_on_drained_cleans_slot_immediately_and_only_once(self):
         worker = load_worker()
         alloc_key = 'a' * 64
@@ -675,16 +716,17 @@ const {{ createAllocationBootstrapBroker }} = require('./cloud-functions/webhook
 
             fake_child = types.SimpleNamespace(pid=4242, wait=lambda: 0, poll=lambda: 0)
             fake_control = types.SimpleNamespace(supervise=fake_supervise)
+            fake_spec_obj = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
             orig_spec_from_file = importlib.util.spec_from_file_location
             orig_module_from_spec = importlib.util.module_from_spec
 
             def fake_spec(name, location, *args, **kwargs):
                 if name == 'worker_control':
-                    return types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
+                    return fake_spec_obj
                 return orig_spec_from_file(name, location, *args, **kwargs)
 
             def fake_mod(spec):
-                if hasattr(spec, 'loader') and spec.loader is not None and not hasattr(spec, 'name'):
+                if spec is fake_spec_obj:
                     return fake_control
                 return orig_module_from_spec(spec)
 
