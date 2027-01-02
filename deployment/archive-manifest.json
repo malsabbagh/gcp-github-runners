@@ -24,7 +24,7 @@
     },
     {
       "path": "cloud-functions/shared-domain/allocation-domain.js",
-      "sha256": "850c01d16631d1f186b2358126f009d8019dbe4bfa0ac212e013b3af3e272b85"
+      "sha256": "1b7a67a8e8dd5d27c34da6302b53f7480e2a74fbaf7c4dad5ebcf05252a92d65"
     },
     {
       "path": "cloud-functions/webhook-handler/admission/github-app-runner-adapter.js",

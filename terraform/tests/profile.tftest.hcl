@@ -1029,8 +1029,8 @@ run "gcs_build_cache_enabled_and_nvme_scratch_disks" {
 run "worker_egress_cloud_nat_standard_default" {
   command = plan
   assert {
-    condition     = length(google_compute_router.workers) == 1 && length(google_compute_router_nat.workers) == 1 && google_compute_router_nat.workers[0].auto_network_tier == "STANDARD" && length(google_compute_firewall.workers_deny_ingress) == 0
-    error_message = "Default cloud_nat egress mode must create one Cloud Router and one STANDARD-tier Cloud NAT with no deny-ingress firewall."
+    condition     = length(google_compute_router.workers) == 1 && length(google_compute_router_nat.workers) == 1 && google_compute_router_nat.workers[0].auto_network_tier == "STANDARD" && length(google_compute_firewall.workers_deny_ingress) == 0 && length(google_compute_firewall.workers_deny_ingress_ipv6) == 0
+    error_message = "Default cloud_nat egress mode must create one Cloud Router and one STANDARD-tier Cloud NAT with no deny-ingress firewalls."
   }
   assert {
     condition     = length(google_compute_instance_template.worker.network_interface[0].access_config) == 0 && !contains(module.iam.role_permissions.provisioner, "compute.subnetworks.useExternalIp") && !contains(keys(local.runtime_environment), "WORKER_EGRESS_MODE") && !contains(keys(local.provisioner_environment), "WORKER_EGRESS_MODE") && output.infrastructure_config.worker_egress_mode == "cloud_nat" && output.infrastructure_config.nat_network_tier == "STANDARD"
@@ -1066,12 +1066,16 @@ run "worker_egress_direct_standard_ephemeral" {
     }
   }
   assert {
-    condition     = length(google_compute_router.workers) == 0 && length(google_compute_router_nat.workers) == 0 && length(google_compute_firewall.workers_deny_ingress) == 1
-    error_message = "direct_standard_ephemeral must remove Cloud Router/NAT and create the deny-all-ingress VPC firewall rule."
+    condition     = length(google_compute_router.workers) == 0 && length(google_compute_router_nat.workers) == 0 && length(google_compute_firewall.workers_deny_ingress) == 1 && length(google_compute_firewall.workers_deny_ingress_ipv6) == 1
+    error_message = "direct_standard_ephemeral must remove Cloud Router/NAT and create both IPv4 and IPv6 deny-all-ingress VPC firewall rules."
   }
   assert {
-    condition     = google_compute_firewall.workers_deny_ingress[0].direction == "INGRESS" && google_compute_firewall.workers_deny_ingress[0].priority == 1000 && contains(google_compute_firewall.workers_deny_ingress[0].source_ranges, "0.0.0.0/0") && anytrue([for d in google_compute_firewall.workers_deny_ingress[0].deny : d.protocol == "all"])
-    error_message = "workers_deny_ingress must deny all IPv4 ingress traffic at priority 1000."
+    condition     = google_compute_firewall.workers_deny_ingress[0].direction == "INGRESS" && google_compute_firewall.workers_deny_ingress[0].priority == 0 && contains(google_compute_firewall.workers_deny_ingress[0].source_ranges, "0.0.0.0/0") && anytrue([for d in google_compute_firewall.workers_deny_ingress[0].deny : d.protocol == "all"])
+    error_message = "workers_deny_ingress must deny all IPv4 ingress traffic at priority 0."
+  }
+  assert {
+    condition     = google_compute_firewall.workers_deny_ingress_ipv6[0].direction == "INGRESS" && google_compute_firewall.workers_deny_ingress_ipv6[0].priority == 0 && contains(google_compute_firewall.workers_deny_ingress_ipv6[0].source_ranges, "::/0") && anytrue([for d in google_compute_firewall.workers_deny_ingress_ipv6[0].deny : d.protocol == "all"])
+    error_message = "workers_deny_ingress_ipv6 must deny all IPv6 ingress traffic at priority 0."
   }
   assert {
     condition     = length(google_compute_instance_template.worker.network_interface[0].access_config) == 1 && google_compute_instance_template.worker.network_interface[0].access_config[0].network_tier == "STANDARD" && length(google_compute_instance_template.worker_profile["fast"].network_interface[0].access_config) == 1 && google_compute_instance_template.worker_profile["fast"].network_interface[0].access_config[0].network_tier == "STANDARD"

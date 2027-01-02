@@ -191,6 +191,9 @@ test('worker egress mode normalization and NIC accessConfigs validation', () => 
   assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '34.120.1.5' }] }, 'direct_standard_ephemeral', { requireTemplateEphemeral: true }), false);
   assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '34.120.1.5' }] }, 'direct_standard_ephemeral'), true);
   assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '999.0.0.1' }] }, 'direct_standard_ephemeral'), false);
+  for (const reservedIp of ['0.0.0.0', '10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254', '172.16.0.1', '192.168.1.1', '224.0.0.1', '255.255.255.255']) {
+    assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: reservedIp }] }, 'direct_standard_ephemeral'), false, reservedIp);
+  }
   assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: 123 }] }, 'direct_standard_ephemeral'), false);
   assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [] }, 'direct_standard_ephemeral'), false);
   assert.equal(domain.isValidWorkerAccessConfigs({}, 'direct_standard_ephemeral'), false);

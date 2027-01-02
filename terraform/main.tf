@@ -292,8 +292,19 @@ resource "google_compute_firewall" "workers_deny_ingress" {
   name          = "${var.name_prefix}-workers-deny-ingress"
   network       = google_compute_network.workers.id
   direction     = "INGRESS"
-  priority      = 1000
+  priority      = 0
   source_ranges = ["0.0.0.0/0"]
+  deny {
+    protocol = "all"
+  }
+}
+resource "google_compute_firewall" "workers_deny_ingress_ipv6" {
+  count         = var.worker_egress_mode == "direct_standard_ephemeral" ? 1 : 0
+  name          = "${var.name_prefix}-workers-deny-ingress-ipv6"
+  network       = google_compute_network.workers.id
+  direction     = "INGRESS"
+  priority      = 0
+  source_ranges = ["::/0"]
   deny {
     protocol = "all"
   }

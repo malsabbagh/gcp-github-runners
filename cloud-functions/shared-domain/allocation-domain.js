@@ -656,6 +656,17 @@ function normalizeWorkerEgressMode(value) {
   return typeof value === 'string' && WORKER_EGRESS_MODES.includes(value) ? value : null;
 }
 
+function isGloballyRoutableIPv4(value) {
+  if (typeof value !== 'string' || !IPV4_RE.test(value)) return false;
+  const [a, b] = value.split('.').map(Number);
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  return true;
+}
+
 function isValidWorkerAccessConfigs(nic, workerEgressMode = DEFAULT_WORKER_EGRESS_MODE, { requireTemplateEphemeral = false } = {}) {
   const mode = normalizeWorkerEgressMode(workerEgressMode);
   if (!isPlainObject(nic) || !mode) return false;
@@ -669,7 +680,7 @@ function isValidWorkerAccessConfigs(nic, workerEgressMode = DEFAULT_WORKER_EGRES
   if (!isPlainObject(cfg) || cfg.type !== 'ONE_TO_ONE_NAT' || cfg.networkTier !== 'STANDARD') return false;
   if (cfg.natIP === undefined || cfg.natIP === '') return true;
   if (requireTemplateEphemeral) return false;
-  return typeof cfg.natIP === 'string' && IPV4_RE.test(cfg.natIP);
+  return isGloballyRoutableIPv4(cfg.natIP);
 }
 
 module.exports = {
