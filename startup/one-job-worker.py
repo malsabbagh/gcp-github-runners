@@ -628,11 +628,18 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
     worker = {**body, 'runnerId': result['runnerId'], 'runnerName': result['runnerName'],
         'incarnation': result['incarnation']}
     if is_multi:
+        cleaned = False
+        def cleanup_once():
+            nonlocal cleaned
+            if not cleaned:
+                cleaned = True
+                cleanup_slot_mutable_dirs(slot_state, slot_index=slot_index)
         try:
             control.supervise(worker, child, broker_url, metadata, bounded,
-                opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name)
+                opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name,
+                on_drained=cleanup_once)
         finally:
-            cleanup_slot_mutable_dirs(slot_state, slot_index=slot_index)
+            cleanup_once()
     else:
         control.supervise(worker, child, broker_url, metadata, bounded,
             opener, marker)
