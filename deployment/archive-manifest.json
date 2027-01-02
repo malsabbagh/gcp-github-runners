@@ -12,11 +12,11 @@
     },
     {
       "path": "cloud-functions/cleanup-function/lifecycle-dispatcher.js",
-      "sha256": "b4c0b72589067c7cd4f9806d5f3114c4231e43f625339f58e820cb7ddc656e6e"
+      "sha256": "a940f5042d84f9722e9bea12d9b3c83aa9364ce5c2ee436b3012994960217a7b"
     },
     {
       "path": "cloud-functions/cleanup-function/retirement-controller.js",
-      "sha256": "c40f732d4628ed2f009a80ed0272c29d3981fd4c9e80830606e4e626d6b0fda6"
+      "sha256": "2d3a2f5eb00ed2f410ae4c4e81b40017f3929366677ab5e7dfe2f15614c9d1c2"
     },
     {
       "path": "cloud-functions/cleanup-function/runner-cleanup.sh",
@@ -44,7 +44,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
-      "sha256": "6186f930251791a6046799976522dcdb76df2ce2827c374755e6666551d4f058"
+      "sha256": "42f6abd4f433d1e4429418065783700c1594c2d16508ba50434f90ba9397060c"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",
@@ -124,7 +124,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/worker-control/worker-control.js",
-      "sha256": "c751d49f94f2b15298d7beba342e2983393a0b6eff1fea15ea46414ea10c3a16"
+      "sha256": "edfb3f0fd9f6907868f3017be1d4db3d0d6310503070ad47caa617239f33b345"
     },
     {
       "path": "controller-entry.js",

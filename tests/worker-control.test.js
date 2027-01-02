@@ -53,3 +53,17 @@ test('incarnation mutation during signed verification is fenced before durable a
   const res=response(),body={worker:f.worker,operation:f.op,state:'drained'};await control.handle({path:'/bootstrap/worker-control/ack',method:'POST',get:()=> 'Bearer '+'a'.repeat(80),is:()=>true,body,rawBody:Buffer.from(JSON.stringify(body))},res);
   assert.equal(res.statusCode,409);assert.equal(f.getEntry().workerControl.acknowledgement,null);
 });
+test('warm-standby poll and ack forward warmStandby and warmAnchorId to verifyIdentity',async()=> {
+  const seen=[];
+  const f=controlFixture({verifyIdentity:async(_assertion,alloc)=>{seen.push(alloc);return {instanceId:'12345',incarnation:alloc.incarnation,project:cfg.PROJECT_ID,zone:cfg.DEFAULT_ZONE,name:alloc.name,serviceAccountEmail:cfg.WORKER_SERVICE_ACCOUNT,serviceAccountUniqueId:cfg.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,checkedAtMs:100,expiresAtMs:1000};}});
+  const warmAnchorId='a'.repeat(64);
+  const e=f.getEntry();e.warmStandby=true;e.warmAnchorId=warmAnchorId;f.setEntry(e);
+  await f.control.requestDrain(f.op);
+  assert.equal((await f.call('poll',f.worker)).statusCode,200);
+  assert.equal((await f.call('ack',{worker:f.worker,operation:f.op,state:'drained'})).statusCode,200);
+  assert.equal(seen.length,2);
+  for (const alloc of seen) {
+    assert.equal(alloc.warmStandby,true);
+    assert.equal(alloc.warmAnchorId,warmAnchorId);
+  }
+});

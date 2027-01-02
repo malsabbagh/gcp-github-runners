@@ -224,3 +224,84 @@ test('malformed or corrupted prior drain operation can never authorize stop', as
     assert.ok(!f.calls.includes('worker.stop')); assert.equal(f.calls.length, before);
   }
 });
+test('warm-standby claimed VM dispatches drain and stop for runnersPerVm 1 and 4 and rejects mismatches', async () => {
+  const warmAnchorId = 'a'.repeat(64);
+  for (const runnersPerVm of [1, 4]) {
+    const f = fixture();
+    const warmName = `warm-qual-${'b'.repeat(16)}`;
+    const runnerName = runnersPerVm > 1 ? `${warmName}-s0` : warmName;
+    const e = f.getEntry();
+    e.name = warmName;
+    e.warmStandby = true;
+    e.warmAnchorId = warmAnchorId;
+    e.profileName = 'qual-warm';
+    e.runnersPerVm = runnersPerVm;
+    if (runnersPerVm > 1) { e.slotIndex = 0; e.runnerName = runnerName; }
+    e.bootstrap.runnerName = runnerName;
+    e.runnerIdentity.name = runnerName;
+    const comp = JSON.parse(f.job.completion);
+    comp.runnerName = runnerName;
+    f.job.completion = JSON.stringify(comp);
+    f.job.bootstrap = JSON.stringify(e.bootstrap);
+    const bound = binding(f.request.key, e, knownReceipt({entry: e, job: f.job}));
+    e.lifecycle.drain.binding = bound;
+    e.lifecycle.drain.actualCompletion = f.job.completion;
+    f.setEntry(e);
+    f.job.lifecycle = JSON.stringify(e.lifecycle);
+    f.vm.name = warmName;
+    f.vm.selfLink = `https://www.googleapis.com/compute/v1/projects/example-project/zones/zone-a/instances/${warmName}`;
+    f.vm.metadata.items = [
+      {key: 'warm-standby', value: 'true'},
+      {key: 'warm-anchor-id', value: warmAnchorId},
+      {key: 'vm-id', value: warmName},
+      {key: 'worker-profile', value: runnersPerVm === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner'},
+      {key: 'runner-count', value: String(runnersPerVm)},
+      {key: 'worker-pool', value: 'qual-warm'},
+      {key: 'repo-owner', value: 'example-owner'},
+      {key: 'repo-name', value: 'example-repository'},
+    ];
+    f.setRows([{id: 77, name: runnerName, busy: false, labels: e.runnerIdentity.labels.map(name => ({name}))}]);
+    const req = {...f.request, name: warmName};
+    assert.equal((await f.dispatcher.dispatchIntent(req)).status, 'acknowledged');
+    const afterDrain = f.getEntry();
+    afterDrain.lifecycle.stop = {...structuredClone(afterDrain.lifecycle.drain), dispatch: undefined};
+    f.setEntry(afterDrain);
+    f.job.lifecycle = JSON.stringify(afterDrain.lifecycle);
+    assert.equal((await f.dispatcher.dispatchIntent({...req, phase: 'stop'})).status, 'acknowledged');
+  }
+  for (const mismatch of ['anchor', 'pool', 'name']) {
+    const f = fixture();
+    const warmName = mismatch === 'name' ? `runner-qual-${'c'.repeat(16)}` : `warm-qual-${'c'.repeat(16)}`;
+    const e = f.getEntry();
+    e.name = warmName;
+    e.warmStandby = true;
+    e.warmAnchorId = warmAnchorId;
+    e.profileName = 'qual-warm';
+    e.runnersPerVm = 1;
+    e.bootstrap.runnerName = warmName;
+    e.runnerIdentity.name = warmName;
+    const comp = JSON.parse(f.job.completion);
+    comp.runnerName = warmName;
+    f.job.completion = JSON.stringify(comp);
+    f.job.bootstrap = JSON.stringify(e.bootstrap);
+    e.lifecycle.drain.binding = binding(f.request.key, e, knownReceipt({entry: e, job: f.job}));
+    e.lifecycle.drain.actualCompletion = f.job.completion;
+    f.setEntry(e);
+    f.job.lifecycle = JSON.stringify(e.lifecycle);
+    f.vm.name = warmName;
+    f.vm.selfLink = `https://www.googleapis.com/compute/v1/projects/example-project/zones/zone-a/instances/${warmName}`;
+    f.vm.metadata.items = [
+      {key: 'warm-standby', value: 'true'},
+      {key: 'warm-anchor-id', value: mismatch === 'anchor' ? 'd'.repeat(64) : warmAnchorId},
+      {key: 'vm-id', value: warmName},
+      {key: 'worker-profile', value: 'trusted-private-one-job'},
+      {key: 'runner-count', value: '1'},
+      {key: 'worker-pool', value: mismatch === 'pool' ? 'other-pool' : 'qual-warm'},
+      {key: 'repo-owner', value: 'example-owner'},
+      {key: 'repo-name', value: 'example-repository'},
+    ];
+    f.setRows([{id: 77, name: warmName, busy: false, labels: e.runnerIdentity.labels.map(name => ({name}))}]);
+    assert.equal((await f.dispatcher.dispatchIntent({...f.request, name: warmName})).status, 'preserved');
+    assert.ok(!f.calls.includes('worker.drain'));
+  }
+});

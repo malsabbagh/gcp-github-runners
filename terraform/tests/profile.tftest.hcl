@@ -988,8 +988,8 @@ run "reject_required_runner_labels_missing_routing_label" {
 run "gcs_build_cache_disabled_by_default" {
   command = plan
   assert {
-    condition     = length(google_storage_bucket.build_cache) == 0 && length(module.iam.gcs_build_cache_members) == 0 && !contains(keys(local.runtime_environment), "GCS_BUILD_CACHE_BUCKET") && output.infrastructure_config.gcs_build_cache_bucket == null
-    error_message = "GCS build cache must default off with zero bucket resources, IAM grants, or runtime env vars."
+    condition     = length(google_storage_bucket.build_cache) == 0 && length(google_project_service.build_cache_sts) == 0 && length(module.iam.gcs_build_cache_members) == 0 && !contains(keys(local.runtime_environment), "GCS_BUILD_CACHE_BUCKET") && output.infrastructure_config.gcs_build_cache_bucket == null
+    error_message = "GCS build cache must default off with zero bucket resources, STS API resources, IAM grants, or runtime env vars."
   }
 }
 
@@ -1013,8 +1013,8 @@ run "gcs_build_cache_enabled_and_nvme_scratch_disks" {
     }
   }
   assert {
-    condition     = length(google_storage_bucket.build_cache) == 1 && google_storage_bucket.build_cache[0].location == var.region && google_storage_bucket.build_cache[0].uniform_bucket_level_access && google_storage_bucket.build_cache[0].public_access_prevention == "enforced" && length(google_storage_bucket.build_cache[0].lifecycle_rule) == 2
-    error_message = "Enabled GCS build cache must create a private regional bucket with 7-day Delete and 1-day AbortIncompleteMultipartUpload lifecycle rules."
+    condition     = length(google_storage_bucket.build_cache) == 1 && google_storage_bucket.build_cache[0].location == var.region && google_storage_bucket.build_cache[0].uniform_bucket_level_access && google_storage_bucket.build_cache[0].public_access_prevention == "enforced" && length(google_storage_bucket.build_cache[0].lifecycle_rule) == 2 && length(google_project_service.build_cache_sts) == 1 && google_project_service.build_cache_sts[0].service == "sts.googleapis.com"
+    error_message = "Enabled GCS build cache must enable sts.googleapis.com and create a private regional bucket with 7-day Delete and 1-day AbortIncompleteMultipartUpload lifecycle rules."
   }
   assert {
     condition     = length(module.iam.gcs_build_cache_members) == 1 && length(module.iam.gcs_build_cache_bindings) == 1 && module.iam.gcs_build_cache_bindings[0].bucket == google_storage_bucket.build_cache[0].name && module.iam.gcs_build_cache_bindings[0].role == "roles/storage.objectUser" && length(module.iam.role_permissions.worker) == 0 && !contains(keys(local.provisioner_environment), "GCS_BUILD_CACHE_BUCKET") && local.runtime_environment.GCS_BUILD_CACHE_BUCKET == google_storage_bucket.build_cache[0].name

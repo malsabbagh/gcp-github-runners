@@ -224,6 +224,11 @@ resource "google_project_service" "required" {
   service            = each.value
   disable_on_destroy = false
 }
+resource "google_project_service" "build_cache_sts" {
+  count              = var.enable_gcs_build_cache ? 1 : 0
+  service            = "sts.googleapis.com"
+  disable_on_destroy = false
+}
 resource "google_service_account" "runtime" {
   for_each     = toset(["controller", "provisioner", "cleanup", "worker"])
   account_id   = "${var.name_prefix}-${each.key}"
@@ -429,7 +434,7 @@ module "controller" {
   build_service_account     = var.function_build_service_account
   min_instance_count        = var.webhook_min_instance_count
   environment               = local.runtime_environment
-  depends_on                = [module.iam, google_project_service.required]
+  depends_on                = [module.iam, google_project_service.required, google_project_service.build_cache_sts]
 }
 module "worker_access" {
   source                      = "./modules/worker-access"
