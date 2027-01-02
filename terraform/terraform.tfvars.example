@@ -24,3 +24,10 @@ runtime_readiness = {}
 
 # Opt-in for an attended short pilot only; omit for normal workloads.
 # pilot_worker_max_runtime_seconds = 1800
+
+# Worker internet egress mode:
+# - "cloud_nat" (default): private-only VMs via Cloud NAT (pays ~$0.045/GiB NAT data processing on inbound + outbound).
+# - "direct_standard_ephemeral": attaches a Standard-Tier ephemeral external IPv4 per Spot VM (~$0.0025/hr while running,
+#   free inbound traffic, 200 GiB/month/region free Standard-Tier egress) with an explicit deny-all-ingress VPC firewall rule.
+# worker_egress_mode = "cloud_nat"
+# nat_network_tier = "STANDARD"

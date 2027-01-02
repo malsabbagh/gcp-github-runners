@@ -163,3 +163,39 @@ test('synthesizeOrgRepoConfig enforces private/visibility/archived and org owner
     assert.throws(() => domain.synthesizeOrgRepoConfig(bad));
   }
 });
+
+test('worker egress mode normalization and NIC accessConfigs validation', () => {
+  assert.deepEqual(domain.WORKER_EGRESS_MODES, ['cloud_nat', 'direct_standard_ephemeral']);
+  assert.equal(domain.DEFAULT_WORKER_EGRESS_MODE, 'cloud_nat');
+  assert.equal(domain.normalizeWorkerEgressMode(undefined), 'cloud_nat');
+  assert.equal(domain.normalizeWorkerEgressMode('cloud_nat'), 'cloud_nat');
+  assert.equal(domain.normalizeWorkerEgressMode('direct_standard_ephemeral'), 'direct_standard_ephemeral');
+  for (const bad of [null, '', 'nat', 'PREMIUM', 123, {}]) {
+    assert.equal(domain.normalizeWorkerEgressMode(bad), null);
+  }
+
+  // Default cloud_nat mode
+  assert.equal(domain.isValidWorkerAccessConfigs({}), true);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [], ipv6AccessConfigs: [] }), true);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{}] }), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ ipv6AccessConfigs: [{}] }), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ ipv6AccessConfigs: 'bad' }), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: 'bad' }), false);
+  assert.equal(domain.isValidWorkerAccessConfigs(null, 'cloud_nat'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({}, 'invalid_mode'), false);
+
+  // direct_standard_ephemeral mode
+  const stdCfg = { name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD' };
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [stdCfg] }, 'direct_standard_ephemeral', { requireTemplateEphemeral: true }), true);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '' }] }, 'direct_standard_ephemeral', { requireTemplateEphemeral: true }), true);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '34.120.1.5' }] }, 'direct_standard_ephemeral', { requireTemplateEphemeral: true }), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '34.120.1.5' }] }, 'direct_standard_ephemeral'), true);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: '999.0.0.1' }] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, natIP: 123 }] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({}, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [stdCfg, stdCfg] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, networkTier: 'PREMIUM' }] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [{ ...stdCfg, type: 'DIRECT' }] }, 'direct_standard_ephemeral'), false);
+  assert.equal(domain.isValidWorkerAccessConfigs({ accessConfigs: [stdCfg], ipv6AccessConfigs: [{}] }, 'direct_standard_ephemeral'), false);
+});

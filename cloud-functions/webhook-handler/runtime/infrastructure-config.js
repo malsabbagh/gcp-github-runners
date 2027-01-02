@@ -21,7 +21,7 @@ const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
 const ORG_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
 const POSITIVE_ID_RE = /^[1-9][0-9]{0,15}$/;
 const ORG_ADMISSION_MODES = new Set(["explicit_allowlist"]);
-const { DEFAULT_PROFILE_NAME, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
+const { DEFAULT_PROFILE_NAME, normalizeWorkerEgressMode, parseAllowedRepositories, parseRunnerProfiles } = require("../../shared-domain/allocation-domain");
 
 function parseOrgConfiguration(env) {
   const hasLogin = env.GITHUB_ORG_LOGIN !== undefined && env.GITHUB_ORG_LOGIN !== "";
@@ -95,6 +95,10 @@ function readInfrastructureConfiguration(env = process.env) {
   const gcsBuildCacheBucket = env.GCS_BUILD_CACHE_BUCKET === undefined
     ? undefined
     : required(env, "GCS_BUILD_CACHE_BUCKET", GCS_BUCKET_RE);
+  const workerEgressMode = normalizeWorkerEgressMode(env.WORKER_EGRESS_MODE);
+  if (!workerEgressMode) {
+    throw new Error("Invalid WORKER_EGRESS_MODE");
+  }
   if (runnerProfiles && runnerProfiles.length > 0 && provisioningTransport !== "cloud_run_direct") {
     throw new Error("Non-empty RUNNER_PROFILES_JSON requires cloud_run_direct transport");
   }
@@ -128,6 +132,7 @@ function readInfrastructureConfiguration(env = process.env) {
         : {})),
     ...(runnerProfiles !== undefined ? { RUNNER_PROFILES: runnerProfiles } : {}),
     ...(gcsBuildCacheBucket !== undefined ? { GCS_BUILD_CACHE_BUCKET: gcsBuildCacheBucket } : {}),
+    WORKER_EGRESS_MODE: workerEgressMode,
     ...parseOrgConfiguration(env),
   });
 }

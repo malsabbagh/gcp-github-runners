@@ -19,6 +19,9 @@ const PROFILE_ZONE_RE = /^[a-z]+(?:-[a-z]+)+[0-9]+-[a-z]$/;
 const PROFILE_LABEL_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const PROFILE_ARCH_SET = new Set(['x64', 'arm64']);
 const RESERVED_ROUTING_LABELS = new Set(['self-hosted', 'linux', 'windows', 'macos', 'x64', 'arm', 'arm64']);
+const WORKER_EGRESS_MODES = Object.freeze(['cloud_nat', 'direct_standard_ephemeral']);
+const DEFAULT_WORKER_EGRESS_MODE = 'cloud_nat';
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
 const FORBIDDEN_PROVISIONER_PROFILE_KEYS = ['privateKeyVersion', 'webhookSecretVersion', 'appId', 'installationId', 'runnerGroupId'];
 const LOCAL_SSD_SUPPORTED_PREFIXES = Object.freeze(['c2d-', 'n2-', 'n2d-', 'c3-', 'c3d-', 'c4-', 'c4a-']);
 const LOCAL_SSD_UNSUPPORTED_PREFIXES = Object.freeze(['e2-', 't2a-']);
@@ -648,11 +651,34 @@ function mergeConsumedSlotIndices(existing, additional, retiredIndex) {
   return [...consumed].sort((a, b) => a - b);
 }
 
+function normalizeWorkerEgressMode(value) {
+  if (value === undefined) return DEFAULT_WORKER_EGRESS_MODE;
+  return typeof value === 'string' && WORKER_EGRESS_MODES.includes(value) ? value : null;
+}
+
+function isValidWorkerAccessConfigs(nic, workerEgressMode = DEFAULT_WORKER_EGRESS_MODE, { requireTemplateEphemeral = false } = {}) {
+  const mode = normalizeWorkerEgressMode(workerEgressMode);
+  if (!isPlainObject(nic) || !mode) return false;
+  if (nic.ipv6AccessConfigs !== undefined && (!Array.isArray(nic.ipv6AccessConfigs) || nic.ipv6AccessConfigs.length > 0)) {
+    return false;
+  }
+  if (nic.accessConfigs !== undefined && !Array.isArray(nic.accessConfigs)) return false;
+  if (mode === 'cloud_nat') return !nic.accessConfigs || nic.accessConfigs.length === 0;
+  if (!Array.isArray(nic.accessConfigs) || nic.accessConfigs.length !== 1) return false;
+  const cfg = nic.accessConfigs[0];
+  if (!isPlainObject(cfg) || cfg.type !== 'ONE_TO_ONE_NAT' || cfg.networkTier !== 'STANDARD') return false;
+  if (cfg.natIP === undefined || cfg.natIP === '') return true;
+  if (requireTemplateEphemeral) return false;
+  return typeof cfg.natIP === 'string' && IPV4_RE.test(cfg.natIP);
+}
+
 module.exports = {
   ALLOCATION_STATES,
   ENTRY_RECOVERY_STATES,
   TERMINAL_JOB_STATES,
   RETIREMENT_STATUSES,
+  WORKER_EGRESS_MODES,
+  DEFAULT_WORKER_EGRESS_MODE,
   isPlainObject,
   isValidRunnersPerVm,
   isMultiRunnerEntry,
@@ -660,6 +686,8 @@ module.exports = {
   readPoolEntries,
   runTransactionWithRetry,
   mergeConsumedSlotIndices,
+  normalizeWorkerEgressMode,
+  isValidWorkerAccessConfigs,
   createRepositoryScope,
   parseAllowedRepositories,
   synthesizeOrgRepoConfig,

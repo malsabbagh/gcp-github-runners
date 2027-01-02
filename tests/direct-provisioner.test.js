@@ -714,3 +714,102 @@ test('direct provisioner merges static template labels safely, forwards optional
   assert.equal(lastInsert.instanceResource.labels.gh_repo_id, 'id-111222');
   assert.equal(lastInsert.instanceResource.labels.gh_install_id, 'id-333444');
 });
+
+test('direct_standard_ephemeral validates Standard ephemeral template, inserts accessConfigs, hydrates natIP and rejects invalid mode', async () => {
+  const stdAccessConfig = { type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD' };
+  const opts = { workerServiceAccount: WORKER_SA, runnersPerVm: 1, workerEgressMode: 'direct_standard_ephemeral' };
+  assert.equal(
+    validateTemplate(makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [stdAccessConfig] }] }), opts).expectedProfile,
+    'trusted-private-one-job'
+  );
+  assert.equal(
+    validateTemplate(makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [{ name: 'External NAT', ...stdAccessConfig }] }] }), opts).expectedProfile,
+    'trusted-private-one-job'
+  );
+  for (const bad of [
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET }] }),
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [{ type: 'ONE_TO_ONE_NAT', networkTier: 'PREMIUM' }] }] }),
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [{ ...stdAccessConfig, natIP: '34.120.1.5' }] }] }),
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [{ type: 'OTHER', networkTier: 'STANDARD' }] }] }),
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [stdAccessConfig, stdAccessConfig] }] }),
+    makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [stdAccessConfig], ipv6AccessConfigs: [{}] }] }),
+  ]) {
+    assert.throws(() => validateTemplate(bad, opts), /PROVISIONER_TEMPLATE_INVALID/);
+  }
+  assert.throws(() => validateTemplate(makeTemplate(), { ...opts, workerEgressMode: 'bad_mode' }), /PROVISIONER_TEMPLATE_INVALID/);
+  assert.throws(() => createDirectProvisioner({
+    firestore: makeFirestore(),
+    compute: {},
+    instanceTemplates: {},
+    project: PROJECT,
+    instanceTemplateName: 'runner-tpl',
+    workerServiceAccount: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    repositoryOwner: 'example',
+    repositoryName: 'repo',
+    workerEgressMode: 'bad_mode',
+  }), /PROVISIONER_EGRESS_MODE_INVALID/);
+
+  const futureExpires = Date.now() + 600_000;
+  const entry = {
+    name: NAME, token: TOKEN, state: 'pending', zone: ZONE, project: PROJECT,
+    bootstrapExpiresAtMs: futureExpires, creationStarted: false,
+  };
+  const fs = makeFirestore({
+    'provisioning_pools/global': { entries: JSON.stringify({ [KEY]: entry }) },
+    [`job_provisioning/${KEY}`]: { done: false, state: 'pending' },
+  });
+  let lastInsert;
+  const prov = createProductionProvisioner({
+    environment: {
+      GOOGLE_CLOUD_PROJECT: PROJECT,
+      INSTANCE_TEMPLATE_NAME: 'runner-tpl',
+      WORKER_SERVICE_ACCOUNT: WORKER_SA,
+      WORKER_SERVICE_ACCOUNT_UNIQUE_ID: WORKER_UID,
+      ALLOCATION_BROKER_URL: BROKER_URL,
+      GITHUB_REPO_OWNER: 'example',
+      GITHUB_REPO_NAME: 'repo',
+      PROVISIONER_URL,
+      CONTROLLER_SERVICE_ACCOUNT_UNIQUE_ID: CONTROLLER_UID,
+      WORKER_EGRESS_MODE: 'direct_standard_ephemeral',
+    },
+    clients: {
+      firestore: fs,
+      compute: {
+        insert: async req => { lastInsert = req; return [{ name: 'op-std-nat' }]; },
+        get: async () => [{
+          id: '123456789',
+          name: NAME,
+          creationTimestamp: '2026-12-29T12:00:00.000Z',
+          status: 'RUNNING',
+          networkInterfaces: [{
+            subnetwork: SUBNET,
+            accessConfigs: [{ name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD', natIP: '34.120.1.5' }],
+          }],
+          serviceAccounts: [{ email: WORKER_SA, scopes: [] }],
+          metadata: { items: [{ key: 'allocation-key', value: KEY }, { key: 'reservation-token', value: TOKEN }] },
+        }],
+      },
+      instanceTemplates: {
+        get: async () => [makeTemplate({ networkInterfaces: [{ subnetwork: SUBNET, accessConfigs: [stdAccessConfig] }] })],
+      },
+    },
+    verifyToken: async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      return { iss: 'https://accounts.google.com', aud: PROVISIONER_URL, sub: CONTROLLER_UID, iat: nowSec - 5, exp: nowSec + 60 };
+    },
+  });
+  const res = makeRes();
+  await prov.handle({
+    method: 'POST',
+    get: k => (k.toLowerCase() === 'authorization' ? 'Bearer aaa.bbb.ccc' : undefined),
+    body: makePayload({ bootstrapExpiresAtMs: futureExpires }),
+  }, res);
+  assert.equal(res.code, 200);
+  assert.equal(res.body.state, 'active');
+  assert.deepEqual(lastInsert.instanceResource.networkInterfaces, [{
+    subnetwork: SUBNET,
+    accessConfigs: [{ name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD' }],
+  }]);
+});

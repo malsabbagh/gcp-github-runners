@@ -5,7 +5,14 @@
 const FAILED_BUILDS = new Set(['FAILURE', 'INTERNAL_ERROR', 'TIMEOUT', 'CANCELLED', 'EXPIRED']);
 const ENTRY_STATES = new Set(['submitting', 'pending', 'active', 'unknown', 'orphaned']);
 const { validRoutingLabels, validRequiredLabels, defaultRequiredLabels } = require('../admission/runner-labels');
-const { createRepositoryScope, DEFAULT_PROFILE_NAME, normalizeProfileName } = require('../../shared-domain/allocation-domain');
+const {
+  createRepositoryScope,
+  DEFAULT_PROFILE_NAME,
+  DEFAULT_WORKER_EGRESS_MODE,
+  normalizeProfileName,
+  normalizeWorkerEgressMode,
+  isValidWorkerAccessConfigs,
+} = require('../../shared-domain/allocation-domain');
 const MAX_JSON = 1048576;
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function problem() { throw new Error('RECOVERY_INPUT_INVALID'); }
@@ -38,7 +45,6 @@ function strictMetadata(instance) {
   }
   return result;
 }
-function emptyOptional(value) { return value === undefined || (Array.isArray(value) && value.length === 0); }
 function privateIPv4(value) {
   if (typeof value !== 'string' || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)) return false;
   const parts = value.split('.').map(Number);
@@ -79,7 +85,9 @@ function mirroredBootstrap(entry, job) {
 
 function createAllocationRecovery({ firestore, compute, cloudBuild, project, zone, zones,
   repositoryOwner, repositoryName, allowedRepositories, workerServiceAccountEmail, workerServiceAccountUniqueId,
-  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [], identity, clock = Date.now }) {
+  brokerUrl, bootstrapTTLms, registeredLabels, routingLabel, requiredLabels, runnerProfiles = [],
+  workerEgressMode = DEFAULT_WORKER_EGRESS_MODE, identity, clock = Date.now }) {
+  const normalizedWorkerEgressMode = normalizeWorkerEgressMode(workerEgressMode);
   const effectiveRequiredLabels = requiredLabels === undefined ? defaultRequiredLabels(routingLabel) : requiredLabels;
   const allowedZones = new Set(Array.isArray(zones) && zones.length ? zones : [zone]);
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
@@ -115,7 +123,8 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
       typeof workerServiceAccountEmail !== 'string' || !/^[1-9][0-9]{5,30}$/.test(workerServiceAccountUniqueId) ||
       !Number.isSafeInteger(bootstrapTTLms) || bootstrapTTLms < 1 || bootstrapTTLms > 900000 ||
       !validRoutingLabels(registeredLabels, routingLabel) ||
-      !validRequiredLabels(effectiveRequiredLabels, registeredLabels, routingLabel)) problem();
+      !validRequiredLabels(effectiveRequiredLabels, registeredLabels, routingLabel) ||
+      !normalizedWorkerEgressMode) problem();
   const url = new URL(brokerUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) problem();
   // Root composes its pure source-derived job identity helper. Injection allows
@@ -205,7 +214,7 @@ function createAllocationRecovery({ firestore, compute, cloudBuild, project, zon
     const nic = instance.networkInterfaces[0];
     if (!nic || !privateIPv4(nic.networkIP) || typeof nic.network !== 'string' || !nic.network ||
         typeof nic.subnetwork !== 'string' || !nic.subnetwork ||
-        !emptyOptional(nic.accessConfigs) || !emptyOptional(nic.ipv6AccessConfigs)) problem();
+        !isValidWorkerAccessConfigs(nic, normalizedWorkerEgressMode)) problem();
     const attrs = strictMetadata(instance);
     for (const key of attrs.keys()) if (/(?:github.*(?:token|pat|secret)|credential)/i.test(key) || key === 'docker-runner-image') problem();
     const runnersPerVm = e.runnersPerVm === undefined ? 1 : e.runnersPerVm;

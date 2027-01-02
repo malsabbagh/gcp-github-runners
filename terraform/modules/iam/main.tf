@@ -10,14 +10,14 @@ resource "google_project_iam_custom_role" "provisioner_compute" {
   project = var.project_id
   role_id = "${replace(var.name_prefix, "-", "_")}_provisioner"
   title   = "One-job worker provisioning"
-  permissions = [
+  permissions = concat([
     "compute.instances.create", "compute.instances.get", "compute.instances.list",
     "compute.instances.setMetadata", "compute.instances.setLabels", "compute.instances.setServiceAccount",
     "compute.instanceTemplates.get", "compute.instanceTemplates.useReadOnly",
     "compute.disks.create", "compute.disks.use", "compute.images.useReadOnly",
     "compute.subnetworks.use", "compute.subnetworks.get", "compute.networks.get",
     "compute.zoneOperations.get", "compute.globalOperations.get", "compute.projects.get"
-  ]
+  ], var.allow_worker_external_ip ? ["compute.subnetworks.useExternalIp"] : [])
 }
 resource "google_project_iam_custom_role" "controller_compute" {
   project     = var.project_id

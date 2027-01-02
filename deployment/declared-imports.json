@@ -226,6 +226,11 @@
   },
   {
     "from": "cloud-functions/webhook-handler/bootstrap/managed-instance-verifier.js",
+    "specifier": "../../shared-domain/allocation-domain",
+    "kind": "static"
+  },
+  {
+    "from": "cloud-functions/webhook-handler/bootstrap/managed-instance-verifier.js",
     "specifier": "google-auth-library",
     "kind": "static"
   },

@@ -478,6 +478,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(called["argv"], ["--project", "example-project"])
         self.assertEqual(called["root"], self.root)
 
+    def test_runtime_keys_includes_worker_egress_mode(self):
+        cli = load_operator_cli()
+        self.assertIn("WORKER_EGRESS_MODE", cli.RUNTIME_KEYS)
+
 
 if __name__ == "__main__":
     unittest.main()

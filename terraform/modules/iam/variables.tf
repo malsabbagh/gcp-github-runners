@@ -34,3 +34,9 @@ variable "gcs_build_cache_bucket" {
     error_message = "Supply a valid GCS bucket name or null."
   }
 }
+
+variable "allow_worker_external_ip" {
+  type        = bool
+  default     = false
+  description = "When true (worker_egress_mode = direct_standard_ephemeral), grants compute.subnetworks.useExternalIp to the provisioner custom role."
+}

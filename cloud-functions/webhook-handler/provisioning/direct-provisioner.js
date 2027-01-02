@@ -4,7 +4,10 @@ const {
   createRepositoryScope,
   parseAllowedRepositories,
   DEFAULT_PROFILE_NAME,
+  DEFAULT_WORKER_EGRESS_MODE,
   normalizeProfileName,
+  normalizeWorkerEgressMode,
+  isValidWorkerAccessConfigs,
   parseRunnerProfiles,
   buildGceBillingLabels,
 } = require('../../shared-domain/allocation-domain');
@@ -106,7 +109,9 @@ function validatePilotProfile(resource, limit) {
   }
 }
 
-function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotWorkerMaxRuntimeSeconds, expectedPool }) {
+function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotWorkerMaxRuntimeSeconds, expectedPool, workerEgressMode = DEFAULT_WORKER_EGRESS_MODE }) {
+  const mode = normalizeWorkerEgressMode(workerEgressMode);
+  if (!mode) throw new Error('PROVISIONER_TEMPLATE_INVALID');
   const properties = template?.properties;
   if (!properties || typeof properties !== 'object') throw new Error('PROVISIONER_TEMPLATE_INVALID');
   validatePilotProfile(properties, pilotWorkerMaxRuntimeSeconds);
@@ -117,8 +122,7 @@ function validateTemplate(template, { workerServiceAccount, runnersPerVm, pilotW
   }
   const networks = properties.networkInterfaces || [];
   if (!Array.isArray(networks) || networks.length !== 1 ||
-      (Array.isArray(networks[0]?.accessConfigs) && networks[0].accessConfigs.length > 0) ||
-      (Array.isArray(networks[0]?.ipv6AccessConfigs) && networks[0].ipv6AccessConfigs.length > 0)) {
+      !isValidWorkerAccessConfigs(networks[0], mode, { requireTemplateEphemeral: true })) {
     throw new Error('PROVISIONER_TEMPLATE_INVALID');
   }
   const subnetwork = networks[0]?.subnetwork;
@@ -263,9 +267,14 @@ function createDirectProvisioner({
   pilotWorkerMaxRuntimeSeconds,
   runnerZones,
   runnerProfiles = [],
+  workerEgressMode = DEFAULT_WORKER_EGRESS_MODE,
   authenticate,
   clock = Date.now,
 } = {}) {
+  const normalizedWorkerEgressMode = normalizeWorkerEgressMode(workerEgressMode);
+  if (!normalizedWorkerEgressMode) {
+    throw new Error('PROVISIONER_EGRESS_MODE_INVALID');
+  }
   const repoScope = createRepositoryScope(allowedRepositories || [{ owner: repositoryOwner, repo: repositoryName }]);
   const templateAllowlist = new Map();
   const profileByName = new Map();
@@ -366,6 +375,7 @@ function createDirectProvisioner({
         runnersPerVm: input.runnersPerVm,
         pilotWorkerMaxRuntimeSeconds: effectiveMaxRuntime,
         expectedPool: allowedProfile.name,
+        workerEgressMode: normalizedWorkerEgressMode,
       });
     } catch (_) {
       await markTerminalFailure(input.allocationKey, input.token);
@@ -479,7 +489,12 @@ function createDirectProvisioner({
         multiProfile: hasConfiguredProfiles,
       }, tpl.labels),
       metadata: { items: Object.entries(metadata).map(([key, value]) => ({ key, value })) },
-      networkInterfaces: [{ subnetwork: tpl.subnetwork }],
+      networkInterfaces: [{
+        subnetwork: tpl.subnetwork,
+        ...(normalizedWorkerEgressMode === 'direct_standard_ephemeral'
+          ? { accessConfigs: [{ name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD' }] }
+          : {}),
+      }],
       serviceAccounts: [{ email: workerServiceAccount, scopes: [] }],
       scheduling: {
         provisioningModel: 'SPOT',
@@ -570,6 +585,8 @@ function createDirectProvisioner({
       if (instance?.status === 'RUNNING' && instance?.name === input.name &&
           /^[1-9][0-9]*$/.test(String(instance.id || '')) &&
           typeof instance.creationTimestamp === 'string' && instance.creationTimestamp &&
+          Array.isArray(instance?.networkInterfaces) && instance.networkInterfaces.length === 1 &&
+          isValidWorkerAccessConfigs(instance.networkInterfaces[0], normalizedWorkerEgressMode) &&
           actualSubMatch && actualSubMatch[1] === tpl.canonicalSubnetwork &&
           actualAccounts.length === 1 && actualAccounts[0]?.email === workerServiceAccount &&
           (!Array.isArray(actualAccounts[0]?.scopes) || actualAccounts[0].scopes.length === 0) &&
@@ -654,6 +671,7 @@ function createProductionProvisioner({ environment = process.env, clients = {}, 
     runnerProfiles: environment.RUNNER_PROFILES_JSON !== undefined
       ? parseRunnerProfiles(environment, { mode: 'provisioner' })
       : [],
+    workerEgressMode: environment.WORKER_EGRESS_MODE,
     authenticate,
   });
 }

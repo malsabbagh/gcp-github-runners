@@ -393,3 +393,63 @@ test('single-label requiredLabels hydrates routing-label-only jobs and rejects i
       requiredLabels: bad, routingLabel: 'fixture-route', identity, clock: () => f.createdMs + 10000 }), /RECOVERY_INPUT_INVALID/);
   }
 });
+
+test('allocation recovery enforces workerEgressMode NIC policy', async () => {
+  const f = fixture();
+  const project = 'example-project'; const zone = 'example-region1-a';
+  const worker = 'worker@example-project.iam.gserviceaccount.com';
+  const broker = 'https://broker.example.invalid';
+  const makeRec = (instance, workerEgressMode) => {
+    const firestore = {
+      collection: name => ({ doc: id => name + '/' + id }),
+      async runTransaction(callback) {
+        const writes = [];
+        const records = structuredClone(f.records);
+        const value = await callback({
+          get: async ref => ({ exists: Object.hasOwn(records, ref), data: () => structuredClone(records[ref]) }),
+          update: (ref, fields) => writes.push([ref, fields]),
+        });
+        for (const [ref, fields] of writes) records[ref] = { ...records[ref], ...fields };
+        return value;
+      },
+    };
+    return createAllocationRecovery({
+      firestore,
+      compute: { async get() { return [structuredClone(instance)]; } },
+      cloudBuild: { async getBuild() { return [{ id: f.entry.buildId, projectId: project, status: 'FAILURE' }]; } },
+      project, zone, repositoryOwner: 'example', repositoryName: 'fixture',
+      workerServiceAccountEmail: worker, workerServiceAccountUniqueId: '123456',
+      brokerUrl: broker, bootstrapTTLms: f.ttl,
+      registeredLabels: ['self-hosted', 'fixture-route'], routingLabel: 'fixture-route',
+      workerEgressMode, identity, clock: () => f.createdMs + 10000,
+    });
+  };
+  const validStd = structuredClone(f.instance);
+  validStd.networkInterfaces[0].accessConfigs = [{
+    name: 'External NAT', type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD', natIP: '34.120.1.5',
+  }];
+  assert.deepEqual(
+    await makeRec(validStd, 'direct_standard_ephemeral').hydrateAllocation(f.key),
+    { status: 'hydrated', reason: 'authoritative-incarnation-bound' }
+  );
+  // Default cloud_nat mode rejects the external IP.
+  assert.deepEqual(
+    await makeRec(validStd, 'cloud_nat').hydrateAllocation(f.key),
+    { status: 'preserved', reason: 'binding-or-state-unverified' }
+  );
+  // direct_standard_ephemeral rejects missing accessConfigs, PREMIUM tier, bad natIP, and IPv6.
+  for (const mutate of [
+    nic => { delete nic.accessConfigs; },
+    nic => { nic.accessConfigs = [{ type: 'ONE_TO_ONE_NAT', networkTier: 'PREMIUM', natIP: '34.120.1.5' }]; },
+    nic => { nic.accessConfigs = [{ type: 'ONE_TO_ONE_NAT', networkTier: 'STANDARD', natIP: 'bad' }]; },
+    nic => { nic.ipv6AccessConfigs = [{}]; },
+  ]) {
+    const inst = structuredClone(validStd);
+    mutate(inst.networkInterfaces[0]);
+    assert.deepEqual(
+      await makeRec(inst, 'direct_standard_ephemeral').hydrateAllocation(f.key),
+      { status: 'preserved', reason: 'binding-or-state-unverified' }
+    );
+  }
+  assert.throws(() => makeRec(validStd, 'invalid_mode'), /RECOVERY_INPUT_INVALID/);
+});

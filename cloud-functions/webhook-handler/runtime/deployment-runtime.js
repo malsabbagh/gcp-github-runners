@@ -28,7 +28,7 @@ function createProductionDeployment({environment:suppliedEnvironment=process.env
     const tokenShape=req=>typeof req.get==='function' && /^Bearer [A-Za-z0-9_.-]{64,16384}$/.test(req.get('authorization')||'');
     let managedVerifier;
     const verifyIdentity=(assertion,allocation)=> {
-      if (!managedVerifier) managedVerifier=require('../bootstrap/managed-instance-verifier').createGoogleManagedInstanceVerifier({audience:cfg.ALLOCATION_BROKER_URL});
+      if (!managedVerifier) managedVerifier=require('../bootstrap/managed-instance-verifier').createGoogleManagedInstanceVerifier({audience:cfg.ALLOCATION_BROKER_URL,workerEgressMode:cfg.WORKER_EGRESS_MODE});
       return managedVerifier(assertion,allocation);
     };
     const allowedRepositories = environment.ALLOWED_REPOS_JSON !== undefined

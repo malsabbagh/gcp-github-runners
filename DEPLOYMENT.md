@@ -97,3 +97,18 @@ Leave `runner_profiles = {}` (default) to keep single-profile behavior with zero
 ### Instance template rotation (`hashicorp/google` 6.50.0)
 
 `google_compute_instance_template.worker` stays untouched when `runner_profiles = {}`. Named pools use `google_compute_instance_template.worker_profile` with `for_each = var.runner_profiles`, `name_prefix = "${var.name_prefix}-${each.key}-"`, and `create_before_destroy = true`. With `hashicorp/google` `6.50.0`, modifying a profile rotates only that profile's template; active VMs launched from the prior template remain pinned to their recorded `(repositoryId, installationId, profileName, instanceTemplateName)` 4-tuple for slot reuse, `/bootstrap` verification, recovery, and retirement until they naturally drain and retire. Do not force-delete an in-use template while active slots still reference it.
+
+## Worker egress modes and networking cost control
+
+Two egress modes are supported via `worker_egress_mode` in `terraform/profile-variables.tf`:
+
+| Mode | Resources created | Cost profile | Security posture |
+|---|---|---|---|
+| `cloud_nat` (default) | Cloud Router + Cloud NAT (`auto_network_tier = var.nat_network_tier`, default `"STANDARD"`) | Pays Cloud NAT data processing (~US$0.045/GiB on **both** inbound and outbound internet traffic) plus hourly gateway/IP fees. `nat_network_tier = "STANDARD"` gives 200 GiB/month/region free Standard-Tier egress (then ~US$0.085/GiB vs. ~US$0.12/GiB on `"PREMIUM"`), but does **not** waive Cloud NAT data processing. | Zero external IPs on workers; `direct-provisioner`, `managed-instance-verifier`, and `allocation-recovery` reject any `accessConfigs`/`ipv6AccessConfigs`. |
+| `direct_standard_ephemeral` (opt-in) | Removes Cloud Router + Cloud NAT (`count = 0`); adds `google_compute_firewall.workers_deny_ingress` (`INGRESS`, priority `1000`, `0.0.0.0/0`, `deny all`); adds `compute.subnetworks.useExternalIp` to the provisioner custom role only | Eliminates Cloud NAT data-processing fees completely. Inbound downloads are free; Standard-Tier egress includes 200 GiB/month/region free; Spot ephemeral external IPv4 is ~US$0.0025/VM-hr only while running ($0 idle cost). | Explicit high-priority VPC `DENY ALL` ingress rule blocks all unsolicited inbound connections while allowing stateful responses to worker-initiated outbound traffic. Runtime validation enforces exactly one `ONE_TO_ONE_NAT` `STANDARD`-tier ephemeral `accessConfig` (no static `natIP`, no `PREMIUM` tier, no IPv6). |
+
+When switching an existing `cloud_nat` deployment to `direct_standard_ephemeral`, repackage and deploy the updated controller/provisioner archive together with Terraform so `WORKER_EGRESS_MODE = "direct_standard_ephemeral"` is respected by the provisioner, `/bootstrap` verifier, and recovery loop. Existing `cloud_nat` state transitions cleanly without replacement via the `moved` blocks for `google_compute_router.workers[0]` and `google_compute_router_nat.workers[0]`.
+
+> **Image-build note:** `cloudbuild/worker.pkr.hcl` defaults to `omit_external_ip = true`. If you remove Cloud NAT via `worker_egress_mode = "direct_standard_ephemeral"`, ensure your Packer build subnetwork has its own outbound egress route (or a separate build VPC/NAT) before running image builds.
+
+For workloads that remain on `cloud_nat`, also consider enabling the opt-in regional GCS build cache (`enable_gcs_build_cache = true`) and regional Artifact Registry remote repositories so traffic stays on Google's private network via `private_ip_google_access = true` at $0 Cloud NAT processing cost.

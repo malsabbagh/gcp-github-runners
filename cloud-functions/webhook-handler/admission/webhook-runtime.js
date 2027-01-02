@@ -359,7 +359,8 @@ const recovery = createAllocationRecovery({ firestore, compute: computeClient, c
   workerServiceAccountUniqueId: INFRASTRUCTURE_CONFIG.WORKER_SERVICE_ACCOUNT_UNIQUE_ID,
   brokerUrl: INFRASTRUCTURE_CONFIG.ALLOCATION_BROKER_URL,
   bootstrapTTLms: INFRASTRUCTURE_CONFIG.BOOTSTRAP_TTL_MS,
-  registeredLabels: registeredLabels(), routingLabel: environment.RUNNER_ROUTING_LABEL });
+  registeredLabels: registeredLabels(), routingLabel: environment.RUNNER_ROUTING_LABEL,
+  workerEgressMode: INFRASTRUCTURE_CONFIG.WORKER_EGRESS_MODE });
 const coreProvisioning = coordinator({ firestore, cloudBuild, compute: computeClient, recovery,
   project: PROJECT_ID, zone: DEFAULT_ZONE, limit: MAX_RUNNER_VMS, runnersPerVm: RUNNERS_PER_VM,
   instanceTemplateName: INSTANCE_TEMPLATE_NAME,

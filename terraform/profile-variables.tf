@@ -487,3 +487,23 @@ variable "enable_gcs_build_cache" {
   default     = false
   description = "When true, provision a private regional GCS build cache bucket in var.region and grant controller_sa scoped cache-broker IAM only (worker_sa holds zero bucket IAM)."
 }
+
+variable "worker_egress_mode" {
+  type        = string
+  default     = "cloud_nat"
+  description = "Worker internet egress mode: cloud_nat (private-only VMs via Cloud NAT) or direct_standard_ephemeral (ephemeral Standard-Tier external IPv4 per Spot VM with explicit deny-all-ingress VPC firewall, eliminating Cloud NAT data-processing fees)."
+  validation {
+    condition     = contains(["cloud_nat", "direct_standard_ephemeral"], var.worker_egress_mode)
+    error_message = "worker_egress_mode must be cloud_nat or direct_standard_ephemeral."
+  }
+}
+
+variable "nat_network_tier" {
+  type        = string
+  default     = "STANDARD"
+  description = "Network Service Tier for Cloud NAT auto-allocated external IPs when worker_egress_mode is cloud_nat (STANDARD or PREMIUM)."
+  validation {
+    condition     = contains(["STANDARD", "PREMIUM"], var.nat_network_tier)
+    error_message = "nat_network_tier must be STANDARD or PREMIUM."
+  }
+}

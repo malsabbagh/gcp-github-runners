@@ -38,6 +38,8 @@ output "infrastructure_config" {
     runtime_environment                   = local.runtime_environment
     scheduler_paused                      = var.scheduler_paused
     gcs_build_cache_bucket                = var.enable_gcs_build_cache ? google_storage_bucket.build_cache[0].name : null
+    worker_egress_mode                    = var.worker_egress_mode
+    nat_network_tier                      = var.worker_egress_mode == "cloud_nat" ? var.nat_network_tier : null
 
   }
 }
