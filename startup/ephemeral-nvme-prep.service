@@ -12,10 +12,12 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/python3 -I -B /opt/runner-bootstrap/prepare-ephemeral-nvme.py
 UMask=0077
+# Do not enable mount-namespace-isolating directives (PrivateTmp, ProtectHome,
+# ProtectSystem) here: mounts and bind-mounts must persist in the host mount
+# namespace for docker-slots-prep.service, docker-slot@.service, and
+# one-job-worker.service.
 NoNewPrivileges=yes
-PrivateTmp=yes
 PrivateNetwork=yes
-ProtectHome=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes

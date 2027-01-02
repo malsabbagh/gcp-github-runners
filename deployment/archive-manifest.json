@@ -44,7 +44,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-broker.js",
-      "sha256": "42f6abd4f433d1e4429418065783700c1594c2d16508ba50434f90ba9397060c"
+      "sha256": "af74a53e8eb322e14e74562daa5dfd948e084c6e237719ceaddc9b44915cc53f"
     },
     {
       "path": "cloud-functions/webhook-handler/bootstrap/allocation-bootstrap-store.js",

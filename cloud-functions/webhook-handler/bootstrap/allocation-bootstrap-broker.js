@@ -29,7 +29,6 @@ function buildGcsCacheBoundary(bucket, repositoryId) {
           availableResource: `//storage.googleapis.com/projects/_/buckets/${bucket}`,
           availablePermissions: ['inRole:roles/storage.objectUser'],
           availabilityCondition: {
-            title: 'Repository-scoped GCS build cache',
             expression: `resource.name.startsWith("${resourcePrefix}")`,
           },
         }],
@@ -149,7 +148,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
               const hasClaimedRepoId = claimed.repositoryId !== undefined && claimed.repositoryId !== null;
               if (hasClaimedRepoId && expectedRepoId !== undefined &&
                   String(claimed.repositoryId) !== String(expectedRepoId)) {
-                return { error: true };
+                return { error: true, reason: 'repo_id_mismatch' };
               }
               const repoId = hasClaimedRepoId ? claimed.repositoryId : expectedRepoId;
               const boundary = buildGcsCacheBoundary(gcsCacheBucket, repoId);
@@ -167,8 +166,10 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
                 timeoutPromise,
               ]);
               return { boundary, tokenResult };
-            } catch (_) {
-              return { error: true };
+            } catch (err) {
+              const rawReason = err?.code ?? err?.status ?? err?.response?.status ??
+                (err?.message === 'GCS_CACHE_TIMEOUT' ? 'timeout' : 'unknown');
+              return { error: true, reason: rawReason };
             } finally {
               if (timer !== undefined) clearTimeout(timer);
               cancelCacheTimer = null;
@@ -219,7 +220,7 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (cacheOutcome) {
           if (cacheOutcome.error) {
             if (typeof logger === 'function') {
-              const rawReason = cacheOutcome.error?.code ?? cacheOutcome.error?.status ?? 'unknown';
+              const rawReason = cacheOutcome.reason ?? 'unknown';
               const safeReason = String(rawReason).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'unknown';
               logger({
                 event: 'gcs_cache_token_unavailable',
