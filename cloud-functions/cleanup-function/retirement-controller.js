@@ -444,7 +444,13 @@ function createRetirementController({firestore, compute, runnerAdapter, projectI
     if (shouldStop) {
       const fresh=await inspectVm(entry),current=await readState(request.key);
       if (fresh.absent || !ownedVm(fresh.vm,entry,request.key,['RUNNING'],repo) || !isDeepStrictEqual(activeProof(current),proof)) return null;
-      try {await compute.stop({project:projectId,zone:entry.zone,instance:entry.name});}catch(_){return null;}
+      const hasLocalSsd = Array.isArray(fresh.vm?.disks) && fresh.vm.disks.some(d => d && d.type === 'SCRATCH');
+      try {
+        await compute.stop({
+          project: projectId, zone: entry.zone, instance: entry.name,
+          ...(hasLocalSsd ? {discardLocalSsd: true} : {}),
+        });
+      } catch (_) {return null;}
     }
     const after=await inspectVm(entry);
     return after.absent || ownedVm(after.vm,entry,request.key,['TERMINATED'],repo) ? after : null;

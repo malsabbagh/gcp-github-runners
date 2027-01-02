@@ -94,7 +94,10 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
     }
     return {bound, lifecycle, intent, evidence, allowedSiblingNames, repo: eventRepo,
       hostAllocationKey: e.reusedVm === true && isMulti ? e.hostAllocationKey : null,
-      runnersPerVm: isMulti ? e.runnersPerVm : 1};
+      runnersPerVm: isMulti ? e.runnersPerVm : 1,
+      warmStandby: e.warmStandby === true,
+      warmAnchorId: e.warmStandby === true ? e.warmAnchorId : null,
+      profileName: e.profileName || 'default'};
   }
   function recordValid(record, context, phase) {
     return record?.version === 1 && typeof record.dispatchId === 'string' &&
@@ -124,14 +127,27 @@ function createLifecycleDispatcher({firestore, compute, runnerAdapter, workerCon
     if (!Array.isArray(items) || items.some(r => typeof r.key !== 'string' || typeof r.value !== 'string') ||
       new Set(items.map(r => r.key)).size !== items.length) return false;
     const metadata = Object.fromEntries(items.map(r => [r.key, r.value]));
-    const ownershipOk = context.hostAllocationKey ?
-      (metadata['allocation-key'] === context.hostAllocationKey && metadata['vm-id'] === e.name &&
-       metadata['worker-profile'] === 'trusted-private-multi-runner' &&
+    const expectedWorkerProfile = context.runnersPerVm === 1 ? 'trusted-private-one-job' : 'trusted-private-multi-runner';
+    const ownershipOk = context.warmStandby ?
+      (typeof context.warmAnchorId === 'string' && /^[a-f0-9]{64}$/.test(context.warmAnchorId) &&
+       e.name.startsWith('warm-') &&
+       metadata['warm-standby'] === 'true' &&
+       metadata['warm-anchor-id'] === context.warmAnchorId &&
+       metadata['vm-id'] === e.name &&
+       metadata['worker-profile'] === expectedWorkerProfile &&
        metadata['runner-count'] === String(context.runnersPerVm) &&
+       (metadata['worker-pool'] || 'default') === context.profileName &&
        typeof metadata['repo-owner'] === 'string' && typeof metadata['repo-name'] === 'string' &&
        metadata['repo-owner'].toLowerCase() === context.repo.repositoryOwner.toLowerCase() &&
        metadata['repo-name'].toLowerCase() === context.repo.repositoryName.toLowerCase()) :
-      (metadata['allocation-key'] === e.key && metadata['reservation-token'] === e.token);
+      context.hostAllocationKey ?
+        (metadata['allocation-key'] === context.hostAllocationKey && metadata['vm-id'] === e.name &&
+         metadata['worker-profile'] === 'trusted-private-multi-runner' &&
+         metadata['runner-count'] === String(context.runnersPerVm) &&
+         typeof metadata['repo-owner'] === 'string' && typeof metadata['repo-name'] === 'string' &&
+         metadata['repo-owner'].toLowerCase() === context.repo.repositoryOwner.toLowerCase() &&
+         metadata['repo-name'].toLowerCase() === context.repo.repositoryName.toLowerCase()) :
+        (metadata['allocation-key'] === e.key && metadata['reservation-token'] === e.token);
     if (String(vm.id) !== e.instanceId || vm.name !== e.name || vm.creationTimestamp !== e.instanceCreationTimestamp ||
       vm.zone !== `https://www.googleapis.com/compute/v1/projects/${projectId}/zones/${e.zone}` ||
       vm.selfLink !== `https://www.googleapis.com/compute/v1/projects/${projectId}/zones/${e.zone}/instances/${e.name}` ||

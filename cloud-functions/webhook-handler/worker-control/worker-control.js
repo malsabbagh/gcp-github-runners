@@ -75,6 +75,7 @@ function createWorkerControl({firestore,verifyIdentity,infrastructureConfig:cfg,
           worker.runId!==String(event.run_id) || worker.jobId!==String(event.job_id) || worker.attempt!==String(event.run_attempt||1)) throw Error('CONTROL_REJECTED');
       return {bound:c.bound,allocation:{...worker,name:e.name,project:e.project,zone:e.zone,instanceId:e.instanceId,incarnation:e.instanceCreationTimestamp,
         ...(e.profileName ? { profileName: e.profileName } : {}),
+        ...(e.warmStandby === true ? { warmStandby: true, warmAnchorId: e.warmAnchorId } : {}),
         ...(isMulti ? { runnersPerVm: e.runnersPerVm, reusedVm: e.reusedVm === true, hostAllocationKey: e.hostAllocationKey } : {}),
         workerServiceAccountEmail:e.workerServiceAccountEmail,workerServiceAccountUniqueId:e.workerServiceAccountUniqueId,
         bootstrapExpiresAtMs:e.bootstrapExpiresAtMs}};

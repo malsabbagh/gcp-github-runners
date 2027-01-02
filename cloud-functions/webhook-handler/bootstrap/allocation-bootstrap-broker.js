@@ -219,10 +219,13 @@ function createAllocationBootstrapBroker({ store, verifyIdentity, github,
         if (cacheOutcome) {
           if (cacheOutcome.error) {
             if (typeof logger === 'function') {
+              const rawReason = cacheOutcome.error?.code ?? cacheOutcome.error?.status ?? 'unknown';
+              const safeReason = String(rawReason).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'unknown';
               logger({
                 event: 'gcs_cache_token_unavailable',
                 allocationId: request.allocationKey,
                 profileName,
+                reason: safeReason,
               });
             }
           } else {

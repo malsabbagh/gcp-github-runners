@@ -42,3 +42,18 @@ test('dispatcher accepts fully observed ephemeral absence after exact signed ter
   assert.equal((await d.dispatchIntent({...f.request,phase:'drain'})).status,'acknowledged');
   assert.equal(f.calls.includes('stop'),false);
 });
+test('compute.stop passes discardLocalSsd true only when SCRATCH Local SSD disk is attached',async()=> {
+  for (const hasScratch of [true, false]) {
+    const f=fixture({runnerAbsent:true});f.acknowledgeLifecycle();
+    f.getVm().disks=hasScratch?[{type:'PERSISTENT'},{type:'SCRATCH',interface:'NVME'}]:[{type:'PERSISTENT'}];
+    const stopArgs=[];
+    f.compute.stop=async args=>{f.calls.push('stop');stopArgs.push(args);f.getVm().status='TERMINATED';};
+    assert.equal((await controller(f).retireAllocation(f.request)).status,'retired');
+    assert.equal(stopArgs.length,1);
+    if (hasScratch) {
+      assert.deepEqual(stopArgs[0],{project:f.entry.project,zone:f.entry.zone,instance:f.entry.name,discardLocalSsd:true});
+    } else {
+      assert.equal(Object.hasOwn(stopArgs[0],'discardLocalSsd'),false);
+    }
+  }
+});
