@@ -234,7 +234,7 @@ def prepare_slot_toolcache(slot_state, base_toolcache):
 
 def _prune_slot_docker(slot_index, docker_slots_root=DOCKER_SLOTS_ROOT,
                        docker_cli=DOCKER_CLI, run_fn=subprocess.run,
-                       timeout=DOCKER_PRUNE_TIMEOUT_SECONDS):
+                       timeout=DOCKER_PRUNE_TIMEOUT_SECONDS, slot_state=None):
     if not isinstance(slot_index, int) or isinstance(slot_index, bool) or slot_index < 0:
         return
     if docker_slots_root.is_symlink():
@@ -251,12 +251,17 @@ def _prune_slot_docker(slot_index, docker_slots_root=DOCKER_SLOTS_ROOT,
     cli_path = Path(docker_cli)
     if cli_path.is_symlink() or not cli_path.is_file() or not os.access(cli_path, os.X_OK):
         return
+    prune_env = {
+        'HOME': str(slot_state) if slot_state is not None else '/tmp',
+        'PATH': '/usr/local/bin:/usr/bin:/bin',
+    }
     try:
         run_fn(
             [str(cli_path), '--host', f'unix://{sock_path}', 'system', 'prune', '-af', '--volumes'],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=prune_env,
             timeout=timeout,
             check=False,
         )
@@ -284,6 +289,7 @@ def cleanup_slot_mutable_dirs(slot_state, slot_index=None, docker_slots_root=DOC
             docker_cli=docker_cli,
             run_fn=run_fn,
             timeout=prune_timeout,
+            slot_state=slot_state,
         )
 
 
@@ -634,6 +640,8 @@ def run_slot(slot_index, runner_count, stop_event, active_children, children_loc
             if not cleaned:
                 cleaned = True
                 cleanup_slot_mutable_dirs(slot_state, slot_index=slot_index)
+        if getattr(control, 'process_group_quiet', None) is not None and control.process_group_quiet(child.pid):
+            cleanup_once()
         try:
             control.supervise(worker, child, broker_url, metadata, bounded,
                 opener, marker, slot_mode=True, stop_event=stop_event, vm_name=vm_name,

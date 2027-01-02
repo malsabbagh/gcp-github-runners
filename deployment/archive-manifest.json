@@ -92,7 +92,7 @@
     },
     {
       "path": "cloud-functions/webhook-handler/recovery/warm-pool-reconciler.js",
-      "sha256": "2535c4068f479f0f8b382dd3164ddab6755418f965145f51f089a70288431093"
+      "sha256": "5411e462f49b0f3004d73891aa6161f3f02142169b09c10ac9f731af4301b9af"
     },
     {
       "path": "cloud-functions/webhook-handler/runtime/controller-profile.js",

@@ -538,11 +538,23 @@ function createWarmPoolReconciler({
           const inWindow = isInWarmWindow(now, profile);
           const poolDoc = await poolRef().get();
           const initialEntries = readPool(poolDoc);
-          const anchors = Object.entries(initialEntries).filter(([, e]) =>
+          const profileAnchors = Object.entries(initialEntries).filter(([, e]) =>
             object(e) && e.warmAnchor === true &&
-            normalizeProfileName(e.profileName) === profileName &&
-            e.instanceTemplateName === profile.instanceTemplateName
+            normalizeProfileName(e.profileName) === profileName
           );
+          const staleAnchors = profileAnchors.filter(([, e]) => e.instanceTemplateName !== profile.instanceTemplateName);
+          const anchors = profileAnchors.filter(([, e]) => e.instanceTemplateName === profile.instanceTemplateName);
+          for (const [anchorId, entry] of staleAnchors) {
+            try {
+              const res = await retireIdleAnchor(anchorId, entry);
+              if (res.status === 'expired') {
+                expired++;
+                liveKeysByProfile.get(profileName)?.delete(`${entry.zone}/${entry.name}`);
+              }
+            } catch (_) {
+              failures++;
+            }
+          }
           if (inWindow) {
             for (const [anchorId, entry] of anchors) {
               try {

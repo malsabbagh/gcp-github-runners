@@ -1554,3 +1554,147 @@ test('RS-102B47 / RS-DD8DB1 / RS-32C691 / RS-BB116C: strict reconciler config ch
     assert.ok(makePool(db)[entryKey]); // Stale/mismatched warm anchor was NOT claimed or deleted!
   }
 });
+
+test('reconcileWarmPools retires stale-template idle warm anchors and frees capacity on same tick while preserving busy ones', async () => {
+  const now = Date.parse('2026-10-05T14:00:00.000Z');
+  const staleIdleId = 'a'.repeat(64);
+  const staleIdleName = `warm-fast-${staleIdleId.slice(0, 16)}`;
+  const staleBusyId = 'b'.repeat(64);
+  const staleBusyName = `warm-fast-${staleBusyId.slice(0, 16)}`;
+  const busyJobKey = 'c'.repeat(64);
+  const oldTpl = 'runner-fast-old-tpl';
+
+  const makeStaleAnchor = (id, name, instId) => ({
+    name,
+    vmName: name,
+    warmStandby: true,
+    warmAnchor: true,
+    warmAnchorId: id,
+    token: randomUUID(),
+    state: 'warm_idle',
+    zone: ZONE,
+    project: PROJECT,
+    repoOwner: OWNER,
+    repoName: REPO,
+    repositoryId: REPO_ID,
+    installationId: INSTALL_ID,
+    profileName: 'fast',
+    instanceTemplateName: oldTpl,
+    runnersPerVm: 4,
+    consumedSlotIndices: [],
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    creationStarted: true,
+    createdAtMs: now - 60000,
+    instanceId: instId,
+    instanceCreationTimestamp: '2026-10-05T11:59:00.000Z',
+  });
+
+  // Case 1: stale idle anchor occupies 1/1 maxRunnerVms -> retired, removed from liveKeysByProfile, and replaced on same tick.
+  const dbIdle = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [staleIdleId]: makeStaleAnchor(staleIdleId, staleIdleName, '8001'),
+      }),
+    },
+  });
+  let deleted = [];
+  let createdVms = [];
+  let vmPresent = true;
+  const recIdle = createWarmPoolReconciler({
+    firestore: dbIdle,
+    compute: {
+      async get({ instance }) {
+        if (instance === staleIdleName && vmPresent) {
+          return [makeWarmVm({ name: staleIdleName, warmAnchorId: staleIdleId, id: '8001', creationTimestamp: '2026-10-05T11:59:00.000Z' })];
+        }
+        const err = new Error('not found');
+        err.code = 5;
+        throw err;
+      },
+      async delete({ instance }) {
+        deleted.push(instance);
+        vmPresent = false;
+        return [{}];
+      },
+      async *aggregatedListAsync() {
+        if (vmPresent) {
+          yield [`zones/${ZONE}`, { instances: [makeWarmVm({ name: staleIdleName, warmAnchorId: staleIdleId, id: '8001', creationTimestamp: '2026-10-05T11:59:00.000Z' })] }];
+        }
+      },
+    },
+    createWarmVm: async req => {
+      createdVms.push(req);
+      return { operationName: 'op-new-warm' };
+    },
+    project: PROJECT,
+    zone: ZONE,
+    allowedRepositories: [allowedRepo()],
+    runnerProfiles: [fastProfile({ minWarmVms: 1, maxRunnerVms: 1 })],
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    logger: () => {},
+    enabled: true,
+    approvedQuiescence: true,
+  });
+  const resIdle = await recIdle.reconcileWarmPools();
+  assert.equal(resIdle.status, 'completed');
+  assert.equal(resIdle.expired, 1);
+  assert.equal(resIdle.created, 1);
+  assert.deepEqual(deleted, [staleIdleName]);
+  assert.equal(createdVms.length, 1);
+  assert.equal(createdVms[0].instanceTemplateName, FAST_TPL);
+  const poolAfter = makePool(dbIdle);
+  assert.equal(poolAfter[staleIdleId], undefined);
+  assert.equal(Object.keys(poolAfter).length, 1);
+
+  // Case 2: stale anchor sharing a VM with an active job slot must be preserved safely.
+  const dbBusy = makeFirestore({
+    'provisioning_pools/global': {
+      entries: JSON.stringify({
+        [staleBusyId]: makeStaleAnchor(staleBusyId, staleBusyName, '8002'),
+        [busyJobKey]: {
+          name: staleBusyName,
+          zone: ZONE,
+          state: 'active',
+          profileName: 'fast',
+          slotIndex: 0,
+        },
+      }),
+    },
+  });
+  let busyDeleted = 0;
+  let busyCreated = 0;
+  const recBusy = createWarmPoolReconciler({
+    firestore: dbBusy,
+    compute: {
+      async get() { throw new Error('must not inspect busy stale VM'); },
+      async delete() { busyDeleted++; throw new Error('must not delete busy stale VM'); },
+      async *aggregatedListAsync() {
+        yield [`zones/${ZONE}`, { instances: [makeWarmVm({ name: staleBusyName, warmAnchorId: staleBusyId, id: '8002', creationTimestamp: '2026-10-05T11:59:00.000Z' })] }];
+      },
+    },
+    createWarmVm: async () => { busyCreated++; return {}; },
+    project: PROJECT,
+    zone: ZONE,
+    allowedRepositories: [allowedRepo()],
+    runnerProfiles: [fastProfile({ minWarmVms: 1, maxRunnerVms: 1 })],
+    workerServiceAccountEmail: WORKER_SA,
+    workerServiceAccountUniqueId: WORKER_UID,
+    brokerUrl: BROKER_URL,
+    clock: () => now,
+    logger: () => {},
+    enabled: true,
+    approvedQuiescence: true,
+  });
+  const resBusy = await recBusy.reconcileWarmPools();
+  assert.equal(resBusy.status, 'completed');
+  assert.equal(resBusy.expired, 0);
+  assert.equal(resBusy.created, 0);
+  assert.equal(busyDeleted, 0);
+  assert.equal(busyCreated, 0);
+  assert.ok(makePool(dbBusy)[staleBusyId]);
+});
