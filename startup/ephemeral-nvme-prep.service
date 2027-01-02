@@ -27,3 +27,4 @@ StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
+RequiredBy=docker-slots-prep.service one-job-worker.service

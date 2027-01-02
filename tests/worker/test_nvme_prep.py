@@ -351,6 +351,7 @@ class EphemeralNvmePrepTests(unittest.TestCase):
         unit = UNIT_PATH.read_text(encoding='utf-8')
         for expected in (
             'Before=docker-slots-prep.service docker-slot@.service one-job-worker.service docker.service',
+            'RequiredBy=docker-slots-prep.service one-job-worker.service',
             'Type=oneshot',
             'RemainAfterExit=yes',
             'NoNewPrivileges=yes',
